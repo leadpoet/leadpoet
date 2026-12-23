@@ -1070,3 +1070,6 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         for i, row in enumerate(page[:-1]):
             tail = p.sql("select public.collection_public_miners_v1(%s)", (row["hotkey"],), owner=True)
             assert tail == page[i+1:]
+        # INC-1358: counting accepted jobs directly keeps the model and tool payer roster.
+        apply(p, next(SCRIPTS.glob("1030-*.sql")))
+        assert p.sql("select public.collection_public_miners_v1(null)", owner=True) == page

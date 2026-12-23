@@ -152,3 +152,30 @@ def test_reconcile_entrypoint_bounds_only_object_reads_and_closes_its_pool(tmp_p
                                 "--c4-teachers", "fast", *paths])
     with pytest.raises(RuntimeError, match="shutdown"):
         observed[0].submit(lambda: None)
+
+
+def test_sales_panel_shares_directory_without_owning_training_slots(tmp_path, monkeypatch):
+    from lab_arena import collection_sales_index, ranked_campaign
+
+    raw = {"schema": "sales-1000-dev1", "arms": [{"model": "test", "role": "evaluation", "repeats": 1}],
+           "cases": [{"scenario_id": "Test-s1"}], "routes": {"test": "test"},
+           "protocol_sha256": "0"*64}
+    batch = "pool-" + ranked_campaign.digest(raw)
+    monkeypatch.setitem(collection_sales_index.BATCHES, batch, 1)
+    path = tmp_path / (batch + ".json")
+    write_new(path, raw)
+    before = path.read_bytes()
+
+    def publish():
+        return compiler.publish([], PROMPT, tmp_path, (tmp_path, {}), new_only=True)
+
+    assert publish() == []
+    assert path.read_bytes() == before
+    renamed = tmp_path / ("pool-" + "a"*64 + ".json")
+    path.rename(renamed)
+    with pytest.raises(ValueError, match="batch identity"):
+        publish()
+    renamed.rename(path)
+    monkeypatch.delitem(collection_sales_index.BATCHES, batch)
+    with pytest.raises(ValueError, match="unregistered sales offer"):
+        publish()

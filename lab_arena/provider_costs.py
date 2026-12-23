@@ -6,6 +6,7 @@ price an operation or a trusted provider response after that authorization.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import Any, Mapping, Optional, Sequence, Tuple
@@ -775,6 +776,26 @@ def openrouter_cost(response_json: Any) -> Optional[ProviderCost]:
     )
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous generation bill")
+    return fields
+
+
+def parse_openrouter_bill(raw: bytes, *, parse_float=Decimal):
+    return json.loads(raw, parse_float=parse_float, object_pairs_hook=_unique_fields)
+
+
+def openrouter_generation_bill(raw: bytes, *, generation_id: str) -> Optional[ProviderCost]:
+    """Use the same unambiguous original-account GET at dispatch and reconciliation."""
+    try:
+        data = parse_openrouter_bill(raw)
+        return openrouter_generation_cost(data, generation_id=generation_id)
+    except (ValueError, ArithmeticError, RecursionError):
+        return None
+
+
 def openrouter_generation_cost(
     response_json: Any, *, generation_id: str
 ) -> Optional[ProviderCost]:
@@ -904,6 +925,8 @@ __all__ = [
     "deepline_payment_refusal_cost",
     "deepline_reservation_cost",
     "openrouter_cost",
+    "parse_openrouter_bill",
+    "openrouter_generation_bill",
     "openrouter_generation_cost",
     "openrouter_insured_error_cost",
     "scrapingdog_cost",

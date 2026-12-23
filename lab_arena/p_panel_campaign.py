@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import json
+import math
 import time
 from typing import Any
 
@@ -110,9 +111,13 @@ class PPanelCampaignError(RuntimeError):
     pass
 
 
-def provider_policy(model: str, reasoning_off: bool = False, frozen_route: str | None = None) -> dict[str, Any]:
+def provider_policy(model: str, reasoning_off: bool = False, frozen_route: str | None = None,
+                    recorded_max_price: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The provider block of a request. `frozen_route` is the route the request's stage froze: a live
-    candidate (EXTRA_LIVE_ROUTES), or a retired roster's route when its rows replay."""
+    candidate (EXTRA_LIVE_ROUTES), or a retired roster's route when its rows replay.
+
+    `recorded_max_price` is the ceiling a stored unit's own grade recorded when it was sent (replay only);
+    see `_recorded_ceiling`."""
     if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS):
         raise PPanelCampaignError("model outside the P-panel roster")
     policy = ranked_campaign.provider_policy(model)
@@ -126,7 +131,27 @@ def provider_policy(model: str, reasoning_off: bool = False, frozen_route: str |
             raise PPanelCampaignError("route outside the P-panel roster")
         policy["only"] = [frozen_route]
         policy["max_price"] = ranked_campaign.max_price(model, frozen_route)
+    if recorded_max_price is not None:
+        policy["max_price"] = _recorded_ceiling(recorded_max_price, policy["max_price"])
     return policy
+
+
+def _recorded_ceiling(recorded: Mapping[str, Any], current: Mapping[str, Any]) -> dict[str, Any]:
+    """The max_price a stored unit was sent with, for its replay.
+
+    max_price is part of every request body, so a route's ceiling that changes after units were sent
+    (inceptron/fp8's GLM 5.3 Flash prompt price, 0.15 then 0.16 on December 18) would otherwise make each
+    earlier unit's replay differ from its original exchange. The replay rebuilds each request with the
+    ceiling the unit's own grade recorded, and every request digest is still checked. A recorded ceiling
+    has the current one's fields and is never above it, so an artifact cannot claim a dearer route. A future
+    ceiling cut below what units were sent with makes their replay refuse; such a cut needs a reviewed record of
+    the route's past maximum here, not only a lower ROUTE_PRICE_LIMITS entry.
+    """
+    if (not isinstance(recorded, Mapping) or set(recorded) != set(current)
+            or any(type(value) not in (int, float) or not math.isfinite(value)
+                   or not 0 <= value <= current[key] for key, value in recorded.items())):
+        raise PPanelCampaignError("recorded price ceiling outside the route's reviewed ceiling")
+    return dict(recorded)
 
 
 def route(model: str, reasoning_off: bool = False) -> str:
@@ -143,7 +168,8 @@ def live_routes(model: str, reasoning_off: bool = False) -> tuple[str, ...]:
 
 
 def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: str = "v1",
-                  reasoning_off: bool = False, frozen_route: str | None = None) -> dict[str, Any]:
+                  reasoning_off: bool = False, frozen_route: str | None = None, *,
+                  recorded_max_price: Mapping[str, Any] | None = None) -> dict[str, Any]:
     registered = cases.case(unit, protocol)
     messages, response_format = opening.get("messages"), opening.get("response_format")
     # Reasoning off runs under action protocol v1, except Flash 1214's heldout-P8 stage (v2). The gateway
@@ -162,7 +188,8 @@ def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: s
         if set(message) != {"role", "content"} or message["role"] != expected or not isinstance(message["content"], str):
             raise PPanelCampaignError("invalid P-panel turn")
     request = {"model": model, "messages": messages, "response_format": response_format,
-               "max_tokens": MAX_OUTPUT_TOKENS, "provider": provider_policy(model, reasoning_off, frozen_route),
+               "max_tokens": MAX_OUTPUT_TOKENS,
+               "provider": provider_policy(model, reasoning_off, frozen_route, recorded_max_price),
                "usage": {"include": True}}
     if not reasoning_off:
         return request
@@ -213,7 +240,8 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
                      frozen_route, cases.advance)
 
 
-def _run_case(root, unit, model, provider_call, seconds, clock, protocol, reasoning_off, frozen_route, advance):
+def _run_case(root, unit, model, provider_call, seconds, clock, protocol, reasoning_off, frozen_route, advance,
+              recorded_max_price=None):
     if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS) or not callable(provider_call):
         raise PPanelCampaignError("unsupported model or provider callback")
     started = clock()
@@ -228,7 +256,8 @@ def _run_case(root, unit, model, provider_call, seconds, clock, protocol, reason
         if clock() - started >= seconds:
             end = "time_limit"
             break
-        request = build_request(unit, model, opening, protocol, reasoning_off, frozen_route)
+        request = build_request(unit, model, opening, protocol, reasoning_off, frozen_route,
+                                recorded_max_price=recorded_max_price)
         wire_sha256.append(digest(request))
         reply = provider_call(json.loads(json.dumps(request)))
         if not isinstance(reply, Mapping) or reply.get("model") not in (model, ranked_campaign.REVISIONS[model]):
@@ -257,29 +286,35 @@ def _run_case(root, unit, model, provider_call, seconds, clock, protocol, reason
         raise PPanelCampaignError("P-panel unit ended outside the graded finishes")
     registered = cases.case(unit, protocol)
     cases_sha256, engine_sha256 = cases.pins(protocol)
+    # A clear-desk run is scored by its card, so it keeps the reference row the card's tool reads.
+    reference = ({"reference_row": {**opening["reference_row"], "reference": model, "draw": 1}}
+                 if "reference_row" in opening else {})
     return {"schema": SCHEMA, "unit": unit, "scenario_id": cases.scenario_id(unit), "model": model,
             "model_revision": ranked_campaign.REVISIONS[model], "finish": opening["finish"],
             "turns": opening["turns"], "passed": opening["passed"], "score": opening["score"],
             "hard_fail": opening["hard_fail"], "verdict": opening["verdict"],
             "tool_call_counts": opening["tool_call_counts"], "counts": counts, "wire_sha256": wire_sha256,
             "seconds": round(clock() - started, 6), "evaluation_only": True, "training_export": False,
-            "provider": provider_policy(model, reasoning_off, frozen_route),
+            "provider": provider_policy(model, reasoning_off, frozen_route, recorded_max_price),
             "settings": {"max_turns": cases.MAX_TURNS, "max_output_tokens": MAX_OUTPUT_TOKENS,
                          "seconds_per_unit": seconds, "temperature": "provider default",
                          "reasoning": "off" if reasoning_off else "provider default"},
-            "provenance": {"harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases_sha256,
+            "provenance": {"harness_commit": cases.harness_commit(protocol), "cases_sha256": cases_sha256,
                            "engine_sha256": engine_sha256, "task_sha256": registered["task_sha256"],
                            "initial_messages_sha256": registered["initial_messages_sha256"],
-                           "action_schema_sha256": registered["action_schema_sha256"]}}
+                           "action_schema_sha256": registered["action_schema_sha256"]},
+            **reference}
 
 
 def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, seconds: float = SECONDS_PER_UNIT,
            recorded_finish: str | None = None, protocol: str = "v1",
-           reasoning_off: bool = False, frozen_route: str | None = None) -> dict[str, Any]:
+           reasoning_off: bool = False, frozen_route: str | None = None,
+           recorded_max_price: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Re-run the unit from its stored exchanges; the stored grade is never trusted.
 
     `recorded_finish` carries a time limit, the one end that depends on the clock rather than the
-    transcript: the replay stops where the original stopped.
+    transcript: the replay stops where the original stopped. `recorded_max_price` is the ceiling the unit
+    was sent with (`_recorded_ceiling`); without it the route's current ceiling is used.
     """
     remaining = iter(exchanges)
     seen: set[str] = set()
@@ -306,7 +341,7 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
     # its complete history with the original route and reasoning settings.
     with cases.replay_session(root, protocol) as advance:
         grade = _run_case(root, unit, model, original, seconds, clock, protocol, reasoning_off,
-                          frozen_route, advance)
+                          frozen_route, advance, recorded_max_price)
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise PPanelCampaignError("replay did not consume every stored exchange")
     return grade

@@ -38,6 +38,7 @@ def _guard(windows, apply):
     from lab_arena.collection_base_skills import ROSTERS
     from scripts.collection_queue_receipts import _unique, _reject_constant
 
+    from lab_arena.collection_sales_index import BATCHES
     known = {r.batch_id() for r in ROSTERS}
     check = set()
     for receipt, _ in windows:
@@ -49,6 +50,9 @@ def _guard(windows, apply):
         # A stale local checkout cannot turn a new skill scope into an ordinary draw.
         if str(doc.get("scope", "")).startswith("base-skills-") and not batches <= known:
             raise QueuePriorityError("Unknown skill roster. Sync the operator checkout first.")
+        if str(doc.get("scope", "")).startswith("sales-1000-") and not batches <= BATCHES.keys():
+            raise QueuePriorityError("Unknown Sales 1000 roster. Sync the operator checkout first.")
+        check.update(BATCHES.keys() & batches)
         check.update(known & batches)
     return _ready_batches(check) if check else nullcontext()
 

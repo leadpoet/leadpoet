@@ -13,6 +13,13 @@ Two action protocols run on the same tree, units and tasks. v1 (`p_panel_engine.
 `p_panel_cases_v2.json`) keys each call by its tool's name, so a provider that decodes the sorted
 schema strictly names the tool before any argument. Every function takes the protocol, "v1" by
 default; a stage's protocol comes from `collection_p_panel_spec.stage_protocol`.
+
+A third protocol, "clear", keeps v1's action format and serves authored contact cases on Poet's clear
+desk (`p_panel_engine_clear.py`, `p_panel_cases_clear.json`) for the reference reads of cards
+contact-independent-v1 and contact-independent-v2. It has its own pinned Poet tree, staged beside the
+other one, and its tasks are a private `tasks.jsonl` staged beside both as `<its SHA-256>.jsonl`. This
+repository holds only that digest and each case's digests, never a case. No card is registered yet:
+the manifest lists no tasks and no cases, so nothing can run under "clear".
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ from functools import lru_cache
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -33,8 +41,20 @@ CASES_SHA256 = "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493
 ENGINE_SHA256 = "88eeb3c094b596549fafe6d220c9186e965f6db3728114b7328af9701408fadb"
 CASES_V2_SHA256 = "f11a1510506bfdad140bbbde0532ffbb6382eebff121e8348c7c4fd6187ea947"
 ENGINE_V2_SHA256 = "f4c65b037b23418622c00c511392aa286699ef5f9ae0ab947d062e4c38b6e1a3"
-PROTOCOLS = ("v1", "v2")
-ACTION_PROTOCOLS = {"v1": "p_panel_json_actions_v1", "v2": "p_panel_json_actions_v2"}
+CLEAR_HARNESS_COMMIT = "a313358165fbb69ee641b9c799f432f1b0fc6665"
+# Separate pin for the reviewed, currently unregistered Card 2 candidate (board 5380).
+# Only an exact, independently authorized release of that bank can bind the four stages.
+CONTACT_V1_REGISTRY_SHA256 = "07150384bb3b5a0ccf1139743d2caac24f482bef36f2c07f4ab1dd08f2049ef5"
+CASES_CLEAR_SHA256 = "89316c457415ccdbca39b1cb4886962f0fea25d1e4492b60b0d18a2115793b6e"
+ENGINE_CLEAR_SHA256 = "d1425ff8c5b995d374fff012c0f3d8bc141095144c6bf77131ae2f0d5bf34df6"
+PROTOCOLS = ("v1", "v2", "clear")
+ACTION_PROTOCOLS = {"v1": "p_panel_json_actions_v1", "v2": "p_panel_json_actions_v2",
+                    "clear": "p_panel_json_actions_v1_clear_desk"}
+# The `edition` of the World `contact_authored.desk("clear")` serves at CLEAR_HARNESS_COMMIT.
+CLEAR_DESK = "contact-desk-plain-complete.v3"
+# A clear-desk unit is `<card>:<case ID>`. The two cards share case IDs, so the slot name carries the card.
+CLEAR_SCENARIO_PREFIX = {"contact-independent-v1": "CI1", "contact-independent-v2": "CI2"}
+CLEAR_CASE_ID = re.compile(r"[A-Z]-P(?:9|10)-[0-9]{3}")
 PANELS = ("heldout-P8", "V3-BRIEF-REVIEW-DEV", "contact-P9", "contact-P10")
 SCENARIO_PREFIX = {"heldout-P8": "PH8", "V3-BRIEF-REVIEW-DEV": "PBR", "contact-P9": "PC9", "contact-P10": "PC10"}
 MAX_TURNS = 64
@@ -45,6 +65,8 @@ ENGINE = _HERE / "p_panel_engine.py"
 CASES = _HERE / "p_panel_cases.json"
 ENGINE_V2 = _HERE / "p_panel_engine_v2.py"
 CASES_V2 = _HERE / "p_panel_cases_v2.json"
+ENGINE_CLEAR = _HERE / "p_panel_engine_clear.py"
+CASES_CLEAR = _HERE / "p_panel_cases_clear.json"
 REPLAY_RUNNER = _HERE / "p_panel_replay_runner.py"
 REPLAY_RUNNER_SHA256 = "537e43b843564adc6f83ec18cb3d48bab8e1df3d7f174ac8201e031b37898847"
 
@@ -63,23 +85,38 @@ def pins(protocol: str = "v1") -> tuple[str, str]:
         return CASES_SHA256, ENGINE_SHA256
     if protocol == "v2":
         return CASES_V2_SHA256, ENGINE_V2_SHA256
+    if protocol == "clear":
+        return CASES_CLEAR_SHA256, ENGINE_CLEAR_SHA256
     raise PPanelError("unknown P-panel action protocol")
+
+
+def harness_commit(protocol: str = "v1") -> str:
+    """The Poet revision a protocol's tree is pinned to."""
+    pins(protocol)
+    return CLEAR_HARNESS_COMMIT if protocol == "clear" else HARNESS_COMMIT
 
 
 def _engine_path(protocol: str) -> Path:
     pins(protocol)
-    return ENGINE if protocol == "v1" else ENGINE_V2
+    return {"v1": ENGINE, "v2": ENGINE_V2, "clear": ENGINE_CLEAR}[protocol]
+
+
+def _cases_path(protocol: str) -> Path:
+    pins(protocol)
+    return {"v1": CASES, "v2": CASES_V2, "clear": CASES_CLEAR}[protocol]
 
 
 @lru_cache(maxsize=4)
 def manifest(protocol: str = "v1") -> dict[str, Any]:
     cases_pin, engine_pin = pins(protocol)
-    raw = (CASES if protocol == "v1" else CASES_V2).read_bytes()
-    # v2 runs v1's code as well, so v1's engine stays pinned under both protocols.
+    raw = _cases_path(protocol).read_bytes()
+    # v2 and the clear desk run v1's code as well, so v1's engine stays pinned under every protocol.
     if (_sha256(raw) != cases_pin or _sha256(ENGINE.read_bytes()) != ENGINE_SHA256
             or _sha256(_engine_path(protocol).read_bytes()) != engine_pin):
         raise PPanelError("P-panel cases or engine differ from the pinned release")
     data = json.loads(raw)
+    if protocol == "clear":
+        return _checked_clear(data)
     if data.get("harness_commit") != HARNESS_COMMIT or [c["unit"] for c in data["cases"]] != _expected_units():
         raise PPanelError("P-panel manifest differs from its commit or unit order")
     if protocol != "v1":
@@ -88,6 +125,26 @@ def manifest(protocol: str = "v1") -> dict[str, Any]:
                 or [c["task_sha256"] for c in data["cases"]] != [c["task_sha256"] for c in first["cases"]]):
             raise PPanelError("P-panel manifest differs from the v1 tree or tasks")
     return data
+
+
+def _checked_clear(data: dict[str, Any]) -> dict[str, Any]:
+    """The clear-desk manifest: one tasks.jsonl digest per registered card, and cases of those cards only."""
+    tasks, listed = data.get("tasks_sha256"), [case["unit"] for case in data["cases"]]
+    if (data.get("harness_commit") != CLEAR_HARNESS_COMMIT or data.get("desk") != CLEAR_DESK
+            or data.get("action_protocol") != ACTION_PROTOCOLS["clear"] or not isinstance(tasks, dict)
+            or any(not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                   for digest in tasks.values())
+            or len(set(listed)) != len(listed) or {_clear_unit(unit)[0] for unit in listed} != set(tasks)
+            or any(case.get("scenario_id") != scenario_id(case["unit"]) for case in data["cases"])):
+        raise PPanelError("clear-desk manifest differs from its commit, desk or registered cards")
+    return data
+
+
+def _clear_unit(unit: str) -> tuple[str, str]:
+    card, _, case_id = str(unit).partition(":")
+    if card not in CLEAR_SCENARIO_PREFIX or CLEAR_CASE_ID.fullmatch(case_id) is None:
+        raise PPanelError("not a clear-desk unit")
+    return card, case_id
 
 
 def _expected_units() -> list[str]:
@@ -104,6 +161,9 @@ def parse_unit(unit: str) -> tuple[str, int]:
 
 
 def scenario_id(unit: str) -> str:
+    if str(unit).partition(":")[0] in CLEAR_SCENARIO_PREFIX:
+        card, case_id = _clear_unit(unit)
+        return f"{CLEAR_SCENARIO_PREFIX[card]}-{case_id}"
     panel, seed = parse_unit(unit)
     return f"{SCENARIO_PREFIX[panel]}-s{seed + 1 if panel == 'V3-BRIEF-REVIEW-DEV' else seed}"
 
@@ -156,6 +216,32 @@ def action_schema_hashes() -> dict[str, str]:
     return found
 
 
+def tree_root(root: str | os.PathLike, protocol: str = "v1") -> Path:
+    """The protocol's tree. The worker and gateway name the v1 tree; the clear desk's stands beside it."""
+    root = Path(root)
+    return root.with_name(CLEAR_HARNESS_COMMIT) if protocol == "clear" and root.name == HARNESS_COMMIT else root
+
+
+def task_row(root: str | os.PathLike, unit: str) -> dict[str, Any]:
+    """The unit's row of its card's staged tasks.jsonl, read only while the whole file matches its registered digest."""
+    card, case_id = _clear_unit(unit)
+    expected = manifest("clear")["tasks_sha256"].get(card)
+    if expected is None:
+        raise PPanelError("clear-desk card has no registered tasks")
+    try:
+        raw = Path(root).with_name(expected + ".jsonl").read_bytes()
+    except OSError:
+        raise PPanelError("clear-desk tasks are not staged") from None
+    if _sha256(raw) != expected:
+        raise PPanelError("clear-desk tasks differ from their registered digest")
+    found = [row for row in map(json.loads, raw.splitlines()) if row.get("case_id") == case_id]
+    if len(found) != 1:
+        raise PPanelError("clear-desk tasks hold no single row for the unit")
+    if found[0].get("desk") != CLEAR_DESK:
+        raise PPanelError("clear-desk task was cut for another desk")
+    return found[0]
+
+
 def harness_root(inputs: str | os.PathLike | None = None) -> Path:
     """Worker: `<inputs>/p-panel/<commit>`. Gateway: the directory named by LAB_ARENA_P_PANEL_HARNESS."""
     if inputs is not None:
@@ -168,7 +254,12 @@ def harness_root(inputs: str | os.PathLike | None = None) -> Path:
 
 def engine(root: str | os.PathLike, request: dict[str, Any], protocol: str = "v1") -> dict[str, Any]:
     """Run the protocol's pinned engine on the staged tree in a fresh isolated interpreter."""
-    body = json.dumps({**request, "files": manifest(protocol)["files"]}, ensure_ascii=False)
+    request = {**request, "files": manifest(protocol)["files"]}
+    if protocol == "clear":
+        # The engine is told its rows; it never opens the task file. ASCII keeps them exact under any locale.
+        request["rows"] = [task_row(root, unit) for unit in request.get("units") or [request["unit"]]]
+        root = tree_root(root, protocol)
+    body = json.dumps(request, ensure_ascii=protocol == "clear")
     try:
         done = subprocess.run([sys.executable, "-I", "-S", "-B", str(_engine_path(protocol)), str(root)], input=body,
                               capture_output=True, text=True, timeout=ENGINE_TIMEOUT_SECONDS, check=False)
@@ -223,6 +314,9 @@ def _replay_turn(child, data):
 @contextmanager
 def replay_session(root: str | os.PathLike, protocol: str = "v1"):
     """Share imports within one replay only. Each turn rebuilds the world from its history."""
+    if protocol == "clear":
+        yield advance  # A desk case takes a few turns, so each one runs in its own engine process.
+        return
     files = manifest(protocol)["files"]
     # A cached manifest may predate a checkout change. v2 also executes v1.
     if (_sha256(ENGINE.read_bytes()) != ENGINE_SHA256
@@ -258,9 +352,14 @@ def advance(root, unit: str, contents: list[str], *, end: str | None = None, pro
     registered = case(unit, protocol)
     answer = engine(root, {"op": "advance", "unit": unit, "contents": list(contents),
                            **({"end": end} if end is not None else {})}, protocol)
-    return _validate_advance(registered, answer)
+    _validate_advance(registered, answer)
+    if protocol == "clear" and answer["state"] == "terminal" and answer["reference_row"]["desk_served"] != CLEAR_DESK:
+        raise PPanelError("the desk served is not the clear desk")
+    return answer
 
 
-__all__ = ["ACTION_PROTOCOLS", "HARNESS_COMMIT", "MAX_TURNS", "PANELS", "PPanelError", "PROTOCOLS",
-           "action_schema_hashes", "advance", "by_initial_hash", "case", "engine", "harness_root", "manifest",
-           "parse_unit", "pins", "price_check_units", "replay_session", "scenario_id", "units"]
+__all__ = ["ACTION_PROTOCOLS", "CLEAR_DESK", "CLEAR_HARNESS_COMMIT", "HARNESS_COMMIT", "MAX_TURNS", "PANELS",
+           "PPanelError", "PROTOCOLS",
+           "action_schema_hashes", "advance", "by_initial_hash", "case", "engine", "harness_commit", "harness_root",
+           "manifest", "parse_unit", "pins", "price_check_units", "replay_session", "scenario_id", "task_row",
+           "tree_root", "units"]

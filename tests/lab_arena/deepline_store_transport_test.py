@@ -31,6 +31,8 @@ from lab_arena.store import (
         # the ordinary budget. The long budget is passed per call by the refresh thread.
         ("collection_public_miners_v1", {"p_after": None}, 8.0),
         ("collection_public_miners_v1", {"p_after": "5f1c"}, 8.0),
+        ("collection_participation_v1", {}, 25.0),
+        ("collection_participation_work_v1", {}, 8.0),
         ("lab_arena_whoami", {}, 8.0),
         ("lab_arena_transition_round", {"p_expected_status": "stage2", "p_next_status": "scoring"}, 8.0),
     ],

@@ -50,8 +50,8 @@ def test_disjoint_receipts():
 
 
 @pytest.mark.parametrize("slot,valid", [(0, True), (1, False), (2, False)])
-@pytest.mark.parametrize("filing", [False, True])
-def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slot, valid, filing):
+@pytest.mark.parametrize("filing,packet", [(False, False), (True, False), (False, True)])
+def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slot, valid, filing, packet):
     from lab_arena.service import LocalObjectStore
     from lab_arena.collection_journal import WorkflowJournal
     from lab_arena import collection_qualification
@@ -99,7 +99,14 @@ def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slo
                         lambda intake, db, j, st, quality, artifact, epoch: finished.append((st, quality, artifact)))
     args = (spec, tmp_path, SimpleNamespace(claim_pool=print), None, objects,
             None, {}, lambda _: SimpleNamespace(coldkey="ck"), None)
-    if not valid and slot < 2:
+    if packet:
+        def parse_packet(result, body, assigned_slot):
+            assert assigned_slot == slot and sc.ranked.wire_bytes(body) == wire
+            return sc.parse(result)
+
+        monkeypatch.setattr(sc, "lane", "facility_source_packet", raising=False)
+        monkeypatch.setattr(sc, "parse_packet", parse_packet, raising=False)
+    if not valid and (slot < 2 or packet):
         with pytest.raises(ValueError):
             sc.run(*args)
         assert finished[0][0] == "failed"
@@ -111,6 +118,16 @@ def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slo
     assert row["response"].encode() == raw and row["training_ok"] is False
     assert row["billing_complete"] == (status == "accepted")
     assert row["attempt"] == 1 and "not_forwarded" not in row
+    if packet:
+        assert row["miner_hotkey"] == "hk" and row["vault_receipt"] == {"signature": "fixture"}
+        original = WorkflowJournal.read_decision_exchange
+        for changed in ({"vault_receipt": None}, {"generation_id": "other"}, {"cost_microusd": 999}):
+            monkeypatch.setattr(WorkflowJournal, "read_decision_exchange",
+                                lambda *args: dict(original(*args), **changed))
+            with pytest.raises(ValueError, match="packet evidence"):
+                list(roster.attempts([dict(job, status=status, artifact_sha256=link)], objects, tmp_path))
+    else:
+        assert "vault_receipt" not in row and "miner_hotkey" not in row
     with pytest.raises(ValueError, match="lease"):
         list(roster.attempts([dict(job, scenario_id="SC-s99")], objects, tmp_path))
 

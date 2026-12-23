@@ -282,6 +282,7 @@
 "tests/lab_arena/collection_provider_only_consent_test.py": 4,
 "tests/lab_arena/collection_public_html_primary_test.py": 31,
 "tests/lab_arena/collection_public_miners_newest_funded934_pg_test.py": 18470,
+"tests/lab_arena/collection_public_miners_paid_walk1030_pg_test.py": 36000,
 "tests/lab_arena/collection_public_page_urls_test.py": 31,
 "tests/lab_arena/collection_public_status_test.py": 346,
 "tests/lab_arena/collection_qualification_handoff_test.py": 74,

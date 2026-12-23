@@ -31,6 +31,8 @@ def database():
             "746-reconcile-collection-generation.sql",
             "750-pending-collection-billing.sql",
             "877-settle-unbilled-provider-refusals.sql",
+            "1091-collection-billing-windows.sql",
+            "1094-require-original-billing-proof.sql",
         )
     )
 
@@ -83,7 +85,26 @@ def test_terminal_receipt_can_settle_once_only_from_its_original_key_and_generat
     pending = lambda: db.rpc(
         "collection_pending_billing_v1", {"p_after_job": None, "p_after_request": None}
     )
-    assert any(item["job"] == rid for item in pending())
+    original = next(item for item in pending() if item["job"] == rid)
+    created = original["created_unix"]
+    with pg.connect(**dsn) as c, c.cursor() as q:
+        q.execute("SET ROLE lab_arena_service")
+        def window(start, end, after=None):
+            q.execute(
+                "SELECT public.collection_pending_billing_window_v1(%s,%s,%s,%s)",
+                (after, request if after else None, start, end),
+            )
+            return q.fetchone()[0]
+
+        assert window(created, created + 1) == [original]
+        assert window(created - 1, created) == []
+        assert window(created, created + 1, rid) == []
+        assert window(None, created + 1) == []
+        q.execute(
+            "SELECT has_function_privilege('anon',"
+            "'public.collection_pending_billing_window_v1(uuid,text,bigint,bigint)','EXECUTE')"
+        )
+        assert not q.fetchone()[0]
     bad = Http({"data": {"id": "gen-other", "total_cost": 0}})
     assert rc.reconcile(db, Vault(), bad, rid, request)["status"] == "unresolved"
     with pg.connect(**dsn) as c, c.cursor() as q:
@@ -217,7 +238,7 @@ def test_poll_reads_only_eligible_owner_material_and_preserves_original_charge(
     db.close()
 
 
-def test_unbilled_refusal_settles_at_zero_only_after_a_day_of_missing_generation(database):
+def test_missing_lookup_never_prices_a_refusal_even_after_a_day(database):
     from scripts import reconcile_collection_generation as rc
 
     pg, dsn = database
@@ -268,43 +289,44 @@ def test_unbilled_refusal_settles_at_zero_only_after_a_day_of_missing_generation
     assert receipt(refused) == (None, None, None)
     age(refused)
     age(transport)
-    lookup = hashlib.sha256(Missing.body).hexdigest()
-    assert rc.reconcile(db, Vault(), Missing(), refused, "generate-1") == {"status": "settled", "cost_microusd": 0}
-    assert receipt(refused) == (0, 0, lookup)
-    assert rc.reconcile(db, Vault(), Missing(), refused, "generate-1") == {"status": "settled", "cost_microusd": 0}
-    # A transport error may have been billed; it is never settled from a missing lookup.
-    assert rc.reconcile(db, Vault(), Missing(), transport, "generate-1")["status"] == "unresolved"
-    assert receipt(transport) == (None, None, None)
-    direct = dict(p_job=transport, p_request="generate-1", p_generation="gen-refusal-0",
-                  p_response_hash="c" * 64, p_lookup_hash=lookup)
-    assert db.rpc("collection_settle_unbilled_refusal_v1", direct)["reason"] == "not_an_aged_refusal"
-    pending = db.rpc("collection_pending_billing_v1", {"p_after_job": None, "p_after_request": None})
-    assert refused not in {item["job"] for item in pending} and transport in {item["job"] for item in pending}
-    # The settlement binds the exact original receipt, not a caller-chosen one.
     other = failed_call("403", 403, "T", "P1-s1103")
+    routing = failed_call("404", 404, "U", "P1-s1104")
     age(other)
-    forged = dict(p_job=other, p_request="generate-1", p_generation="gen-refusal-403",
-                  p_response_hash="d" * 64, p_lookup_hash=lookup)
-    with pytest.raises(store.ArenaStoreError):
-        db.rpc("collection_settle_unbilled_refusal_v1", forged)
-    assert receipt(other) == (None, None, None)
-    assert db.rpc("collection_settle_unbilled_refusal_v1", dict(forged, p_response_hash="c" * 64))["status"] == "settled"
-    # A sweep that lost the race reports the existing settlement.
-    assert db.rpc("collection_settle_unbilled_refusal_v1", dict(forged, p_response_hash="c" * 64)) == {
-        "status": "settled", "cost_microusd": 0}
+    age(routing)
+    for rid, status in [(refused, 429), (other, 403), (routing, 404), (transport, 0)]:
+        result = rc.reconcile(db, Vault(), Missing(), rid, "generate-1")
+        assert result["status"] == "unresolved"
+        assert result["original_http_status"] == status
+        assert result["generation_lookup_http"] == 404
+        direct = dict(p_job=rid, p_request="generate-1", p_generation=f"gen-refusal-{status}",
+                      p_response_hash="c" * 64, p_lookup_hash=hashlib.sha256(Missing.body).hexdigest())
+        assert db.rpc("collection_settle_unbilled_refusal_v1", direct)["status"] == "unresolved"
+        assert receipt(rid) == (None, None, None)
+        after = None
+        pending = set()
+        for _ in range(4):
+            page = db.rpc("collection_pending_billing_v1",
+                          {"p_after_job": after, "p_after_request": "generate-1" if after else None})
+            if not page:
+                break
+            pending.update(item["job"] for item in page)
+            after = page[-1]["job"]
+        assert rid in pending
+
+        class Priced:
+            body = json.dumps({"data": {"id": direct["p_generation"], "total_cost": 0.0002}}).encode()
+
+            def send(self, **kw):
+                return broker.ProviderResponse(200, {}, self.body)
+
+        for http in (Priced(), Missing()):
+            assert rc.reconcile(db, Vault(), http, rid, "generate-1") == {"status": "settled", "cost_microusd": 200}
+        assert receipt(rid) == (200, 200, hashlib.sha256(Priced.body).hexdigest())
+        with pytest.raises(store.ArenaStoreError):
+            db.rpc("collection_settle_generation_v1", dict(direct, p_cost=0))
+        assert receipt(rid)[:2] == (200, 200)
     with pg.connect(**dsn) as c, c.cursor() as q:
         q.execute("select has_function_privilege('anon','collection_settle_unbilled_refusal_v1(uuid,text,text,text,text)','EXECUTE')")
         assert q.fetchone() == (False,)
 
-    # The transport error still settles from an exact positive charge, which
-    # also leaves the shared module ledger without an open bill.
-    class Priced:
-        body = json.dumps({"data": {"id": "gen-refusal-0", "total_cost": 0.0002}}).encode()
-
-        def send(self, **kw):
-            return broker.ProviderResponse(200, {}, self.body)
-
-    assert rc.reconcile(db, Vault(), Priced(), transport, "generate-1") == {"status": "settled", "cost_microusd": 200}
-    assert transport not in {item["job"] for item in db.rpc(
-        "collection_pending_billing_v1", {"p_after_job": None, "p_after_request": None})}
     db.close()

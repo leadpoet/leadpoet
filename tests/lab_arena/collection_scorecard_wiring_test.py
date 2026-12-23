@@ -53,6 +53,20 @@ def test_scorecard_manifest_round_trips_through_experiment_loader():
     assert len(spec.slots) == scorecard.COUNT
 
 
+def test_astra_scorecard_pricing_is_bound_to_the_matched_roster(monkeypatch):
+    from lab_arena import collection_base_skills, collection_private_evaluation
+
+    roster = collection_base_skills.ASTRA_ROSTERS[0]
+    monkeypatch.setattr(scorecard, "roster_for", lambda batch: roster)
+    monkeypatch.setattr(type(roster), "installed", lambda self, inputs: [])
+    monkeypatch.setattr(collection_private_evaluation, "run_private_evaluation",
+                        lambda *args, **kwargs: args[5])
+    pricing = lambda model, *, roster=None: (model, roster)
+    bound = scorecard.run(SimpleNamespace(batch_id=roster.batch_id()), object(), None, None, None, None,
+                          pricing, None, None)
+    assert bound(ranked_campaign.ASTRA) == (ranked_campaign.ASTRA, roster.ID)
+
+
 def test_qualification_is_bound_to_its_own_roster_and_schema(monkeypatch):
     from lab_arena import collection_qualification as sec
     from lab_arena.collection_experiment import load_experiment

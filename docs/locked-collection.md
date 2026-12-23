@@ -286,3 +286,50 @@ The $420 authorization applies to Claude inference and is cumulative: the earlie
 ## Related
 
 Study notes that still hold traps: [email RL evaluation](email-rl-evaluation.md), [sales sandbox training](sales-sandbox-training.md), [prospecting campaign](prospecting-campaign.md), [company evidence lookup](company-evidence-lookup.md).
+
+### Billing recovery windows
+
+Install migration 1091 before upgrading the existing collection watcher.
+Keep the same service, timer, state path and original account. The hourly
+scan has first use of the lookup budget. Additional checks target five minutes,
+30 minutes, two hours and 24 hours after the job finishes. They share the
+same deadline and call limit. The timer and backlog can shift these times.
+The hourly scan also catches late receipts and calls predating the upgrade.
+
+Inspect the watcher's collection_billing output. An unavailable fast window
+requires checking the migration and database permissions. A nonzero
+escalated_persistent_unresolved count requires checking original account
+access and exact billing evidence. The watcher keeps checking. Preserve
+unknown costs and outstanding reservations. A generation lookup returning
+404 alone cannot prove zero cost. Roll back the watcher code if necessary,
+retaining its cursor and the compatible hourly database function.
+
+With migration 1094, inspect `original_http_status` for the inference POST
+and `generation_lookup_http` for the later billing GET. A GET 404 means
+the account lookup found no record. Even an aged POST 403, 404 or 429
+stays unpriced until the original provider supplies an exact bill.
+The old refusal RPC can no longer create a settlement. Apply 1094 before
+updating the watcher, preserve the cursor and leave 1094 installed if
+the watcher rolls back. Earlier settlements are immutable and excluded
+from pending scans. Investigate conflicting original bills separately.
+
+For a private error audit, use the same journal's
+`read_provider_error(request_id, request_sha256, vault_identity)` with
+the independently verified historical identity. It authenticates the POST
+and reports whether usage and a charge were present. It cannot authorize
+a settlement, another request or a release. Keep the journal on its host.
+
+Migration 1095 applies the same billing hold to unpriced 403 and 429
+receipts as to other unknown charges. A failed refusal cannot satisfy a
+two-slot canary. A release hold applies to a batch and model. It does
+not authorize switching payer or bypassing a shared study or funding
+limit. The existing 24-hour rule can change eligibility for up to three
+aged jobs per arm, never the reservation or amount owed. The cooldown,
+single probe, failed probe and systemic billing stops still apply.
+
+Migration 1096 moves unissued slots with an unsettled charge to the
+review count in the queue readers. The capacity monitor identifies them
+as needing receipt reconciliation. An unaffected arm keeps its own
+release decision. Native refill and dispatch still use the existing
+release hints, selection, grant and claim checks. A lower queue depth
+alone does not demonstrate a worker start.

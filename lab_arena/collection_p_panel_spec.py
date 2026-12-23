@@ -104,7 +104,17 @@ slot per unit, each bound to its batch by name:
   Its near-ai/fp8 contact-P9 canary returned 429 on the first call (December 18), so `serving_glm53flash_p9_r2`
   retries the same units on the same route once, and `serving_glm53flash_inceptron_p9` and `_p10` hold the card's
   fallback route (inceptron/fp8, fixed before any reply), each slot capped at 11,200 micro-USD so that every approved
-  scope of the card stays within its 6.00 USD of subnet emissions.
+  scope of the card stays within its 6.00 USD of subnet emissions. 13 of `serving_glm53flash_inceptron_p10`'s slots
+  failed (71, 75, 125-134 and 152, December 18); `serving_glm53flash_inceptron_p10_r2` gives those units their one
+  retry on the same route, model, units and settings as a new roster (`GLM53_FLASH_RETRY_STAGES`); its 168,000
+  micro-USD of slot caps (two-unit canary and the 13 slots) take the card's approvals to 6.22 USD of subnet emissions, so the SUBNET desk releases them
+  only against the card's settled spend. The finished
+  original roster retires, keeping its jobs, bills and reports, since a request binds to only one named stage.
+* Step 2 of the open serving screen (Poet-26B card open-serving-confirm-2026-12-17, `SERVING_P8_STAGES`):
+  `serving_pro_nebius_p8`, DeepSeek V4 Pro alone on nebius/fp8 (step 1's route) at provider-default reasoning, once on
+  each of Stage 1's 200 frozen heldout-P8 units under action protocol v2, with the serving stages' settings, 0.15 USD
+  slot cap and two-unit canary. It is the only named stage that admits V4 Pro on heldout-P8, and only on nebius/fp8.
+  Evaluation only; no reply enters a training store.
 """
 
 from __future__ import annotations
@@ -214,12 +224,25 @@ GLM53_FLASH_RECOVERY_TABLE = {
         "contact-P10", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[route.GLM_53_FLASH]),
 }
 GLM53_FLASH_RECOVERY_STAGES = tuple(GLM53_FLASH_RECOVERY_TABLE)
+# The inceptron/fp8 P10 roster's one retry (December 18): the same panel, model, route and units as a new roster, for
+# its 13 failed slots only (GLM53_FLASH_P10_RETRY_SLOTS). The original roster retires (RETIRED_STAGES) and keeps its
+# jobs, bills and reports.
+GLM53_FLASH_RETRY_TABLE = {
+    "serving_glm53flash_inceptron_p10_r2": GLM53_FLASH_RECOVERY_TABLE["serving_glm53flash_inceptron_p10"],
+}
+GLM53_FLASH_RETRY_STAGES = tuple(GLM53_FLASH_RETRY_TABLE)
+GLM53_FLASH_P10_RETRY_SLOTS = (71, 75, *range(125, 135), 152)
 # The card's per-panel cap: 200 slots x 11,500 = 2,300,000 micro-USD of provider charges (2.99 USD of subnet emissions).
 GLM53_FLASH_CAP_MICROUSD = 11_500
 # The recovery and fallback stages' per-slot cap. Every approved scope across the card's rosters stays within the
 # card's 4,615,384 micro-USD of provider charges (6.00 USD of subnet emissions at 13,000 bps): 1006's spent P9 canary
 # (23,000) and P10 roster (2,300,000), the retry roster (200 x 11,200) and the two fallback canaries (4 x 11,200).
 GLM53_FLASH_RECOVERY_CAP_MICROUSD = 11_200
+SERVING_P8_EXPERIMENT = "open-serving-confirm-v1"
+# Step 2 of the open serving screen (December 18): V4 Pro alone on heldout-P8 (v2), on the route step 1 read P10 on:
+# stage -> (model, route).
+SERVING_P8_TABLE = {"serving_pro_nebius_p8": (route.DEEPSEEK_V4_PRO, SERVING_P10_TABLE["serving_pro_nebius_p10_r3"][1])}
+SERVING_P8_STAGES = tuple(SERVING_P8_TABLE)
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
     "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -252,8 +275,23 @@ SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag)
 SOLO_STAGES_TABLE |= {stage: ("contact-P10", "v1", model, False, tag) for stage, (model, tag) in SERVING_P10_TABLE.items()}
 SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag)
                       for stage, (panel, model, tag) in (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE).items()}
+SOLO_STAGES_TABLE |= {stage: ("heldout-P8", "v2", model, False, tag) for stage, (model, tag) in SERVING_P8_TABLE.items()}
+SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag) for stage, (panel, model, tag) in GLM53_FLASH_RETRY_TABLE.items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
+# The worker and offline planner use one selection, order and route map. The
+# shipped empty registry does not publish a stage. No runtime pin override.
+CONTACT_CARD = "contact-independent-v1"
+CONTACT_ARMS = {
+    "ci1_sonnet": (route.SONNET, campaign.route(route.SONNET)),
+    "ci1_kimi": SERVING_P10_TABLE["serving_kimi_p10_r3"],
+    "ci1_pro": SERVING_P10_TABLE["serving_pro_nebius_p10_r3"],
+    "ci1_opus": (route.OPUS, campaign.route(route.OPUS)),
+}
+CONTACT_STAGES = tuple(CONTACT_ARMS) if bank.CASES_CLEAR_SHA256 == bank.CONTACT_V1_REGISTRY_SHA256 else ()
+for _name in CONTACT_STAGES:
+    _model, _route = CONTACT_ARMS[_name]
+    SOLO_STAGES_TABLE[_name] = (CONTACT_CARD, "clear", _model, False, _route)
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
 SOLO_OFF_STAGES = tuple(stage for stage, row in SOLO_STAGES_TABLE.items() if row[3])
 # Stages the gateway binds nothing to any more (Flash 1214 on Cloudflare, then on parasail/fp8 and on
@@ -271,11 +309,17 @@ RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8", "serving_kimi_p10", "serving_pr
                   # Superseded by serving_pro_nebius_p10_r3 (same units, route and model) after nebius/fp8's 429s.
                   "serving_pro_nebius_p10_r2",
                   # Superseded by serving_kimi_p10_r3 (same units, route and model) after deepinfra/bf16's 429s.
-                  "serving_kimi_p10_r2")
+                  "serving_kimi_p10_r2",
+                  # Finished (187 accepted, 13 failed); its failed slots' one retry runs as serving_glm53flash_inceptron_p10_r2
+                  # (same units, route and model), and a request can bind to only one named stage.
+                  "serving_glm53flash_inceptron_p10")
 SOLO_CAP_MICROUSD = 150_000
 # A single-model stage's per-slot cap where it differs from SOLO_CAP_MICROUSD.
 SOLO_STAGE_CAPS_MICROUSD = dict.fromkeys(GLM53_FLASH_STAGES, GLM53_FLASH_CAP_MICROUSD) | dict.fromkeys(
-    GLM53_FLASH_RECOVERY_STAGES, GLM53_FLASH_RECOVERY_CAP_MICROUSD)
+    GLM53_FLASH_RECOVERY_STAGES + GLM53_FLASH_RETRY_STAGES, GLM53_FLASH_RECOVERY_CAP_MICROUSD)
+SOLO_STAGE_CAPS_MICROUSD.update({
+    name: FRONTIER_CAPS_MICROUSD.get(CONTACT_ARMS[name][0], SOLO_CAP_MICROUSD) for name in CONTACT_STAGES
+})
 # One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
 # GLM 5.3 Flash's inceptron/fp8 read (LAB COORDINATOR, Dec 18) runs its pilot at concurrency 1, one slot per
 # release: a one-slot canary, then one-slot receipts. One miner claimed the near-ai pilot's slots in parallel.
@@ -288,7 +332,7 @@ NAMED_STAGES = V2_STAGES + FRONTIER_STAGES + tuple(stage for stage in SOL_STAGES
     stage for stage in SOLO_STAGES if stage not in SOLO_OFF_STAGES and stage not in RETIRED_STAGES)
 ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES
 ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
-_SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
+_SLOTS = {CONTACT_CARD: 20, "price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
           "contact-P10": 200, "contact-P9": 200, "heldout-P8": 200}
 # RESEARCH LAB, 2026-12-11, within the 60 USD Gavin approved for the read: every slot of an
 # open-teacher price check after its canary pair (slots 2 to 79) may spend at most 0.15 USD of
@@ -386,6 +430,8 @@ def reasoning_off_stage(model: str, unit: str, protocol: str = "v1", on_route: s
 
 def stage_arms(stage: str):
     """A stage's experiment, split, the gap-read stage whose units it runs, and its two models."""
+    if stage in CONTACT_STAGES:
+        return CONTACT_CARD, "audit_pilot", CONTACT_CARD, (CONTACT_ARMS[stage][0],)
     if stage in STAGES or stage in V2_STAGES:
         return EXPERIMENT, "component_gap_read", stage, campaign.MODELS
     if stage in FRONTIER_STAGES:
@@ -398,8 +444,10 @@ def stage_arms(stage: str):
         return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (PRO_PICK_TABLE[stage][0],)
     if stage in SERVING_P10_STAGES:
         return SERVING_P10_EXPERIMENT, "open_serving_screen", "contact-P10", (SERVING_P10_TABLE[stage][0],)
-    if stage in GLM53_FLASH_STAGES + GLM53_FLASH_RECOVERY_STAGES:
-        panel, model, _ = (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE)[stage]
+    if stage in SERVING_P8_STAGES:
+        return SERVING_P8_EXPERIMENT, "open_serving_screen", "heldout-P8", (SERVING_P8_TABLE[stage][0],)
+    if stage in GLM53_FLASH_STAGES + GLM53_FLASH_RECOVERY_STAGES + GLM53_FLASH_RETRY_STAGES:
+        panel, model, _ = (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE | GLM53_FLASH_RETRY_TABLE)[stage]
         return GLM53_FLASH_EXPERIMENT, "open_serving_screen", panel, (model,)
     if stage in SOLO_STAGES:
         panel, _, model, off, _ = SOLO_STAGES_TABLE[stage]
@@ -447,9 +495,32 @@ def protocol_stage(protocol: str, model: str | None = None, unit: str | None = N
     return stages[0] if stages else None
 
 
+def contact_pilot_rows(rows):
+    """Use only the first five cases per writer and family in the reviewed bank order."""
+    groups = {f"{writer}-{family}": [] for writer in "AB" for family in ("P9", "P10")}
+    units = []
+    selected = []
+    for row in rows:
+        unit = row["unit"]
+        card, _, cid = unit.partition(":")
+        group = cid.rpartition("-")[0]
+        if (card != CONTACT_CARD or group not in groups or not bank.CLEAR_CASE_ID.fullmatch(cid)
+                or row["scenario_id"] != bank.scenario_id(unit) or (units and unit <= units[-1])):
+            raise ValueError("invalid, duplicate or unordered case")
+        units.append(unit)
+        groups[group].append(cid)
+        if len(groups[group]) <= 5:
+            selected.append(row)
+    if any(len(group) != 66 for group in groups.values()):
+        raise ValueError("unexpected writer/family counts")
+    return selected
+
+
 @lru_cache(maxsize=len(_SLOTS))
 def _units_for_scope(units_of: str) -> tuple[str, ...]:
     """Teacher stages share the same frozen unit order as the matching gap-read stage."""
+    if units_of == CONTACT_CARD and CONTACT_STAGES:
+        return tuple(r["unit"] for r in contact_pilot_rows(bank.manifest("clear")["cases"]))
     if units_of == "rerun":
         return tuple(unit for unit in bank.units() if bank.parse_unit(unit)[0] in RERUN_PANELS)
     if units_of in bank.PANELS:
@@ -479,8 +550,18 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
     experiment, split, units_of, models = stage_arms(stage)
     units = _units_for_scope(units_of)
     protocol = stage_protocol(stage)
-    cases_sha256, engine_sha256 = bank.pins(protocol)
-    routes, caps = stage_routes(stage), stage_caps(stage)
+    width = 1 if stage in FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES else 2
+    return _freeze(stage, experiment, split, protocol, models, stage_routes(stage), stage_caps(stage),
+                   bank.pins(protocol)[0], units, [dict(bank.case(unit, protocol)) for unit in units],
+                   width=width, size=_SLOTS[units_of], cap_for=slot_cap)
+
+
+def _freeze(stage, experiment, split, protocol, models, routes, caps, cases_sha256, units, cases, *,
+            width, size, cap_for):
+    """Encode the same batch identity for review and execution. Only _plan loads registered stages."""
+    if units != tuple(case["unit"] for case in cases):
+        raise ValueError("P-panel case order differs from the roster")
+    engine_sha256 = bank.pins(protocol)[1]
     settings = {"action_protocol": bank.ACTION_PROTOCOLS[protocol], "max_turns": bank.MAX_TURNS,
                 "max_output_tokens": campaign.MAX_OUTPUT_TOKENS,
                 "seconds_per_unit": campaign.SECONDS_PER_UNIT,
@@ -499,13 +580,13 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
         "terms_sha256": POOL_TERMS_HASH,
         "payment_rule": POOL_PAYMENT_RULE,
         "reward_rate_bps": 13000,
-        "harness_commit": bank.HARNESS_COMMIT,
+        "harness_commit": bank.harness_commit(protocol),
         "cases_sha256": cases_sha256,
         "engine_sha256": engine_sha256,
         "settings": settings,
         "arms": [{"model": model, "revision": route.REVISIONS[model], "route": routes[model],
                   "repeats": 1, "budget_microusd": caps[model]} for model in models],
-        "cases": [dict(bank.case(unit, protocol)) for unit in units],
+        "cases": cases,
     }
     if stage in SOL_STAGES:
         manifest.update(SOL_MANIFEST_FIELDS)
@@ -513,10 +594,10 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                       allow_nan=False).encode()
     batch = "pool-" + sha256(blob).hexdigest()
     slots = tuple((batch, index * len(models) + arm, bank.scenario_id(unit), model, 1,
-                   slot_cap(stage, index * len(models) + arm, model))
+                   cap_for(stage, index * len(models) + arm, model))
                   for index, unit in enumerate(units) for arm, model in enumerate(models))
     pair = sum(caps[model] for model in models)
-    if (len(models) != (1 if stage in FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES else 2) or len(slots) != _SLOTS[units_of]
+    if (len(models) != width or len(slots) != size
             or sum(slot[-1] for slot in slots[:len(models)]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")
@@ -558,8 +639,8 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "GLM53_FLASH_CAP_MICROUSD",
-           "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_RECOVERY_CAP_MICROUSD", "GLM53_FLASH_RECOVERY_STAGES", "GLM53_FLASH_RECOVERY_TABLE", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
-           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
+           "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_RECOVERY_CAP_MICROUSD", "GLM53_FLASH_RECOVERY_STAGES", "GLM53_FLASH_RECOVERY_TABLE", "GLM53_FLASH_P10_RETRY_SLOTS", "GLM53_FLASH_RETRY_STAGES", "GLM53_FLASH_RETRY_TABLE", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
+           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_P8_EXPERIMENT", "SERVING_P8_STAGES", "SERVING_P8_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "GLM53_FLASH_SERIAL_STAGES", "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES", "SOLO_STAGE_CAPS_MICROUSD",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",

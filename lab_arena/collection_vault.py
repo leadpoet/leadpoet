@@ -117,8 +117,12 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
     if roster is not None:
-        from lab_arena import collection_email_rl, collection_p_panel_spec
+        from lab_arena import collection_base_skills, collection_email_rl, collection_p_panel_spec
+        priced_skills = (collection_base_skills.ASTRA_ROSTERS + collection_base_skills.SALES_BASETEN_ROSTERS
+                         + collection_base_skills.SALES_PANEL_ROSTERS + collection_base_skills.SALES_REVISED_ROSTERS + collection_base_skills.SALES_COUNTED_ROSTERS + collection_base_skills.SALES_COMPLETE_ROSTERS + collection_base_skills.SALES_PRIMARY_ROSTERS)
+        base_skill = next((item for item in priced_skills if item.ID == roster), None)
         routes = (collection_email_rl.routes("sol") if roster == collection_email_rl.SOL_SAFETY_BATCH
+                  else base_skill.ROUTES if base_skill is not None
                   else collection_p_panel_spec.stage_routes(roster))
         if correction or standing or routes.get(model) != route:
             raise ValueError("standing_vault_invalid_route")
@@ -315,7 +319,7 @@ def consume(database, document, caller):
             raise ValueError("standing_vault_readback_unavailable")
         return {"authorized": True}
     from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE
-    long_inkling = False
+    extended_scorecard = False
     evaluation = document.get("namespace") == EVALUATION_NAMESPACE
     eval_request = re.fullmatch(r"eval-(?:[0-9]|[1-5][0-9]|6[0-3])", str(document.get("request")))
     if evaluation != bool(eval_request):
@@ -442,7 +446,15 @@ def consume(database, document, caller):
             # both native rosters. This also prevents Q6c's historical GTM schema
             # from falling through to the legacy GTM prompt-hash admission.
             scorecard = base_skill[0]
-        if scorecard:
+        from lab_arena.collection_sales_workflows import gateway_claim
+        sales = gateway_claim(document)
+        if sales is not None:
+            if research_responses or base_skill:
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            scenario, scorecard_batch = sales["scenario_id"], sales["batch_id"]
+            matched = []
+            strict_ranked = False
+        elif scorecard:
             scenario, expected_schema = scorecard.request_index().get(
                 (model, document["request_hash"]), (None, None)
             )
@@ -456,16 +468,46 @@ def consume(database, document, caller):
             if not isinstance(history, list) or history:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             scorecard_batch = scorecard.batch_id()
+            if base_skill and scorecard in collection_base_skills.ASTRA_ROSTERS:
+                # Pricing and the ZDR allowance follow the exact roster matched
+                # by request hash, never a caller-supplied roster label.
+                size = document.get("wire_bytes")
+                if (type(size) is not int or size <= 0
+                        or broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * size
+                        >= ranked_campaign.ASTRA_LONG_CONTEXT):
+                    raise ValueError("standing_vault_invalid_evaluation_wire")
+                priced_roster = scorecard.ID
+            elif base_skill and scorecard in (collection_base_skills.SALES_PANEL_ROSTERS
+                                              + collection_base_skills.SALES_REVISED_ROSTERS + collection_base_skills.SALES_COUNTED_ROSTERS + collection_base_skills.SALES_COMPLETE_ROSTERS + collection_base_skills.SALES_PRIMARY_ROSTERS):
+                size = document.get("wire_bytes")
+                if (type(size) is not int or size <= 0
+                        or broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * size
+                        > 6144):
+                    raise ValueError("standing_vault_invalid_evaluation_wire")
+                priced_roster = scorecard.ID
+            elif base_skill and scorecard in collection_base_skills.SALES_BASETEN_ROSTERS:
+                priced_roster = scorecard.ID
             # Only exact extended-output rosters on their already verified wires.
-            long_inkling = bool(
-                base_skill and scorecard.MAX_TOKENS == 32768
-                and model in (ranked_campaign.MINI, ranked_campaign.INKLING_SMALL)
-                and scorecard in (collection_base_skills.MINI_OUTPUT_ROSTERS
-                                  + collection_base_skills.MINI_REASONING_ROSTERS
-                                  + collection_base_skills.MINI_REPAIR_ROSTERS
-                                  + collection_base_skills.FIELD_ROSTERS
-                                  + collection_base_skills.JOURNEY_ROSTERS)
-            )
+            if base_skill and scorecard.MAX_TOKENS == 32768:
+                if model == ranked_campaign.INTELLECT_4:
+                    extended_scorecard = scorecard in (
+                        collection_base_skills.INTELLECT_ROSTERS + collection_base_skills.INTELLECT_I15_ROSTERS)
+                elif model == ranked_campaign.MUSE_GLIMMER:
+                    extended_scorecard = scorecard in (
+                        collection_base_skills.GLIMMER_ROSTERS + collection_base_skills.GLIMMER_TASK_ROSTERS)
+                elif model == ranked_campaign.MISTRAL_5_FLASH:
+                    extended_scorecard = scorecard in collection_base_skills.FLASH5_ROSTERS
+                elif model == ranked_campaign.MISTRAL_5_NANO:
+                    extended_scorecard = scorecard in collection_base_skills.NANO5_ROSTERS
+                elif model == ranked_campaign.ASTRA:
+                    extended_scorecard = scorecard in collection_base_skills.ASTRA_ROSTERS
+                elif model in (ranked_campaign.MINI, ranked_campaign.INKLING_SMALL):
+                    extended_scorecard = scorecard in (
+                        collection_base_skills.MINI_OUTPUT_ROSTERS + collection_base_skills.MINI_REASONING_ROSTERS
+                        + collection_base_skills.MINI_REPAIR_ROSTERS + collection_base_skills.FIELD_ROSTERS
+                        + collection_base_skills.JOURNEY_ROSTERS + collection_base_skills.APPROVAL_ROSTERS
+                        + collection_base_skills.ADDITION_ROSTERS
+                    )
             matched = []
             strict_ranked = False
         elif email_rl:
@@ -676,7 +718,7 @@ def consume(database, document, caller):
         or (not evaluation and model in CORRECTION_TEACHERS)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
-        or not 1 <= document["tokens"] <= (32768 if research_responses or long_inkling else 16384)
+        or not 1 <= document["tokens"] <= (32768 if research_responses or extended_scorecard else 16384)
         or type(document["wire_bytes"]) is not int
         or not 0 < document["wire_bytes"] <= 1048576
     ):

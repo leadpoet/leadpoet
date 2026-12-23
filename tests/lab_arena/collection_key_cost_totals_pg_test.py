@@ -264,6 +264,8 @@ def test_reenrolled_same_key_reconciles_holds_left_on_its_revoked_grant(current)
 
     for _ in range(2):
         install(p, 881)
+    for _ in range(2):
+        install(p, 1091)
     assert closed()
     # Another hotkey funding the same account does not reopen this hotkey's revoked grant.
     other = enroll(2, "other-hotkey")
@@ -306,3 +308,23 @@ def test_reenrolled_same_key_reconciles_holds_left_on_its_revoked_grant(current)
     assert p.rpc("revoke", renewed[0], renewed[1], "live")["status"] == "revoked"
     assert not calls & billing_feed(p)
     assert p.rpc("billing_subject", rid, "upstream")["credential"] is None
+
+
+def test_original_bill_replaces_only_one_reservation_after_missing_lookups(current):
+    p = current
+    job, token = prepare(p, 1_000_000)
+    for n in (829, 831, 877, 1094, 1094):
+        install(p, n)
+    key = job["openrouter_key_id"]
+    settled, unresolved = totals(p, key)
+    for name, status in (("routing", 404), ("refused", 429)):
+        assert p.reserve(job, token, name, 25) == "reserved"
+        p.record(job, token, name, None, "gen-" + name, status=status)
+    p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 201)
+    refused = (job["job_id"], "refused", "gen-refused", digest("refusedresponse"), digest("lookup"))
+    for _ in range(2):
+        assert p.rpc("settle_unbilled_refusal", *refused)["reason"] == "original_bill_required"
+        assert totals(p, key) == [settled, unresolved + 50]
+    for _ in range(2):
+        assert p.rpc("settle_generation", *refused, 8)["status"] == "settled"
+        assert totals(p, key) == [settled + 8, unresolved + 25]

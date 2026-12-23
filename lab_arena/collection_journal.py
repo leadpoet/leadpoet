@@ -294,6 +294,53 @@ class WorkflowJournal:
         """Recover private evidence against its reservation, even without a receipt."""
         return self._read_provider_call(request_id, request_sha256, complete=False)
 
+    def read_provider_error(self, request_id, request_sha256, vault_identity):
+        """Classify a failed POST using the original pinned identity. Never settle it."""
+        from lead_order_vault import trust
+        from lead_order_vault.envelope import RECEIPT_SCHEMA
+        from lab_arena import provider_costs
+
+        evidence = self.read_interrupted_call(request_id, request_sha256)
+        status = evidence.get("observed_status")
+        if (evidence.get("provider") != "openrouter" or evidence.get("outcome") != "http_error"
+                or type(status) is not int or not 400 <= status <= 599):
+            raise ValueError("not an original HTTP error")
+        receipt = trust.verify_signed(vault_identity, evidence.get("vault_receipt"))
+        expected = {
+            "schema": RECEIPT_SCHEMA, "host": "openrouter.ai", "outcome": "response",
+            "standing_job": evidence.get("run_id"),
+            "standing_request": evidence.get("request_id"),
+            "provider": "openrouter",
+            "method": "POST",
+            "path": "/api/v1/chat/completions",
+            "request_sha256": evidence.get("request_sha256"),
+            "response_status": status,
+            "response_sha256": evidence.get("response_sha256"),
+        }
+        if any(receipt.get(key) != value for key, value in expected.items()):
+            raise ValueError("signed receipt does not authenticate the original provider error")
+        usage = "unverified"
+        cost = None
+        if evidence["body_state"] == "received":
+            raw = base64.b64decode(evidence["body_b64"], validate=True)
+            try:
+                body = provider_costs.parse_openrouter_bill(raw)
+                if isinstance(body, dict):
+                    usage = "present" if "usage" in body else "absent"
+                    cost = provider_costs.openrouter_cost(body)
+            except (ValueError, ArithmeticError, RecursionError):
+                pass
+        return {
+            "evidence_kind": "original_provider_response",
+            "provider_status": status,
+            "provider_reported_usage": usage,
+            "exact_cost_microusd": None if cost is None else cost.microusd,
+            "exact_cost_status": "unresolved" if cost is None else "reported",
+            "pre_generation_status": "unverified",
+            "auxiliary_charge_status": "unresolved",
+            "billing_lookup_status": "separate_evidence_required",
+        }
+
     def read_judge_response(self, request_id, request_sha256):
         """Original HTTP response only. Verdict validation and settlement are independent."""
         doc = self._read_provider_call(request_id, request_sha256, complete=True)

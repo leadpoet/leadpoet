@@ -18,6 +18,14 @@ DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017"
 # ALL_ROUTES: every route map that equals ALL_ROUTES keeps its exact keys.
 DEEPSEEK_V41_FLASH_1214 = "deepseek/deepseek-v4.1-flash-1214"
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
+INTELLECT_4 = "prime-intellect/intellect-4"
+MUSE_GLIMMER = "meta/muse-glimmer-1.5"
+MISTRAL_5_FLASH = "mistralai/mistral-5-flash"
+ASTRA = "openai/gpt-6.3-astra"
+ASTRA_LONG_CONTEXT = 272_000
+MISTRAL_5_NANO = "mistralai/mistral-5-nano"
+TERRA_61 = "openai/gpt-6.1-terra"
+GLM_52 = "z-ai/glm-5.2"
 # The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) runs these two only on
 # their own P-panel rosters (P_PANEL_SERVING_ROUTES), so they are not in ALL_ROUTES either.
 GLM_54 = "z-ai/glm-5.4"
@@ -185,6 +193,19 @@ P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES, **P_PA
 # mistral allows 131,072 output tokens against 943,718, and inceptron precedes parasail by name. Its own ceiling is in
 # ROUTE_PRICE_LIMITS; it runs only on its own named stages.
 P_PANEL_GLM53_FLASH_FALLBACK_ROUTES = {GLM_53_FLASH: "inceptron/fp8"}
+# Sales 1000 #227 only. These routes are isolated from every standing route map and bound to the approved
+# synthetic panel. Terra's short-input requests stay below its 272k public pricing tier.
+SALES_227_TERRA_ROUTES = {TERRA_61: "azure"}
+SALES_227_GLM52_ROUTES = {GLM_52: "baseten/fp8"}
+SALES_227_ROUTES = {**SALES_227_TERRA_ROUTES, **SALES_227_GLM52_ROUTES}
+SALES_227_ROUTE_SETS = (SALES_227_TERRA_ROUTES, SALES_227_GLM52_ROUTES)
+SALES_227_MAX_INPUT_TOKENS = {TERRA_61: 6_144, GLM_52: 6_144}
+SALES_227_MAX_OUTPUT_TOKENS = {TERRA_61: 3_584, GLM_52: 4_096}
+SALES_227_CAPS_MICROUSD = {TERRA_61: 27_000, GLM_52: 27_000}
+SALES_227_TERRA_CONTEXT_TIER = [{
+    "min_prompt_tokens": 272_000, "prompt": "0.000002", "completion": "0.0000075",
+    "input_cache_read": "0.0000001", "input_cache_write": "0.0000025",
+}]
 # DeepSeek V4 Pro's serving canary returned 429 on deepinfra/fp8 at concurrency 1 (December 17), so the arm owner
 # re-pilots it on four other fp8 routes, in this order, taking the first whose canary is accepted with no 429. Each is
 # in the strict zero-retention list without safety retention, status 0, with structured output and token limits
@@ -194,8 +215,20 @@ P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
     {DEEPSEEK_V4_PRO: tag} for tag in ("nebius/fp8", "coreweave/fp8", "parasail/fp8", "pearl-research/fp8"))
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
-SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES, INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]}
+SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES,
+                    INKLING_SMALL: ALL_ROUTES[INKLING_SMALL], INTELLECT_4: "primeintellect/mxfp8",
+                    MUSE_GLIMMER: "deepinfra/fp4", MISTRAL_5_FLASH: "mistral/zdr",
+                    MISTRAL_5_NANO: "mistral/zdr", ASTRA: "openai"}
+SALES_WRITING_QWEN_ROUTE = "coreweave/fp8"
+SALES_BASETEN_ROUTES = {KIMI_K31_PRO: "baseten/fp8"}
 EVALUATION_ROUTE_SETS = (
+    {QWEN27B: SALES_WRITING_QWEN_ROUTE},
+    SALES_BASETEN_ROUTES,
+    {INTELLECT_4: SCORECARD_ROUTES[INTELLECT_4]},
+    {MUSE_GLIMMER: SCORECARD_ROUTES[MUSE_GLIMMER]},
+    {MISTRAL_5_FLASH: SCORECARD_ROUTES[MISTRAL_5_FLASH]},
+    {ASTRA: SCORECARD_ROUTES[ASTRA]},
+    {MISTRAL_5_NANO: SCORECARD_ROUTES[MISTRAL_5_NANO]},
     {INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]},
     {SONNET: ALL_ROUTES[SONNET]}, *({m: tag} for m, tag in SKILL_ROUTES.items()),
     ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, QWEN_SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES,
@@ -209,7 +242,8 @@ EVALUATION_ROUTE_SETS = (
     *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_SOL_OPENAI_ROUTES, P_PANEL_PRO_ROUTES,
     P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
     *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, P_PANEL_GLM_ROUTES, P_PANEL_MINIMAX_ROUTES,
-    *P_PANEL_PRO_SERVING_PICK_ROUTES, P_PANEL_GLM53_FLASH_ROUTES, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES, ALL_ROUTES,
+    *P_PANEL_PRO_SERVING_PICK_ROUTES, P_PANEL_GLM53_FLASH_ROUTES, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES,
+    *SALES_227_ROUTE_SETS, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -224,6 +258,13 @@ REVISIONS = {
     DEEPSEEK_V41_FLASH: "deepseek/deepseek-v4.1-flash-20261017",
     DEEPSEEK_V41_FLASH_1214: "deepseek/deepseek-v4.1-flash-20261214",
     INKLING_SMALL: "thinkingmachines/inkling-2-small-20261107",
+    INTELLECT_4: "prime-intellect/intellect-4-20261218",
+    MUSE_GLIMMER: "meta/muse-glimmer-1.5-20261218",
+    MISTRAL_5_FLASH: "mistralai/mistral-5-flash-20261217",
+    ASTRA: "openai/gpt-6.3-astra-20261211",
+    MISTRAL_5_NANO: "mistralai/mistral-5-nano-20261217",
+    TERRA_61: "openai/gpt-6.1-terra-20261026",
+    GLM_52: "z-ai/glm-5.2-20260616",
     LUNA: LUNA + "-20260922",
     HAIKU: HAIKU + "-20261007",
     SOL_6: SOL_6 + "-20260922",
@@ -303,6 +344,11 @@ PRICE_LIMITS = {
     # release's.
     DEEPSEEK_V41_FLASH_1214: (0.3, 1.2),
     INKLING_SMALL: (0.5, 1.5),
+    INTELLECT_4: (0.1, 0.4),
+    MUSE_GLIMMER: (0.3, 1.2),
+    MISTRAL_5_FLASH: (0.105, 0.30),
+    ASTRA: (8, 40),
+    MISTRAL_5_NANO: (0.0525, 0.15),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
     # Include the higher prompt-length tiers, even on the short skill packets.
@@ -314,13 +360,18 @@ PRICE_LIMITS = {
     MINIMAX_M3: (0.45, 1.8),
     # near-ai/fp8 lists 0.08/0.50 on December 17.
     GLM_53_FLASH: (0.08, 0.5),
+    # Terra's 6144-token input can incur the published $1.25/M cache-write rate; reserve that ceiling.
+    TERRA_61: (1.25, 5.0),
+    GLM_52: (1.4, 4.4),
 }
 # A route's own ceiling, by (model, route), where it differs from the model's. nebius/fp8, parasail/fp8 and
 # coreweave/fp8 list V4 Pro at 1.32/3.96 (coreweave 1.27 prompt) and pearl-research/fp8 at 1.05/3.2 on December 17.
 ROUTE_PRICE_LIMITS = {(DEEPSEEK_V4_PRO, routes[DEEPSEEK_V4_PRO]): (1.32, 3.96)
                       for routes in P_PANEL_PRO_SERVING_PICK_ROUTES}
-# inceptron/fp8 lists GLM 5.3 Flash at 0.15/0.50 on December 18.
-ROUTE_PRICE_LIMITS[(GLM_53_FLASH, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[GLM_53_FLASH])] = (0.15, 0.5)
+# inceptron/fp8 listed GLM 5.3 Flash at 0.15/0.50 on December 18, then raised its prompt price to 0.16 the same day
+# (completion unchanged). The read stays on this route so the 140 accepted P10 units stay paired; the per-slot cap
+# (GLM53_FLASH_RECOVERY_CAP_MICROUSD) and the card's 6.00 USD of subnet emissions still bound spend.
+ROUTE_PRICE_LIMITS[(GLM_53_FLASH, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[GLM_53_FLASH])] = (0.16, 0.5)
 
 
 def max_price(model, route=None):
@@ -335,7 +386,8 @@ _UTC_DAYS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "
 
 def provider_policy(model, frozen_route=None):
     prompt, completion = PRICE_LIMITS[model]
-    route = (SKILL_ROUTES[model] if model in SKILL_ROUTES else ALL_ROUTES[model]
+    route = (SALES_227_ROUTES[model] if model in SALES_227_ROUTES else
+             SCORECARD_ROUTES[model] if model in SCORECARD_ROUTES else ALL_ROUTES[model]
              if model in ALL_ROUTES else P_PANEL_SERVING_ROUTES[model]
              if model in P_PANEL_SERVING_ROUTES else P_PANEL_FLASH_1214_ROUTES[model])
     if frozen_route is not None and frozen_route != route:
@@ -347,7 +399,7 @@ def provider_policy(model, frozen_route=None):
             "require_parameters": True, "max_price": {"prompt": prompt, "completion": completion, "request": 0}}
 
 
-def _check_tariff_tier(tier, limits):
+def _check_tariff_tier(tier, limits, *, cache_write_limit=None):
     for key in ("prompt", "completion", "request", "internal_reasoning", "input_cache_read"):
         if key in ("prompt", "completion") and key not in tier:
             raise ValueError("ranked endpoint is missing prompt or completion price")
@@ -355,6 +407,10 @@ def _check_tariff_tier(tier, limits):
         ceiling = limits["prompt"] if key == "input_cache_read" else limits.get(key, 0)
         if not rate.is_finite() or not 0 <= rate <= Decimal(str(ceiling)) / (1 if key == "request" else 1_000_000):
             raise ValueError("ranked endpoint exceeds its reviewed tariff")
+    if cache_write_limit is not None and "input_cache_write" in tier:
+        rate = Decimal(str(tier["input_cache_write"]))
+        if not rate.is_finite() or not 0 <= rate <= Decimal(str(cache_write_limit)) / 1_000_000:
+            raise ValueError("ranked endpoint exceeds its reviewed cache-write tariff")
 
 
 def _check_tariff_override_window(tier):
@@ -380,8 +436,35 @@ def _check_tariff_override_window(tier):
 
 def validate_catalog(model, endpoint, route=None):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
+    if model == TERRA_61:
+        limit = endpoint.get("max_completion_tokens")
+        if (route != SALES_227_TERRA_ROUTES[model] or type(limit) is not int
+                or limit < SALES_227_MAX_OUTPUT_TOKENS[model] or endpoint.get("service_tier") is not None):
+            raise ValueError("Sales 227 Terra route, tier or output allowance changed")
+    if model == GLM_52:
+        limit = endpoint.get("max_completion_tokens")
+        if (route != SALES_227_GLM52_ROUTES[model] or endpoint.get("quantization") != "fp8"
+                or type(limit) is not int or limit < SALES_227_MAX_OUTPUT_TOKENS[model]
+                or endpoint.get("service_tier") is not None):
+            raise ValueError("Sales 227 GLM 5.2 route, precision, tier or output allowance changed")
+    if model == INTELLECT_4:
+        limit = endpoint.get("max_completion_tokens")
+        if endpoint.get("quantization") != "mxfp8" or type(limit) is not int or limit < 32768:
+            raise ValueError("INTELLECT-4 precision or output allowance changed")
+    if model == MUSE_GLIMMER:
+        limit = endpoint.get("max_completion_tokens")
+        if endpoint.get("quantization") != "fp4" or type(limit) is not int or limit < 32768:
+            raise ValueError("Muse Glimmer precision or output allowance changed")
+    if model == MISTRAL_5_FLASH:
+        limit = endpoint.get("max_completion_tokens")
+        if type(limit) is not int or limit < 32768:
+            raise ValueError("Mistral 5 Flash output allowance changed")
+    if model == MISTRAL_5_NANO:
+        limit = endpoint.get("max_completion_tokens")
+        if type(limit) is not int or limit < 32768:
+            raise ValueError("Mistral 5 Nano output allowance changed")
     supported = set(endpoint.get("supported_parameters") or ())
-    if model in (SOL, SOL_6, LUNA) and "max_completion_tokens" in supported:
+    if model in (SOL, SOL_6, LUNA, TERRA_61) and "max_completion_tokens" in supported:
         supported = supported | {"max_tokens"}
     if not REQUIRED_PARAMETERS.issubset(supported):
         raise ValueError("ranked endpoint is missing structured output or token limits")
@@ -392,11 +475,27 @@ def validate_catalog(model, endpoint, route=None):
     # Reject any unreviewed override shape or tier exceeding the request max_price ceiling.
     limits = max_price(model, route)
     overrides = prices.get("overrides")
+    if model == TERRA_61:
+        if overrides != SALES_227_TERRA_CONTEXT_TIER:
+            raise ValueError("Sales 227 Terra pricing tier changed")
+        # The approved request ceiling is 6,144 input tokens, far below the exact public 272k tier.
+        # provider_policy also pins base-tier prices, so this tier cannot be selected for the panel.
+        overrides = None
+    if model == ASTRA:
+        limit = endpoint.get("max_completion_tokens")
+        if (route != "openai" or type(limit) is not int or limit < 32768
+                or not {"reasoning", "reasoning_effort"} <= supported):
+            raise ValueError("Astra route, output allowance or reasoning controls changed")
+        # The four digest-pinned blocks fit below this tier even counting one token per byte.
+        if overrides != [{"min_prompt_tokens": ASTRA_LONG_CONTEXT, "prompt": "0.000016", "completion": "0.00006",
+                          "input_cache_read": "0.0000008", "input_cache_write": "0.00002"}]:
+            raise ValueError("Astra long-context tariff changed")
+        overrides = None
     if overrides:
         if model not in (SOL, SOL_6, LUNA, HAIKU, DEEPSEEK_V41_FLASH_1214) or not isinstance(overrides, list):
             raise ValueError("ranked endpoint has unknown or tiered pricing")
     try:
-        _check_tariff_tier(prices, limits)
+        _check_tariff_tier(prices, limits, cache_write_limit=limits["prompt"] if model == TERRA_61 else None)
         for tier in overrides or ():
             scheduled = model == DEEPSEEK_V41_FLASH_1214
             fields = ({"utc_days", "utc_start", "utc_end"} if scheduled else

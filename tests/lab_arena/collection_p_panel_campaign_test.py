@@ -62,7 +62,7 @@ def stub_engine(monkeypatch):
     stub = SimpleNamespace(advance=advance, replay_session=lambda *_: nullcontext(advance),
                            case=lambda unit, protocol="v1": registered, pins=cases.pins,
                            scenario_id=cases.scenario_id,
-                           MAX_TURNS=cases.MAX_TURNS, HARNESS_COMMIT=cases.HARNESS_COMMIT,
+                           MAX_TURNS=cases.MAX_TURNS, harness_commit=cases.harness_commit,
                            CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256)
     monkeypatch.setattr(campaign, "cases", stub)
     return stub

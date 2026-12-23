@@ -31,6 +31,10 @@ def preview(stage, scope=None, *, path=None):
     """Slots of one stage; `canary` is its first matched pair (two pairs on a reasoning-off stage)
     and `remainder` the rest."""
     roster = stage_roster(stage)
+    return _preview(roster, stage_arms(stage)[0], stage, canary_size(stage), scope, path)
+
+
+def _preview(roster, experiment, stage, canary, scope, path):
     selected = roster.slots
     if isinstance(scope, str) and scope.startswith("slots:"):
         # A batch receipt: whole units after the canary, `slots:<first>-<end>` with `end` exclusive.
@@ -39,17 +43,17 @@ def preview(stage, scope=None, *, path=None):
             raise ValueError("unknown P-panel scope")
         first, end = int(first), int(end)
         width = len(roster.models)
-        if not canary_size(stage) <= first < end <= len(selected) or first % width or end % width:
+        if not canary <= first < end <= len(selected) or first % width or end % width:
             raise ValueError("P-panel batch must be whole units after the canary")
         selected = selected[first:end]
     elif scope not in (None, "canary", "remainder"):
         raise ValueError("unknown P-panel scope")
     elif scope == "canary":
-        selected = selected[:canary_size(stage)]
+        selected = selected[:canary]
     elif scope == "remainder":
-        selected = selected[canary_size(stage):]
+        selected = selected[canary:]
     # A caller may edit the receipt. Copy just the selected rows.
-    label = f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else "")
+    label = f"{experiment}-{stage}" + (f"-{scope}" if scope else "")
     receipt, summary = prepare(label, [list(slot) for slot in selected], path)
     return receipt, {"batch": roster.batch_id, "stage": stage, "scope": scope or "all",
                      "selected_slots": summary["slot_count"],
@@ -57,10 +61,11 @@ def preview(stage, scope=None, *, path=None):
                      "scope_sha256": summary["scope_sha256"]}
 
 
-def export_tree(checkout, target, *, commit=cases.HARNESS_COMMIT):
-    """Write exactly the manifest's files as they are at `commit` in a Poet checkout, then verify them."""
+def export_tree(checkout, target, *, commit=None, protocol="v1"):
+    """Write exactly the protocol's pinned files as they are at `commit` (by default its own) in a Poet checkout, then verify them."""
     from lab_arena.collection_p_panel_worker import verify_tree
-    paths = sorted(cases.manifest()["files"])
+    commit = commit or cases.harness_commit(protocol)
+    paths = sorted(cases.manifest(protocol)["files"])
     request = "".join(f"{commit}:{path}\n" for path in paths).encode()
     done = subprocess.run(["git", "-C", str(checkout), "cat-file", "--batch"], input=request,
                           capture_output=True, timeout=300, check=False)
@@ -80,7 +85,7 @@ def export_tree(checkout, target, *, commit=cases.HARNESS_COMMIT):
         destination = Path(target, path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(body)
-    return verify_tree(target)
+    return verify_tree(target, protocol)
 
 
 def check_openings(root, units, protocol="v1"):
@@ -100,24 +105,25 @@ def install(inputs, checkout, units, protocol="v1"):
     """Install the pinned tree once under `<inputs>/p-panel/<commit>`; a second call only re-verifies it.
 
     A new tree is exported and checked beside the target, then moved into place whole. The openings
-    are checked with the engine of the protocol about to run; the tree is the same for both.
+    are checked with the engine of the protocol about to run; v1 and v2 share one tree, the clear desk has its own.
+    The clear desk's private tasks.jsonl must already stand beside its tree as `<its SHA-256>.jsonl`.
     """
     from lab_arena.collection_p_panel_worker import verify_tree
-    root = cases.harness_root(inputs)
+    root = cases.tree_root(cases.harness_root(inputs), protocol)
     if root.exists():
-        check_openings(verify_tree(root), units, protocol)
+        check_openings(verify_tree(root, protocol), units, protocol)
         return root
     if checkout is None:
         raise ValueError("supply --poet-checkout to install the pinned Poet tree")
     root.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root.parent))
     try:
-        check_openings(export_tree(checkout, staging), units, protocol)
+        check_openings(export_tree(checkout, staging, protocol=protocol), units, protocol)
         os.replace(staging, root)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return verify_tree(root)
+    return verify_tree(root, protocol)
 
 
 def _write_private(path, value):
@@ -145,6 +151,9 @@ def cli(argv=None):
     report.add_argument("--stage", choices=ALL_STAGES, required=True)
     report.add_argument("--out", type=Path, required=True,
                         help="new private file for the per-slot JSON; only a blinded summary is printed")
+    report.add_argument("--control-report", type=Path,
+                        help="heldout-P8 serving stages: the private audited `rerun` report, so the report adds "
+                             "the card's P8 stop-rule inputs against Sonnet")
     args = parser.parse_args(argv)
     if args.command == "stage":
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
@@ -159,13 +168,15 @@ def cli(argv=None):
         print(json.dumps({"batch": batch, "stage": manifest["stage"], "staged": True, "slots": len(slots)}))
         return 0
     if args.command == "report":
-        from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, report_jobs
+        from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, p8_stop_inputs, report_jobs
         from lab_arena.collection_evaluation_costs import evaluation_jobs
         from scripts.run_locked_collection import evidence_stores
-        root = installed_root(args.experiment_inputs)
+        root = installed_root(args.experiment_inputs, stage_protocol(args.stage))
         database, objects = evidence_stores()
         jobs = evaluation_jobs(database, batch_id(args.stage))
         report = report_jobs(root, jobs, objects, args.stage, audit=True)
+        if args.control_report is not None:
+            report["p8_stop_inputs"] = p8_stop_inputs(report, json.loads(args.control_report.read_bytes()))
         # Grades go only to a private file for Poet's report, so the operator stays blinded.
         _write_private(args.out, report)
         print(json.dumps(blinded_summary(report), sort_keys=True))

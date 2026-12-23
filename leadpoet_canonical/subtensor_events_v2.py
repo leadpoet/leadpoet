@@ -55,6 +55,10 @@ DEFAULT_PROFILE_PATHS = {
     506: Path(__file__).with_name("subtensor_events_profile_spec506_v2.json"),
     507: Path(__file__).with_name("subtensor_events_profile_spec507_v2.json"),
     508: Path(__file__).with_name("subtensor_events_profile_spec508_v2.json"),
+    509: Path(__file__).with_name("subtensor_events_profile_spec509_v2.json"),
+    600: Path(__file__).with_name("subtensor_events_profile_spec600_v2.json"),
+    601: Path(__file__).with_name("subtensor_events_profile_spec601_v2.json"),
+    602: Path(__file__).with_name("subtensor_events_profile_spec602_v2.json"),
 }
 SYSTEM_EVENTS_STORAGE_KEY = (
     "0x26aa394eea5630e07c48ae0c9558cef7" "80d41e5e16056765bc8461851072c9d7"

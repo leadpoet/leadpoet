@@ -1,0 +1,56 @@
+[
+  {
+    "ID": "base-skills-sales-writing-j04227",
+    "arm": "J4227",
+    "block": "be1e300586dc5088b90426711a83dea9e2cb7ebb1f038ed578de4254e417b761",
+    "cap": 22000,
+    "hashes": [
+      "cd9654f61951280dcea8bb48dcd88e5f8d55d5cab9b6bc262de08dfdf95696b3",
+      "f7a3c51b7c11304df340a55db68bc746c76c754a1f8565f79b56648dbf5ccd27",
+      "aac1ba574dc3a72678af6ac9ef41c282cb930970571d64d3cdf0003d7dbd4130",
+      "f7673c6dc7d2b9f47f9090b7ada04b72a0ea99528f34ff4bb293366f54ad730a",
+      "c32d162fcd00ccc253c90e49dbfa4449dbbb95c79e2b14661a2953db7aa4972c",
+      "200ec567008a6b2b8758df881b1a9368b33b50d327842c80ed9184210d33897f",
+      "d9055c5be95b562efdeea70a88b1bc1ec0ede2f9a3e4feb4cfca96f2761ad83d",
+      "a16245df866c4092ecb17fdcdff39bbeaedc5677e608a6331bc526eedb4bfcf4",
+      "610838b9cdf32f36a6aebc1aa9337446471c200e79cc47c4e02fec5b3058aa32",
+      "7812b71b2a44246fa811fa74828fc92a17a58ce533dda903b301863933e2c391",
+      "f21c10d4fe809f4429cca0d5e5f0495a3137d2699849dfb0d99e1a3c65fecf8f",
+      "cfbf7eac18823f9513fbe88f363aa7e43324a0053d373e97371c39dc8d1017e1"
+    ],
+    "lane": "sales_writing",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "J04227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-sales-writing-j05227",
+    "arm": "J5227",
+    "block": "b4fc5f0d0c2b3e0bd18a9de3ede2cdcb93123859d3d8a1dc8c912750a7468caa",
+    "cap": 57000,
+    "hashes": [
+      "2b8a95b276764e3861fbb74b8af2bfcd7614106b3965ca29232da5a1295b6406",
+      "c9851e6e0f47e076a079063f2679cc6f750dd8d487a1d1e3fdd25057ded3934b",
+      "f9e16f7ad0e53a249d9336c53ba223e956bf2fe7d54f8f1f965bb12a1482a35a",
+      "d9cc3e34b49c4a21632ed86f75b5ccd0bb339b1461da372e1b175fd00d9553fb",
+      "70bb842ec4898d1a96474c671d0a0eeb4dfa8634eb920e3a81a198416c49616b",
+      "d250f7e8c54e0ff0b888122e8e1a3bb797a0cd2ae47ea642a32c64efba4eeeab",
+      "34690d4430b0ea87343ffc4350429e8869e6f7f2631906396e311320d189f24f",
+      "7df2c44bf01a4839da405f907aedf450d0b24cc9c9a032d32d55dd616733e902",
+      "a79307cc8dfec5ce6b21454395d5f46ca342a8f1285fa9dd1e9db90fe3092aa1",
+      "2a59f579cc0b475c256922989a427f3c4cd798df04455a01d742cd202779ca8f",
+      "977fd24f7b32da9566431e6b68666f6fd9d82de3150ad72d9846fb50b155e48b",
+      "b3bd2bb52aeac9476a64f3fc1d40b542454d8cb896c38d4bdbdb16e004daed14"
+    ],
+    "lane": "sales_writing",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "J05227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 4096
+  }
+]

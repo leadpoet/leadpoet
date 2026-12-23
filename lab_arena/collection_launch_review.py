@@ -109,8 +109,8 @@ class LaunchReviewBroker(CollectionBroker):
                 )
                 if lookup.status != 200:
                     continue
-                cost = provider_costs.openrouter_generation_cost(
-                    json.loads(lookup.body), generation_id=generation
+                cost = provider_costs.openrouter_generation_bill(
+                    lookup.body, generation_id=generation
                 )
             except (broker.ProviderTransportError, UnicodeError, ValueError):
                 continue

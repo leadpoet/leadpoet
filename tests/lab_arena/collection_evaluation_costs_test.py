@@ -49,7 +49,7 @@ def test_price_check_keeps_unresolved_distinct_from_free(monkeypatch, capsys, tm
     job = failed(spec, p_panel_cases.HARNESS_COMMIT, panel.slot_cap("price_check", 0, model))
     bill = dict(job, miner_cost_microusd=0, unresolved=1)
     install(monkeypatch, job, [bill])
-    monkeypatch.setattr(worker, "installed_root", lambda _: tmp_path)
+    monkeypatch.setattr(worker, "installed_root", lambda *_: tmp_path)
     for cost, pending in [(0, 1), (14, 1), (38, 0), (0, 0)]:
         path = tmp_path / f"panel-{cost}-{pending}.json"
         bill.update(miner_cost_microusd=cost, unresolved=pending)

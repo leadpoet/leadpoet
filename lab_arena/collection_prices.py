@@ -51,9 +51,9 @@ def _catalog(url, open_url):
         ) from exc
 
 
-# Strict retention by default. Only approved synthetic Sol evaluations can
-# accept an explicit safety-retention tier. The P-panel names below and the
-# email batch digest (Dec 15) are independently bound to their frozen routes.
+# Strict retention by default. Only named, approved synthetic evaluation
+# rosters can accept an explicit safety-retention tier. The P-panel names below
+# and the email batch digest (Dec 15) are independently bound to their frozen routes.
 # Every new exemption needs its own named decision and its own test; never widen this mapping in place.
 # Gavin approved it on December 14 ("Yes, allow Sol", azure rosters sol_p<n>) and extended it to Sol's
 # openai route for the same three panels on December 15 ("Yes, allow openai", rosters sol_openai_p<n>).
@@ -66,6 +66,13 @@ SAFETY_RETENTION_ROSTERS = {
     "sol_openai_p9": "openai/gpt-6.2-sol",
     "sol_openai_p8": "openai/gpt-6.2-sol",
 }
+# Card 205, approved December 21 for these fictional evaluation requests only.
+ASTRA_SAFETY_RETENTION_ROSTERS = frozenset({
+    "base-skills-astra-g00-a330",
+    "base-skills-astra-g01-a330",
+    "base-skills-astra-g02-a330",
+    "base-skills-astra-g03-a330",
+})
 
 
 def safety_retention_allowed(roster, routes, model, *, correction=False):
@@ -76,6 +83,16 @@ def safety_retention_allowed(roster, routes, model, *, correction=False):
     if roster == email.SOL_SAFETY_BATCH:
         return (email.batch_id("sol") == roster and email.routes("sol") == dict(routes)
                 and model in routes)
+    from lab_arena import collection_base_skills, ranked_campaign
+    astra = (next((item for item in collection_base_skills.ASTRA_ROSTERS if item.ID == roster), None)
+             if roster in ASTRA_SAFETY_RETENTION_ROSTERS else None)
+    if astra is not None:
+        # Keep the allowance on the four frozen evaluation blocks and their one
+        # pinned wire. The long-context tier starts at 272k prompt tokens; the
+        # roster requests are bounded at or below 11,446 input tokens.
+        return (model == ranked_campaign.ASTRA and astra.MODEL == model
+                and astra.MODEL in astra.ROUTES and dict(routes) == astra.ROUTES
+                and astra.MAX_TOKENS == 32768 and astra.manifest().get("mode") == "live")
     if SAFETY_RETENTION_ROSTERS.get(roster) != model:
         return False
     from lab_arena import collection_p_panel_spec as p_spec
@@ -169,6 +186,14 @@ def check_teacher_catalog(model, route, revision, *, open_url=None):
     _teacher_permission(model, route, revision, endpoint, open_url)
 
 
+def ranked_reservation_rates(model, route):
+    """Convert the frozen per-million token limits to the broker's per-token units."""
+    from lab_arena import ranked_campaign
+
+    return {k: str(Decimal(str(v)) / (1 if k == "request" else 1_000_000))
+            for k, v in ranked_campaign.max_price(model, route).items()}
+
+
 def endpoint_prices(routes, *, open_url=None, models=None, correction=False, roster=None):
     from lead_order_vault import icp_fit
     from lab_arena import ranked_campaign
@@ -214,8 +239,16 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
         pricing = endpoint["pricing"]
         if ranked_eval_routes:
             # Reserve the frozen wire ceilings even when a provider reduces its tariff.
-            pricing = {**pricing, **{k: str(Decimal(str(v)) / (1 if k == "request" else 1_000_000))
-                                    for k, v in ranked_campaign.max_price(model, route).items()}}
+            pricing = {**pricing, **ranked_reservation_rates(model, route)}
+            if model == ranked_campaign.TERRA_61 and routes in ranked_campaign.SALES_227_ROUTE_SETS:
+                # Sales 227 sends at most 6,144 input tokens. The exact 272k public tier is unreachable;
+                # keep the native reserve at the approved base/cache-write ceiling for this route only.
+                pricing.pop("overrides", None)
+            if model == ranked_campaign.ASTRA and model in allowed:
+                # Astra's only override starts above every input in its four
+                # frozen rosters. The native reserve therefore uses the base
+                # $8/$40 per-million ceiling for these exact, hash-bound slots.
+                pricing.pop("overrides", None)
         if routes == icp_fit.ROUTES:
             # The vault reserves the exact wire ceiling, even when a public price drops.
             limits = icp_fit.LIMITS[model]

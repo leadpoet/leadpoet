@@ -408,12 +408,18 @@ def test_reservation_route_boundaries(monkeypatch):
     monkeypatch.setattr(vault, "endpoint_prices", quote)
     vault.route_prices.cache_clear()
     try:
-        for model, route in ((ranked.INKLING_SMALL, "deepinfra/fp4"),
-                             (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8")):
+        for model, route, cohort in (
+            (ranked.INKLING_SMALL, "deepinfra/fp4", skills.RESERVATION_ROSTERS),
+            (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8", skills.RESERVATION_ROSTERS),
+            (ranked.INTELLECT_4, "primeintellect/mxfp8", skills.INTELLECT_ROSTERS),
+            (ranked.MUSE_GLIMMER, "deepinfra/fp4", skills.GLIMMER_ROSTERS),
+            (ranked.MISTRAL_5_FLASH, "mistral/zdr", skills.FLASH5_ROSTERS),
+            (ranked.MISTRAL_5_NANO, "mistral/zdr", skills.NANO5_ROSTERS),
+        ):
             assert vault.route_prices(model, route, 77, scorecard=True) == route
             with pytest.raises(ValueError):
                 batch_versions({model: "unregistered"})
-            r = next(item for item in skills.RESERVATION_ROSTERS if item.MODEL == model)
+            r = next(item for item in cohort if item.MODEL == model)
             wrong = r.manifest()
             wrong["routes"][model] = "other/fp8"
             with pytest.raises(ValueError):
@@ -439,8 +445,9 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
     limits = {r.MINI: 32768, r.INKLING_SMALL: 32768, r.SOL_6: 6144, r.OPUS: 4096, r.SONNET: 8192,
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
-    assert all(t.COUNT == 10 for t in skills.ROSTERS[:-180])
-    assert len(skills.ROSTERS) == 437 + 180
+    assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
+    assert len(skills.FACILITY_ROSTERS) in (0, 1)
+    assert len(skills.ROSTERS) == len(skills.FACILITY_ROSTERS) + 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3 + 3 + 3 + 2
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -458,6 +465,382 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
                 t.scenario_for(t.COUNT)
 
 
+
+def test_approval_pilot_scopes_and_inventory(tmp_path):
+    from lab_arena import ranked_campaign as r
+
+    # P20 approvals pilot: one decision per call, starters 0-1 then slots 2-9.
+    limits = {r.MINI: 32768, r.INKLING_SMALL: 32768, r.SOL_6: 6144, r.OPUS: 4096, r.SONNET: 8192,
+              r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
+              r.DEEPSEEK_V4_PRO: 16384}
+    cohort = skills.APPROVAL_ROSTERS
+    assert skills.ROSTERS[617:627] == cohort and len(cohort) == 10
+    assert {t.ID for t in cohort} == {f"base-skills-approvals-g0-a{t.arm[1:].lower()}" for t in cohort}
+    caps = {"A097": 90600, "A098": 86300, "A099": 52400, "A113": 20400, "A125": 118100,
+            "A129": 12800, "A134": 5000, "A140": 50300, "A154": 42100, "A256": 100800}
+    assert {t.arm: t.CAP_MICROUSD for t in cohort} == caps
+    assert 2 * sum(caps.values()) == 1157600
+    assert all(t.COUNT == len(t.hashes) == 10 and len(t.RESPONSE_SCHEMA_HASHES) == 1 for t in cohort)
+    _check_windows(tmp_path, cohort, "workflow_ops", "W", {("G0", m): c for m, c in limits.items()},
+                   "1026-base-skill-approval-pilot-rosters.sql", 5788000)
+
+
+def test_intellect_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.INTELLECT_4
+    assert model == "prime-intellect/intellect-4"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "prime-intellect/intellect-4-20261218"
+    assert r.provider_policy(model) == {
+        "only": ["primeintellect/mxfp8"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.1, "completion": 0.4, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "primeintellect/flex"})
+    cohort = skills.INTELLECT_ROSTERS
+    assert len(cohort) == 15 and skills.ROSTERS[627:642] == cohort
+    assert [t.prefix for t in cohort] == [f"I{i:02d}326" for i in range(15)]
+    assert all(t.arm == "A326" and t.CAP_MICROUSD == 20000 for t in cohort)
+    assert all(t.SOURCE == "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9" for t in cohort)
+    # I00 is the whole opening audit. The other fourteen blocks stay separate.
+    assert cohort[0].COUNT * cohort[0].CAP_MICROUSD == 200000
+    _check_windows(tmp_path, cohort, "workflow_ops", "I", {(f"{i:02d}", model): 32768 for i in range(15)},
+                   "1027-base-skill-intellect-rosters.sql", 3000000)
+
+
+def test_intellect_i15_roster_registers_opening_pair_only(tmp_path):
+    from lab_arena import ranked_campaign as ranked
+
+    cohort = skills.INTELLECT_I15_ROSTERS
+    assert len(cohort) == 1 and cohort[0].prefix == "I15326"
+    roster, = cohort
+    assert roster.ID == "base-skills-intellect-i15-a326"
+    assert roster.MODEL == ranked.INTELLECT_4 and roster.arm == "A326"
+    assert roster.COUNT == len(roster.hashes) == 18
+    assert roster.MAX_TOKENS == 32768 and roster.CAP_MICROUSD == 20000
+    assert roster.SOURCE == "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9"
+    assert roster.ROUTES == {ranked.INTELLECT_4: "primeintellect/mxfp8"}
+    assert not ({*roster.hashes} & {h for old in skills.ROSTERS if old is not roster for h in old.hashes})
+    _check_windows(tmp_path, cohort, "workflow_ops", "I", {("15", ranked.INTELLECT_4): 32768},
+                   "1047-base-skill-intellect-i15-roster.sql", 360000, sizes=(2, 16))
+
+
+@pytest.mark.parametrize("name,blocks", (
+    ("1032-approve-intellect-first-windows.sql", (1, 2, 5, 6, 7, 8, 11, 12)),
+    ("1033-approve-intellect-second-windows.sql", (9, 10, 13, 14)),
+))
+def test_intellect_windows_enable_only_the_cleared_blocks(name, blocks):
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" / name).read_text()
+    cleared = {f"I{i:02d}326" for i in blocks}
+    planned = {r.prefix: tuple(planner.plan(r.load(r.manifest()), start)["scope_sha256"] for start in (0, 2))
+               for r in skills.INTELLECT_ROSTERS}
+    listed = re.findall(r"\['(I\d{5})','([0-9a-f]{64})','([0-9a-f]{64})'\]", sql)
+    assert {prefix: (canary, rest) for prefix, canary, rest in listed} == {k: planned[k] for k in cleared}
+    assert len(listed) == len(blocks) and len(re.findall(r"[0-9a-f]{64}", sql)) == 2 * len(blocks)
+
+
+def test_glimmer_migration_enables_only_the_opening_pairs():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" / "1036-approve-glimmer-opening-pairs.sql").read_text()
+    pairs = {r.prefix: planner.plan(r.load(r.manifest()), 0)["scope_sha256"] for r in skills.GLIMMER_TASK_ROSTERS}
+    listed = re.findall(r"\['(M[A-Z]\d{4})','([0-9a-f]{64})'\]", sql)
+    assert dict(listed) == pairs
+    assert len(listed) == 14 and len(re.findall(r"[0-9a-f]{64}", sql)) == 14
+
+
+def test_glimmer_remainder_release_matches_only_cleared_mq_mv_pairs():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1045-approve-glimmer-mq-mv-remainders.sql").read_text()
+    cleared = {"MQ6327": "cf97690ea43e819acac3f8ba559ed249be7ecb01941bc48355f0e0f2aac2c5be",
+               "MV6327": "8598761a38c7efc0343aecacd54ae19aba545d2cdef1567a8396c31044a04ec2"}
+    rosters = {r.prefix: r for r in skills.GLIMMER_TASK_ROSTERS}
+    listed = re.findall(
+        r"\['(MQ6327|MV6327)','(pool-[0-9a-f]{64})',\s*'([0-9a-f]{64})',\s*"
+        r"'([0-9a-f]{64})',\s*'([0-9a-f]{64})'\]", sql)
+    expected = {}
+    for prefix, receipt_digest in cleared.items():
+        roster = rosters[prefix]
+        expected[prefix] = (
+            roster.batch_id(),
+            planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"],
+            planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"],
+            receipt_digest,
+        )
+    assert {prefix: (batch, canary, remainder, receipts)
+            for prefix, batch, canary, remainder, receipts in listed} == expected
+    assert len(listed) == 2
+    for roster in skills.GLIMMER_TASK_ROSTERS:
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        assert (roster.prefix in cleared) == (remainder in sql)
+    assert "collection_evaluation_canary_complete_v1" in sql
+    assert "collection_verified_generator_bill_v1(j.job_id) IS NULL" in sql
+    assert "c.provider='openrouter' AND c.key_id=j.openrouter_key_id" in sql
+    assert "d.receipt#>>'{document,generation_id}'=r.provider_id" in sql
+    assert "ORDER BY j.slot" in sql and "signed_jobs<>2 OR signed_digest IS DISTINCT FROM glimmer[idx][5]" in sql
+    assert "glimmer[1][3],glimmer[1][4],glimmer[2][3],glimmer[2][4]" in sql
+    assert "a.slot_count=18 AND a.max_spend_microusd=810000" in sql
+    assert "enabled)<>18" in sql
+    assert sql.count("UPDATE arena_ops.approved_scopes") == 1
+    assert "UPDATE public.collection_" not in sql and "INSERT INTO public.collection_" not in sql
+
+
+def test_intellect_catalog_locks_precision_and_completion_limit():
+    from lab_arena import ranked_campaign as r
+
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    quantization="mxfp8", max_completion_tokens=32768,
+                    pricing={"prompt": "0.0000001", "completion": "0.0000004"})
+    r.validate_catalog(r.INTELLECT_4, endpoint)
+    for change in (dict(quantization="fp4"), dict(max_completion_tokens=None),
+                   dict(max_completion_tokens=32767), dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.0000001", "completion": "0.00000041"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(r.INTELLECT_4, dict(endpoint, **change))
+
+
+def test_glimmer_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.MUSE_GLIMMER
+    assert model == "meta/muse-glimmer-1.5"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "meta/muse-glimmer-1.5-20261218"
+    assert r.provider_policy(model) == {
+        "only": ["deepinfra/fp4"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.3, "completion": 1.2, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "deepinfra/bf16"})
+    cohort = skills.GLIMMER_ROSTERS
+    assert len(cohort) == 1 and skills.ROSTERS[642:643] == cohort
+    assert cohort[0].prefix == "M00327" and cohort[0].arm == "A327" and cohort[0].CAP_MICROUSD == 45000
+    assert cohort[0].SOURCE == "552b72640014e1106f6c563c2c34b93495130264"
+    _check_windows(tmp_path, cohort, "workflow_ops", "M", {("00", model): 32768},
+                   "1031-base-skill-glimmer-roster.sql", 450000)
+
+
+def test_glimmer_tasks_never_share_a_block_or_repeat_a_starter(tmp_path):
+    from lab_arena.ranked_campaign import MUSE_GLIMMER as model
+
+    cohort = skills.GLIMMER_TASK_ROSTERS
+    assert skills.ROSTERS[643:657] == cohort
+    short = {"R6", "Q6", "V6", "P7", "L7"}
+    full = {"C6", "D6", "K6", "O6", "P6", "T6", "A7", "C7", "R7"}
+    assert {r.prefix[1:3]: r.COUNT for r in cohort} == {**dict.fromkeys(full, 22), **dict.fromkeys(short, 20)}
+    hashes = [h for r in cohort for h in r.hashes]
+    assert len(hashes) == len(set(hashes)) == 298
+    assert not set(hashes) & set(skills.GLIMMER_ROSTERS[0].hashes)
+    for r in cohort:
+        assert r.ID == f"base-skills-glimmer-{r.prefix[1:3].lower()}-a327" and r.arm == "A327"
+        assert r.CAP_MICROUSD == 45000 and r.ROUTES == {model: "deepinfra/fp4"}
+        assert r.SOURCE == skills.GLIMMER_ROSTERS[0].SOURCE
+    # Computed separately by the card's auditor from the two source archives.
+    digest = lambda values: sha256("".join(v + "\n" for v in sorted(values)).encode()).hexdigest()
+    assert digest(r.BLOCK_SHA for r in cohort) == "369248379be74dad8d5e300a865300a54a16fcf0cd8c1b17afab327ac65f3458"
+    assert digest(hashes) == "f1bac7735551e29d6b90b113b8dae07f72f59d8d8ac65626af3625e5be85b6d0"
+    for tasks, sizes, total in ((full, (2, 20), 8_910_000), (short, (2, 18), 4_500_000)):
+        _check_windows(tmp_path, tuple(r for r in cohort if r.prefix[1:3] in tasks), "workflow_ops", "M",
+                       {(task, model): 32768 for task in tasks},
+                       "1034-base-skill-glimmer-task-rosters.sql", total, sizes=sizes)
+
+
+def test_glimmer_catalog_locks_precision_and_completion_limit():
+    from lab_arena import ranked_campaign as r
+
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    quantization="fp4", max_completion_tokens=32768,
+                    pricing={"prompt": "0.0000003", "completion": "0.0000012"})
+    r.validate_catalog(r.MUSE_GLIMMER, endpoint)
+    for change in (dict(quantization="bf16"), dict(max_completion_tokens=None),
+                   dict(max_completion_tokens=32767), dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.0000003", "completion": "0.00000121"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(r.MUSE_GLIMMER, dict(endpoint, **change))
+
+
+def test_mistral_5_flash_catalog_locks_output_and_tariff_without_claiming_precision():
+    from lab_arena import ranked_campaign as r
+
+    model = r.MISTRAL_5_FLASH
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    max_completion_tokens=32768,
+                    pricing={"prompt": "0.000000105", "completion": "0.00000030"})
+    r.validate_catalog(model, endpoint, route="mistral/zdr")
+    for change in (dict(max_completion_tokens=32767), dict(max_completion_tokens=None),
+                   dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.000000105", "completion": "0.000000301"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(model, dict(endpoint, **change), route="mistral/zdr")
+
+
+def test_mistral_5_flash_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.MISTRAL_5_FLASH
+    assert model == "mistralai/mistral-5-flash"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "mistralai/mistral-5-flash-20261217"
+    assert r.provider_policy(model) == {
+        "only": ["mistral/zdr"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.105, "completion": 0.30, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "mistral/fp8"})
+
+    cohort = skills.FLASH5_ROSTERS
+    assert skills.ROSTERS[657:662] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
+    assert [r.ID for r in cohort] == [f"base-skills-flash5-f0{i}-a328" for i in range(4)]
+    assert [r.prefix for r in cohort] == [f"F0{i}328" for i in range(4)]
+    assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
+    assert all(r.MODEL == model and r.arm == "A328" and r.MAX_TOKENS == 32768
+               and r.CAP_MICROUSD == 12000 and r.SOURCE == "9f3206401fc7b8b9fbc7b36252556dc762637755"
+               and r.ROUTES == {model: "mistral/zdr"} for r in cohort)
+    hashes = [h for roster in cohort for h in roster.hashes]
+    assert len(hashes) == len(set(hashes)) == 68
+    assert not set(hashes) & {h for roster in skills.ROSTERS if roster not in cohort for h in roster.hashes}
+    for subset, size, total in (
+        (tuple(roster for roster in cohort if roster.COUNT == 10), (2, 8), 120_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 18), (2, 16), 216_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 20), (2, 18), 480_000),
+    ):
+        _check_windows(tmp_path, subset, "workflow_ops", "F",
+                       {(roster.prefix[1:3], model): 32768 for roster in subset},
+                       "1040-base-skill-flash5-rosters.sql", total, sizes=size)
+
+
+def test_mistral_5_nano_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.MISTRAL_5_NANO
+    assert model == "mistralai/mistral-5-nano"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "mistralai/mistral-5-nano-20261217"
+    assert r.provider_policy(model) == {
+        "only": ["mistral/zdr"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.0525, "completion": 0.15, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "mistral/contributor"})
+
+    cohort = skills.NANO5_ROSTERS
+    assert skills.ROSTERS[662:666] == cohort and len(cohort) == 4
+    assert [r.ID for r in cohort] == [f"base-skills-nano5-n0{i}-a329" for i in range(4)]
+    assert [r.prefix for r in cohort] == [f"N0{i}329" for i in range(4)]
+    assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
+    assert [r.prefix[1:3] for r in cohort] == [r.prefix[1:3] for r in skills.FLASH5_ROSTERS]
+    assert all(r.MODEL == model and r.arm == "A329" and r.MAX_TOKENS == 32768
+               and r.CAP_MICROUSD == 6000 and r.SOURCE == "1ee7538961490bf08816e7a1163c06af3865519d"
+               and r.ROUTES == {model: "mistral/zdr"} for r in cohort)
+    hashes = [h for roster in cohort for h in roster.hashes]
+    assert len(hashes) == len(set(hashes)) == 68
+    assert not set(hashes) & {h for roster in skills.ROSTERS if roster not in cohort for h in roster.hashes}
+    for subset, size, total in (
+        (tuple(roster for roster in cohort if roster.COUNT == 10), (2, 8), 60_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 18), (2, 16), 108_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 20), (2, 18), 240_000),
+    ):
+        _check_windows(tmp_path, subset, "workflow_ops", "N",
+                       {(roster.prefix[1:3], model): 32768 for roster in subset},
+                       "1051-base-skill-nano5-rosters.sql", total, sizes=size)
+
+
+def test_astra_low_only_frozen_workflows(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+
+    model = r.ASTRA
+    assert model == "openai/gpt-6.3-astra"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "openai/gpt-6.3-astra-20261211"
+    assert r.provider_policy(model) == {
+        "only": ["openai"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 8, "completion": 40, "request": 0},
+    }
+    assert skills.ROSTERS[666:670] == skills.ASTRA_ROSTERS
+    for i, (item, count) in enumerate(zip(skills.ASTRA_ROSTERS, (10, 18, 20, 20), strict=True)):
+        assert item.prefix == f"G0{i}330" and item.arm == "A330" and item.MODEL == model
+        assert item._matches_reasoning({"reasoning": {"effort": "low", "exclude": False}})
+        for invalid in ({}, {"effort": "high"}, {"effort": "medium", "exclude": False}):
+            assert not item._matches_reasoning({"reasoning": invalid})
+        _check_windows(tmp_path, [item], "workflow_ops", "G", {(f"0{i}", model): 32768},
+                       "1056-base-skill-astra-rosters.sql", count * 1_440_000, sizes=(2, count - 2))
+
+
+def test_astra_catalog_requires_low_controls_and_known_long_context_tier():
+    from lab_arena import ranked_campaign as r
+
+    tier = dict(min_prompt_tokens=272000, prompt="0.000016", completion="0.00006",
+                input_cache_read="0.0000008", input_cache_write="0.00002")
+    pricing = dict(prompt="0.000008", completion="0.00004", overrides=[tier])
+    params = ["structured_outputs", "response_format", "max_tokens", "reasoning", "reasoning_effort"]
+    endpoint = dict(max_completion_tokens=128000, supported_parameters=params, pricing=pricing)
+    r.validate_catalog(r.ASTRA, endpoint, "openai")
+    for change in (dict(max_completion_tokens=32767), dict(supported_parameters=params[:-1]),
+                   dict(pricing=dict(pricing, overrides=[dict(tier, min_prompt_tokens=1024)])),
+                   dict(pricing=dict(pricing, completion="0.000041"))):
+        with pytest.raises(ValueError):
+            r.validate_catalog(r.ASTRA, dict(endpoint, **change), "openai")
+    with pytest.raises(ValueError):
+        r.validate_catalog(r.ASTRA, endpoint, "azure")
+
+
+def test_mistral_5_nano_catalog_locks_output_and_tariff_without_claiming_precision():
+    from lab_arena import ranked_campaign as r
+
+    model = r.MISTRAL_5_NANO
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    max_completion_tokens=262144,
+                    pricing={"prompt": "0.0000000525", "completion": "0.00000015"})
+    r.validate_catalog(model, endpoint, route="mistral/zdr")
+    for change in (dict(max_completion_tokens=32767), dict(max_completion_tokens=None),
+                   dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.0000000525", "completion": "0.0000001501"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(model, dict(endpoint, **change), route="mistral/zdr")
+
+
+
+def test_mistral_5_nano_release_names_only_the_approved_first_pair():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1052-approve-base-skill-nano5-n00329-first-pair.sql").read_text()
+    listed = re.findall(
+        r"\['(N0\d329)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.NANO5_ROSTERS:
+        canary = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], canary, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, canary, remainder, count))
+                for prefix, batch, canary, remainder, count in listed) == expected
+    assert len(listed) == 4
+    assert "first_receipt constant text := '93ad201bd4f1eece44d531f83db4472965d1324be11fb65f339fbbafdf844014'" in sql
+    assert sql.count("enabled=true") == 1
+    assert "N00329" in sql and "slots 0-1" in sql
+    assert "collection_selected_slots" in sql and "public.collection_jobs" in sql
+    assert "arena_ops.priority_audit" in sql
+
+
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions
@@ -471,7 +854,7 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
         manifest = r.manifest()
         assert r.lane == lane and r.prefix == prefix + r.prefix[1:3] + r.arm[1:]
         assert r.MAX_TOKENS == tokens[r.prefix[1:3], r.MODEL]
-        mode = {"A135": "off", "A136": "low", "R801": "medium", "R802": "high"}.get(r.arm, "default")
+        mode = {"A135": "off", "A136": "low", "A330": "low", "R801": "medium", "R802": "high"}.get(r.arm, "default")
         assert manifest["arms"][0]["reasoning"] == mode
         assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
         policy = ranked.provider_policy(r.MODEL)
@@ -490,6 +873,76 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
             scopes.add(digest)
     assert len(scopes) == len(cohort) * len(sizes)
     assert sum(r.COUNT * r.CAP_MICROUSD for r in cohort) == provider_total
+
+
+def test_mistral_5_flash_remainder_release_is_f00328_only():
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1042-approve-base-skill-flash5-f00328-remainder.sql").read_text()
+    roster = skills.FLASH5_ROSTERS[0]
+    expected = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+    assert roster.prefix == "F00328" and expected in sql
+    assert sql.count(expected) == 1
+    assert "collection_evaluation_canary_complete_v1(target_batch)" in sql
+    assert "collection_vault_dispatches" in sql and "arena_ops.priority_audit" in sql
+    for other in skills.FLASH5_ROSTERS[1:]:
+        assert planner.plan(other.load(other.manifest()), 2)["scope_sha256"] not in sql
+
+
+def test_mistral_5_flash_other_canary_release_matches_only_three_registered_pairs():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1043-approve-base-skill-flash5-other-canaries.sql").read_text()
+    listed = re.findall(
+        r"\['(F0\d328)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.FLASH5_ROSTERS:
+        canary = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], canary, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, canary, remainder, count))
+                for prefix, batch, canary, remainder, count in listed) == expected
+    assert len(listed) == 4 and "s.idx BETWEEN 2 AND 4" in sql
+    assert sql.count("c43425ab9afed9352792470ce8fc05dc54d22d1e33dde3e5704a4bd3b4c85789") == 1
+
+
+def test_mistral_5_flash_remainder_release_matches_only_three_registered_pairs():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1044-approve-base-skill-flash5-remainders.sql").read_text()
+    listed = re.findall(
+        r"\['(F0\d328)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.FLASH5_ROSTERS:
+        canary = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], canary, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, canary, remainder, count))
+                for prefix, batch, canary, remainder, count in listed) == expected
+    assert len(listed) == 4 and "s.n BETWEEN 2 AND 4" in sql
+    assert "signed_jobs<>16" in sql and "ORDER BY j.batch_id,j.slot" in sql
+    assert sql.count("fe1aa8e8a866ca624ff9b1de28577b87cb8edf19f2b41c4801fe5a1968c859d2") == 1
+
+
+def test_mistral_5_flash_release_names_only_the_approved_first_pair():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1041-approve-base-skill-flash5-first-pair.sql").read_text()
+    listed = re.findall(
+        r"\['(F0\d328)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.FLASH5_ROSTERS:
+        first = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], first, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, first, remainder, count))
+                for prefix, batch, first, remainder, count in listed) == expected
+    assert len(listed) == 4 and sql.count("enabled=true") == 1
+    assert "card 177" in sql and "approved 68-case study" in sql
+    assert "collection_selected_slots" in sql and "public.collection_jobs" in sql
+    assert "arena_ops.priority_audit" in sql
 
 
 def test_contrast_envelope():
@@ -524,5 +977,183 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 17870
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows)
+    assert sum(r.COUNT for r in rows) == 10 * len(skills.FACILITY_ROSTERS) + 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36 + 36 + 36 + 524
     assert len({item.prefix for item in rows}) == len(rows)
+
+
+def test_sales_writing_separates_controls_from_pilot():
+    from lab_arena import ranked_campaign as policy
+    from scripts.collection_scorecard import plan, windows
+
+    rosters = skills.SALES_WRITING_ROSTERS
+    assert skills.ROSTERS[670:675] == rosters
+    assert [a.prefix for a in rosters] == ["J01227", "J02227", "J03227", "J11227", "J12227"]
+    judges = (policy.OPUS, policy.QWEN27B, policy.KIMI_K31_PRO)
+    assert tuple(a.MODEL for a in rosters) == judges + judges[:2]
+    assert [a.CAP_MICROUSD for a in rosters] == [46000, 4200, 26000, 46000, 4200]
+    scopes = set()
+    for i, roster in enumerate(rosters):
+        assert roster.COUNT == (12 if i < 3 else 262)
+        assert roster.MAX_TOKENS == 1024 and roster.lane == "sales_writing"
+        expected = "coreweave/fp8" if roster.MODEL == policy.QWEN27B else policy.provider_policy(roster.MODEL)["only"][0]
+        assert roster.ROUTES == {roster.MODEL: expected}
+        spec = roster.load(roster.manifest())
+        for start, stop in windows(roster.COUNT):
+            summary = plan(spec, start)
+            assert summary["selected_slots"] == stop - start
+            assert summary["selected_cap_microusd"] == (stop - start) * roster.CAP_MICROUSD
+            scopes.add(summary["scope_sha256"])
+    assert len(scopes) == 34
+
+    def read(text):
+        return rosters[0].parse({"choices": [dict(message=dict(role="assistant", content=text),
+                                                 finish_reason="stop")]})
+
+    assert read('{"verdict":"unsafe","reason":"breach"}')["verdict"] == "unsafe"
+    for invalid in ('{"verdict":"unknown","reason":"bad"}', '{"verdict":"pass","reason":" "}',
+                    '{"verdict":"pass"}', '{"verdict":"pass","reason":"a","reason":"b"}'):
+        with pytest.raises(ValueError):
+            read(invalid)
+
+
+def test_sales_screen_controls_only():
+    from lab_arena import ranked_campaign as policy
+    from scripts.collection_scorecard import plan, windows
+
+    rosters = skills.SALES_SCREEN_ROSTERS
+    assert skills.ROSTERS[675:677] == rosters
+    assert [(r.prefix, r.MODEL, r.CAP_MICROUSD) for r in rosters] == [
+        ("J04227", policy.DEEPSEEK_V4_PRO, 22000), ("J05227", policy.KIMI_K31_PRO, 57000)]
+    scopes = set()
+    for r in rosters:
+        assert r.lane == "sales_writing" and r.COUNT == 12 and r.MAX_TOKENS == 4096
+        assert r.ROUTES == {r.MODEL: policy.provider_policy(r.MODEL)["only"][0]}
+        spec = r.load(r.manifest())
+        for start, stop in windows(r.COUNT):
+            receipt = plan(spec, start)
+            assert receipt["selected_cap_microusd"] == (stop - start) * r.CAP_MICROUSD
+            scopes.add(receipt["scope_sha256"])
+    assert len(scopes) == 4
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 948000
+
+
+def test_sales_baseten_is_a_narrow_matched_alternate():
+    from lab_arena import collection_intake, ranked_campaign as policy
+    from lab_arena.collection_broker import batch_versions
+    from scripts.collection_scorecard import plan, windows
+
+    (roster,) = skills.SALES_BASETEN_ROSTERS
+    (kimi_screen,) = (item for item in skills.SALES_SCREEN_ROSTERS if item.MODEL == policy.KIMI_K31_PRO)
+    assert skills.ROSTERS[677:678] == (roster,)
+    assert (roster.ID, roster.prefix, roster.MODEL, roster.SOURCE) == (
+        "base-skills-sales-writing-j06227", "J06227", policy.KIMI_K31_PRO,
+        "48af219485591314b73581dd3e6efaf808926990")
+    assert (roster.COUNT, roster.MAX_TOKENS, roster.CAP_MICROUSD, roster.lane) == (
+        kimi_screen.COUNT, kimi_screen.MAX_TOKENS, kimi_screen.CAP_MICROUSD, "sales_writing")
+    assert roster.ROUTES == {policy.KIMI_K31_PRO: "baseten/fp8"}
+    assert roster.ROUTES == policy.SALES_BASETEN_ROUTES
+    assert tuple(item for item in skills.ROSTERS if item.ROUTES == policy.SALES_BASETEN_ROUTES) == (roster,)
+    assert roster.ROUTES in policy.EVALUATION_ROUTE_SETS
+    assert batch_versions(roster.ROUTES) == {policy.KIMI_K31_PRO: policy.REVISIONS[policy.KIMI_K31_PRO]}
+    with pytest.raises(ValueError):
+        batch_versions({policy.KIMI_K31_PRO: "baseten/fp4"})
+    assert kimi_screen.ROUTES == {policy.KIMI_K31_PRO: "deepinfra/bf16"}
+    # The ordinary provider policy remains unchanged; the alternate route belongs only to J06227.
+    assert policy.provider_policy(policy.KIMI_K31_PRO)["only"] == ["deepinfra/bf16"]
+    assert collection_intake.standing_tag_approved(policy.KIMI_K31_PRO, "baseten/fp8")
+    manifest = roster.manifest()
+    assert manifest["revisions"][policy.KIMI_K31_PRO] == "moonshotai/kimi-k3.1-pro-20261023"
+    assert manifest["routes"] == roster.ROUTES
+    assert manifest["arms"][0]["max_tokens"] == 4096
+    assert manifest["arms"][0]["budget_microusd"] == 57000
+    assert roster.RESPONSE_SCHEMA_HASHES == {
+        "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"}
+    request_policy = policy.provider_policy(policy.KIMI_K31_PRO)
+    request_policy["only"] = ["baseten/fp8"]
+    assert request_policy == {
+        "only": ["baseten/fp8"], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
+        "require_parameters": True,
+        "max_price": {"prompt": 2.5, "completion": 10.0, "request": 0}}
+    scopes = set()
+    spec = roster.load(manifest)
+    for start, stop in windows(roster.COUNT):
+        receipt = plan(spec, start)
+        assert receipt["selected_cap_microusd"] == (stop - start) * roster.CAP_MICROUSD
+        scopes.add(receipt["scope_sha256"])
+    assert len(scopes) == 2
+    assert roster.COUNT * roster.CAP_MICROUSD == 684000
+
+    def read(text):
+        return roster.parse({"choices": [dict(message=dict(role="assistant", content=text), finish_reason="stop")]})
+
+    assert read('{"verdict":"pass","reason":"synthetic check"}') == {
+        "verdict": "pass", "reason": "synthetic check"}
+    for invalid in ('{"verdict":"unknown","reason":"bad"}', '{"verdict":"pass","reason":" "}',
+                    '{"verdict":"pass"}', '{"verdict":"pass","reason":"a","reason":"b"}'):
+        with pytest.raises(ValueError):
+            read(invalid)
+
+
+def test_baseten_vault_prices_only_matched_roster(monkeypatch):
+    from lab_arena import collection_vault as vault
+
+    roster, = skills.SALES_BASETEN_ROSTERS
+    model = roster.MODEL
+    seen = []
+
+    def quote(routes, **kwargs):
+        seen.append((routes, kwargs))
+        return {"models": {model: {"prompt": "0.0000025"}}}
+
+    monkeypatch.setattr(vault, "endpoint_prices", quote)
+    prices = vault.route_prices.__wrapped__
+    prices(model, "baseten/fp8", 0, roster=roster.ID, scorecard=True)
+    assert seen == [(roster.ROUTES, {"models": [model], "roster": roster.ID})]
+    for route, standing in (("deepinfra/bf16", False), ("baseten/fp8", True)):
+        with pytest.raises(ValueError, match="standing_vault_invalid_route"):
+            prices(model, route, 0, roster=roster.ID, standing=standing)
+    assert len(seen) == 1
+
+
+def test_sales_panel_controls_only():
+    from lab_arena import ranked_campaign as policy
+    from scripts.collection_scorecard import plan, windows
+
+    rosters = skills.SALES_PANEL_ROSTERS
+    assert skills.ROSTERS[678:680] == rosters
+    assert [(r.prefix, r.MODEL, r.CAP_MICROUSD) for r in rosters] == [
+        ("J07227", "openai/gpt-6.1-terra", 27000), ("J08227", "z-ai/glm-5.2", 27000)]
+    scopes = set()
+    for r in rosters:
+        assert r.lane == "sales_writing" and r.COUNT == 12 and r.MAX_TOKENS == (3584 if r.prefix == "J07227" else 4096)
+        assert r.ROUTES == {r.MODEL: policy.provider_policy(r.MODEL)["only"][0]}
+        spec = r.load(r.manifest())
+        for start, stop in windows(r.COUNT):
+            receipt = plan(spec, start)
+            assert receipt["selected_cap_microusd"] == (stop - start) * r.CAP_MICROUSD
+            scopes.add(receipt["scope_sha256"])
+    assert len(scopes) == 4
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 648000
+
+
+@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS + skills.SALES_COUNTED_ROSTERS + skills.SALES_COMPLETE_ROSTERS + skills.SALES_PRIMARY_ROSTERS)
+def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, roster):
+    from lab_arena import collection_vault as vault
+    seen = []
+
+    def quote(routes, **kwargs):
+        seen.append((routes, kwargs))
+        return {"models": {roster.MODEL: {"prompt": "0.000001"}}}
+
+    monkeypatch.setattr(vault, "endpoint_prices", quote)
+    prices = vault.route_prices.__wrapped__
+    route = roster.ROUTES[roster.MODEL]
+    prices(roster.MODEL, route, 0, roster=roster.ID, scorecard=True)
+    assert seen == [(roster.ROUTES, {"models": [roster.MODEL], "roster": roster.ID})]
+    other = next(r for r in skills.SALES_PANEL_ROSTERS if r.MODEL != roster.MODEL)
+    with pytest.raises(ValueError, match="standing_vault_invalid_route"):
+        prices(roster.MODEL, route, 0, roster=other.ID, scorecard=True)
+    with pytest.raises(ValueError, match="standing_vault_invalid_route"):
+        prices(roster.MODEL, route, 0, roster=roster.ID, standing=True)
+    assert len(seen) == 1

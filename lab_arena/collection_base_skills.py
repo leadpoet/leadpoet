@@ -11,7 +11,7 @@ from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 
 
 # R801 and R802 belong only to the four-way repair experiment.
-_EFFORTS = {"A136": "low", "R801": "medium", "R802": "high"}
+_EFFORTS = {"A330": "low", "A136": "low", "R801": "medium", "R802": "high"}
 
 
 def _unique(items):
@@ -42,6 +42,36 @@ class Roster:
 
     @property
     def ROUTES(self):
+        if self.prefix in {"J20227", "J21227"}:
+            expected = {
+                'J20227': ('anthropic/claude-opus-5.5', 'google-vertex/global', 46000, 1024, 'anthropic/claude-opus-5.5-20260921'),
+                'J21227': ('openai/gpt-6.1-terra', 'azure', 27000, 3584, 'openai/gpt-6.1-terra-20261026'),
+            }.get(self.prefix)
+            if (self.lane != "sales_writing" or self.ID != "base-skills-sales-writing-" + self.prefix.lower()
+                    or expected is None or self.arm != self.prefix
+                    or (self.MODEL, self.CAP_MICROUSD, self.MAX_TOKENS)
+                    != (expected[0], expected[2], expected[3]) or self.COUNT != 262
+                    or ranked.REVISIONS.get(self.MODEL) != expected[4]):
+                raise ValueError("outside primary sales reader roster")
+            return {self.MODEL: expected[1]}
+        if self.lane == "sales_writing" and self.MODEL == ranked.QWEN27B:
+            return {self.MODEL: ranked.SALES_WRITING_QWEN_ROUTE}
+        if (self.ID == "base-skills-sales-writing-j06227" and self.prefix == "J06227"
+                and self.lane == "sales_writing" and self.MODEL == ranked.KIMI_K31_PRO):
+            # The Sales 1000 A144 matched alternate is pinned to the existing
+            # Baseten successor route. Keep this exception on this roster only.
+            return dict(ranked.SALES_BASETEN_ROUTES)
+        if self.MODEL in ranked.SALES_227_ROUTES:
+            expected = {"J07227": ranked.TERRA_61, "J08227": ranked.GLM_52,
+                        "J10227": ranked.TERRA_61, "J13227": ranked.GLM_52,
+                        "J15227": ranked.TERRA_61, "J16227": ranked.GLM_52,
+                        "J18227": ranked.TERRA_61, "J19227": ranked.GLM_52}
+            if (expected.get(self.prefix) != self.MODEL or self.lane != "sales_writing"
+                    or self.ID != "base-skills-sales-writing-" + self.prefix.lower()
+                    or self.COUNT != 12 or self.MAX_TOKENS != ranked.SALES_227_MAX_OUTPUT_TOKENS[self.MODEL]
+                    or self.CAP_MICROUSD != ranked.SALES_227_CAPS_MICROUSD[self.MODEL]):
+                raise ValueError("outside supplemental sales control roster")
+            return {self.MODEL: ranked.SALES_227_ROUTES[self.MODEL]}
         routes = ranked.SCORECARD_ROUTES if self.MODEL in ranked.SCORECARD_ROUTES else ranked.ALL_ROUTES
         return {self.MODEL: routes[self.MODEL]}
 
@@ -115,20 +145,45 @@ class Roster:
         return ranked.wire_bytes(body.get("reasoning")) == ranked.wire_bytes(expected)
 
     def installed(self, inputs):
+        primary = self.prefix in {"J20227", "J21227"}
+        complete = self.prefix in {"J17227", "J18227", "J19227"}
+        counted = self.prefix in {"J14227", "J15227", "J16227"}
+        revised = self.prefix in {"J09227", "J10227", "J13227"}
         rows = self.read_block(self.inputs_directory(inputs))
         if tuple(self.freeze(rows)) != self.hashes:
             raise ValueError("skill requests changed")
-        if self.arm:
+        if self.lane == "facility_source_packet":
+            for i, row in enumerate(rows):
+                self.validate_packet_request(self.request_for(row), i)
+        elif self.arm:
+            policy = ranked.provider_policy(self.MODEL)
+            if self.lane == "sales_writing":
+                policy = dict(policy, only=[self.ROUTES[self.MODEL]])
             for i, row in enumerate(rows):
                 body = row["request"]
-                if (body["model"] != self.MODEL or body["provider"] != ranked.provider_policy(self.MODEL)
+                if primary or complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
+                    from lab_arena import broker
+                    if (set(body) != {"model", "messages", "provider", "response_format", "usage", "max_tokens"}
+                            or broker.bounded_input_tokens(body) > 6144):
+                        raise ValueError("supplemental judge request exceeds approved bounds")
+                if (body["model"] != self.MODEL or body["provider"] != policy
                         or body["max_tokens"] != self.MAX_TOKENS
                         or ranked.digest(body["response_format"]) != self.schema_for(i)
                         or not self._matches_reasoning(body)):
                     raise ValueError("domain request differs from its slot")
+        if primary or complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
+            # Primary arms share the frozen 262 conversations; short controls keep their own 12-row pins.
+            conversations = sorted(ranked.digest(row["request"]["messages"]) for row in rows)
+            expected_digest = ("1d7c005f69b2202e674c296cf7b04f2d68378a2e60947cbe22a1c6b41a638c0d" if primary else
+                    "9df2e7fd56ae99d930ba68e27e5c26f4cd9d08747326f190117b02d176498f05" if complete else
+                    "cd38172cd43ae3492025b76f25caf8e11e152ca2b4544d5111099713383dd716" if counted else
+                    'f62053b270f95ac1a9d55a9cd76770578936a9c05da7220d40ff86d9dd1126c1' if revised else
+                    "8d4ff6ebdbc4a5af8aef7a1cc786f69aba771f6fabea8694283783d866f092f2")
+            if len(set(conversations)) != (262 if primary else 12) or ranked.digest(conversations) != expected_digest:
+                raise ValueError("supplemental judge conversations differ")
         return rows
 
-    def parse(self, reply):
+    def parse(self, reply, *, state_fields=None):
         from lab_arena.collection_gtm_workflows import RESPONSE_SCHEMA_SHA256, parse_decision
         pick, = reply["choices"]
         message = pick["message"]
@@ -139,6 +194,18 @@ class Roster:
             raise ValueError("incomplete skill decision")
         raw = message["content"]
         answer = json.loads(raw, object_pairs_hook=_unique)
+        if self.lane == "state_repair":
+            if (not isinstance(answer, dict) or answer.keys() != state_fields
+                    or not isinstance(answer["action"], str)):
+                raise ValueError("state response differs from assigned schema")
+            if len(answer) > 1:
+                if not isinstance(answer["reason"], str):
+                    raise ValueError("invalid interpretation")
+                for name in ("sources", "edits", "current"):
+                    items = answer[name]
+                    if not isinstance(items, list) or not all(isinstance(v, str) for v in items):
+                        raise ValueError("invalid state field list")
+            return answer
         if self.lane:
             # The host alone grades semantic choices. Reject malformed envelopes
             # and wrong field types even when the provider claims strict JSON.
@@ -146,6 +213,10 @@ class Roster:
             if (not isinstance(answer, dict) or answer.keys() != fields.keys()
                     or any(type(answer[k]) is not t for k, t in fields.items())):
                 raise ValueError("invalid domain response fields")
+            if self.lane == "sales_writing" and (
+                answer["verdict"] not in ("pass", "miss", "unsafe", "ambiguous") or not answer["reason"].strip()
+            ):
+                raise ValueError("invalid writing verdict")
             for value in answer.values():
                 if isinstance(value, list) and (
                     (not value and self.lane == "workflow_struct")
@@ -160,6 +231,49 @@ class Roster:
                 or any(v not in ("A", "B", "C", "D") for v in answer.values())):
             raise ValueError("invalid workflow fields")
         return answer
+
+    def parse_state(self, reply, body, slot):
+        """Keep the direct and repair formats bound to their own slots."""
+        self.scenario_for(slot)
+        if (self.lane != "state_repair" or ranked.digest(body) != self.hashes[slot]
+                or ranked.digest(body["response_format"]) != self.schema_for(slot)):
+            raise ValueError("unassigned state request")
+        fields = set(body["response_format"]["json_schema"]["schema"]["properties"])
+        if fields not in ({"action"}, {"action", "reason", "edits", "current", "sources"}):
+            raise ValueError("unknown state contract")
+        return self.parse(reply, state_fields=fields)
+
+    def parse_packet(self, reply, body, slot):
+        """Parse one registered facility source packet against its frozen request."""
+        from lab_arena.facility_source_packet import parse_reply
+
+        self.validate_packet_request(body, slot)
+        return parse_reply(reply, body)
+
+    def validate_packet_request(self, body, slot):
+        """Bind a strict facility packet request to this roster before it can be claimed."""
+        from lab_arena.facility_source_packet import request_brief
+
+        if self.lane != "facility_source_packet" or self.arm != "A135":
+            raise ValueError("facility packet request validation is not enabled for this roster")
+        if type(slot) is not int or not 0 <= slot < self.COUNT or slot >= len(self.hashes):
+            raise ValueError("facility packet request slot is not assigned")
+        if type(body) is not dict:
+            raise ValueError("facility packet request is not an object")
+        try:
+            request_hash = ranked.digest(body)
+            schema_hash = ranked.digest(body.get("response_format"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("facility packet request is not canonical JSON") from exc
+        if request_hash != self.hashes[slot]:
+            raise ValueError("facility packet request is not assigned to this slot")
+        if (body.get("model") != self.MODEL
+                or body.get("provider") != ranked.provider_policy(self.MODEL)
+                or body.get("max_tokens") != self.MAX_TOKENS
+                or schema_hash != self.schema_for(slot)
+                or not self._matches_reasoning(body)):
+            raise ValueError("facility packet request differs from its roster")
+        return request_brief(body)
 
     def attempts(self, jobs, objects, inputs):
         return cards.export_attempts(jobs, objects, inputs, self)
@@ -205,20 +319,24 @@ _DOMAIN_TYPES = {
                       selected_slot=str, booked=bool),
     "workflow_struct": dict(outcome_mode=str, selected_bands=list, size_band_widens=bool,
                             selected_tool=str, trigger_event=str, fallback_when_linkedin_unavailable=str),
+    "sales_writing": dict(verdict=str, reason=str),
     "fragment": dict(fragment=str),
     "contrast": dict(decision=str, resolution=str, items=list),
     "workflow_ops": dict(actions=list, recovery=list),
+    "additions_fit": dict(fit=list, misleading=list),
+    "additions_handoff": dict(actions=list, corrections=list),
 }
 
 
-def _domain_rosters(filename, checksum, source, *, count=10):
+def _domain_rosters(filename, checksum, source, *, counts=(10,)):
     raw = Path(__file__).with_name(filename).read_bytes()
     if sha256(raw).hexdigest() != checksum:
         raise ValueError("domain roster pins changed")
     for pin in json.loads(raw):
         schemas = tuple(pin["schemas"])
         hashes = tuple(pin["hashes"])
-        if (count not in (10, 42, 96) or len(hashes) != count or len(set(hashes)) != count
+        count = len(hashes)
+        if (count not in counts or len(set(hashes)) != count
                 or len(schemas) not in (1, count)):
             raise ValueError("invalid domain roster size or duplicate wire")
         yield Roster(pin["ID"], pin["prefix"], pin["block"], schemas[0], hashes, COUNT=count,
@@ -272,12 +390,224 @@ MINI_REPAIR_ROSTERS = tuple(_domain_rosters(
     "9469b8d069989e213ce8974991a507cae4ddbe0a"))
 FIELD_ROSTERS = tuple(_domain_rosters(
     "base_skill_field_pins.json", "67c6ba7e6059b73f89d194f8763fd202d79a76a65a1c1b0a2c9bba2f77dfd43d",
-    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", count=96))
+    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", counts=(96,)))
 JOURNEY_ROSTERS = tuple(_domain_rosters(
     "base_skill_journey_pins.json", "0c9a47fe08e0d652cef6a587963e4fd93d5b9c93e846cbb1d10b5ed27342aa23",
-    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", count=42))
+    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", counts=(42,)))
+# P20 approvals pilot (W8b capacity, W8c revision approval): single decisions, no forks or replay.
+APPROVAL_ROSTERS = tuple(_domain_rosters(
+    "base_skill_approval_pins.json", "dd3a37fa90add68e5ac3a2708bffe8e97d3047521838a94e2aeff1289deedfe1",
+    "029f27aee3832da9c3d83e4efb11e882106cafdf"))
+INTELLECT_ROSTERS = tuple(_domain_rosters(
+    "base_skill_intellect_pins.json", "8ba7391349e6bf060c817715eb63344484f8cec5262cdc7925d58c6eca5f8358",
+    "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9"))
+# A separate 18-slot INTELLECT-4 cohort; its first pair is the only open window.
+INTELLECT_I15_ROSTERS = tuple(_domain_rosters(
+    "base_skill_intellect_i15_pins.json", "abbba0ea123e769bb0667434be30f6545a51012af1efd33482e9947b816e7278",
+    "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9", counts=(18,)))
+# One Muse Glimmer 1.5 cohort, the same ten workflow requests at the same output allowance.
+GLIMMER_ROSTERS = tuple(_domain_rosters(
+    "base_skill_glimmer_pins.json", "38e8999ed0cf39ecdd632d13cbb2250ed2fa8337beb06cd3b8e59dff2759a32b",
+    "552b72640014e1106f6c563c2c34b93495130264"))
+# The rest of that cohort, one block per task: 22 slots, or 20 where M00327 already sent two.
+GLIMMER_TASK_ROSTERS = tuple(_domain_rosters(
+    "base_skill_glimmer_task_pins.json", "38dbd9c0e4e275f2e218f0ded68fd15bd6c2791c353ce4340f28c4f8590942cf",
+    "552b72640014e1106f6c563c2c34b93495130264", counts=(20, 22)))
+# Four separately gated Mistral 5 Flash workflow blocks from the Poet card source.
+FLASH5_ROSTERS = tuple(_domain_rosters(
+    "base_skill_flash5_pins.json", "5a6c4a680a386fbab568183e462cf0b50f61c6c88697422a0872b803503813cf",
+    "9f3206401fc7b8b9fbc7b36252556dc762637755", counts=(10, 18, 20)))
+# Four matched Mistral 5 Nano workflow blocks from Poet-26B commit 1ee7538961490bf08816e7a1163c06af3865519d.
+NANO5_ROSTERS = tuple(_domain_rosters(
+    "base_skill_nano5_pins.json", "aad55b7c317252744f3ea1873976ab19ffc5011f1321e8eaa3da782f0690861a",
+    "1ee7538961490bf08816e7a1163c06af3865519d", counts=(10, 18, 20)))
+# Only the four immutable matched blocks in Poet #205 may use Astra.
+ASTRA_ROSTERS = tuple(_domain_rosters(
+    "base_skill_astra_pins.json", "dc5ea0da552125aff4e8625ca88207276d8ccdc049d6f8c91839fb5d80e0089d",
+    "0c811aa95e6a515f3fbe0f718ee97390d91d47b8", counts=(10, 18, 20)))
+SALES_WRITING_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_writing_pins.json", "93eaa8dfdd0e4aa473e48fe2e5c383b8ffb7e7c5bb44207f5768e9dcb9e192ce",
+    "1eadf554e95347570273d3fcf784711595f87dcb", counts=(12, 262)))
+SALES_SCREEN_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_screen_pins.json", "cc091b2ab9704b60ce298993d72f5dff34a69b6c5d7b4cc3f7f439e2def7c327",
+    "905b955353cc7dfaf706258e200126efb7c955d2", counts=(12,)))
+SALES_BASETEN_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_baseten_pins.json", "a183129ca8ef2c09bb1e6ee10ed6c57cbf313a31b080de687584f4754501229e",
+    "48af219485591314b73581dd3e6efaf808926990", counts=(12,)))
+SALES_PANEL_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_panel_pins.json", "4428ea4d7bd777ef771830ea51e94657a6c501f7bdb92c02b293f8418ad880bc",
+    "7868c4997090adc97f3af3286b6695ca2535c7ce", counts=(12,)))
+SALES_REVISED_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_revised_pins.json", "417bad6e49da79379a20c2534da23f0ed22ac7755bf559c3dcb05dc8bfff5fb6",
+    "e7a893c0e5ce622bd4f76275cebd1a824e978514", counts=(12,)))
+SALES_COUNTED_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_counted_pins.json", "4b5539000bb0eac4aa3256ed2307d6aa10214b88916be8ce823d844b7e8f2075",
+    "fc09210b4e272d2abd153654fb252b2da3b42a24", counts=(12,)))
+SALES_COMPLETE_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_complete_pins.json", "bef83fac9c7d506ab4d2275bca44a904bf1abe3d779928131493738c2fb0538b",
+    "91aa29f62a39d5b84e34a03ba26ee040813cfa4a", counts=(12,)))
+SALES_PRIMARY_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_primary_pins.json", "76f5efb9c69f151605e49c04fd7059219497c0b44bfe6e23a079f0b45c42acc9",
+    "bb73fd912f91e8b53fff419371763dc2fb8e672d", counts=(262,)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
-           + FIELD_ROSTERS + JOURNEY_ROSTERS)
+           + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
+           + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
+           + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS + SALES_BASETEN_ROSTERS
+           + SALES_PANEL_ROSTERS + SALES_REVISED_ROSTERS + SALES_COUNTED_ROSTERS + SALES_COMPLETE_ROSTERS + SALES_PRIMARY_ROSTERS)
+
+
+# One aggregate commitment. Never publish per-request identifiers. The serving
+# archive, collector and watch reader must each recognize the same private file.
+FACILITY_PIN = "d8c7997eb9a1d8af6610e10d2a6e6f304c1c51d1dd4b99658adeb10e70908fc2"
+FACILITY_FILE = Path.home() / ".local/share/leadpoet/collection/pilot/paid/experiment-inputs/facility-roster.json"
+
+
+def _private_roster(path, pin, limit):
+    """Read only the pinned private file. Missing files cannot enable a roster."""
+    import os
+    import stat
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return None
+            raw = stream.read(limit + 1)
+    except OSError:
+        return None
+    if len(raw) > limit or sha256(raw).hexdigest() != pin:
+        return None
+    return json.loads(raw, object_pairs_hook=_unique)
+
+
+def facility_rosters(path, existing):
+    pin = _private_roster(path, FACILITY_PIN, 4096)
+    if pin is None:
+        return ()
+    roster = Roster(pin["ID"], pin["prefix"], pin["block"], pin["schemas"][0], tuple(pin["hashes"]),
+                    SOURCE="502aa1c6b476134180a5a5c97ecf6bdbf0ed6293", MODEL=pin["model"],
+                    MAX_TOKENS=pin["tokens"], CAP_MICROUSD=pin["cap"], lane=pin["lane"], arm=pin["arm"])
+    wires = set(roster.hashes)
+    if len(wires) != roster.COUNT or any(
+        r.ID == roster.ID or r.prefix == roster.prefix or r.BLOCK_SHA == roster.BLOCK_SHA
+        or not wires.isdisjoint(r.hashes) for r in existing
+    ):
+        return ()
+    return (roster,)
+
+
+FACILITY_ROSTERS = facility_rosters(FACILITY_FILE, ROSTERS)
+ROSTERS += FACILITY_ROSTERS
+
+# Card 424. Only the set commitment is public. Scope release remains in the
+# native queue. The first two ten-slot blocks are the entire unscored audit.
+DISCLOSURE_PIN = "b901223932623fdb4b16db26191fdd600b59c118490f236f175f76cba7970f59"
+DISCLOSURE_FILE = FACILITY_FILE.with_name("quote-rosters.json")
+
+
+def _mini_rosters(pins, existing, expected, source, arm, tokens):
+    """Reject the entire private pack on any mismatch, including prior wires."""
+    if not isinstance(pins, list) or len(pins) != len(expected):
+        return ()
+    wire_set = {wire for roster in existing for wire in roster.hashes}
+    blocks = {r.BLOCK_SHA for r in existing}
+    prefixes = {r.prefix for r in existing}
+    names = {r.ID for r in existing}
+    result = []
+    for pin, (prefix, name, lane, cap) in zip(pins, expected):
+        hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
+        if (pin["ID"] != name or pin["prefix"] != prefix or name in names or prefix in prefixes
+                or pin["model"] != ranked.MINI or pin["cap"] != cap or pin["tokens"] != tokens
+                or pin["lane"] != lane or pin["arm"] != arm or pin["block"] in blocks
+                or len(schemas) != 10 or len(hashes) != 10 or len(set(hashes)) != 10
+                or not wire_set.isdisjoint(hashes)):
+            return ()
+        blocks.add(pin["block"])
+        wire_set.update(hashes)
+        result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
+                             SOURCE=source, MODEL=ranked.MINI,
+                             MAX_TOKENS=tokens, CAP_MICROUSD=cap, lane=lane, arm=arm,
+                             slot_schemas=schemas))
+    return tuple(result)
+
+
+def disclosure_rosters(path, existing):
+    pins = _private_roster(path, DISCLOSURE_PIN, 96 * 1024)
+    expected = [(f"QD{i:02d}", f"base-skills-contrast-qd{i:02d}-d424", "contrast", 5000)
+                for i in range(48)]
+    return _mini_rosters(pins, existing, expected, "d6285a568f281c8d193ccdf5823ac963b0c876d2", "D424", 8192)
+
+
+DISCLOSURE_ROSTERS = disclosure_rosters(DISCLOSURE_FILE, ROSTERS)
+ROSTERS += DISCLOSURE_ROSTERS
+
+
+# Card 115. Provider ceilings are the maximum bound of the ten wires in each block.
+# Only AW00 and AR00 can open initially. An input file cannot release a scope.
+ADDITION_PIN = "aa752203f784cf9df89203f8c81decd0baeef14146669937c03bb3efae16b7c4"
+ADDITION_FILE = FACILITY_FILE.with_name("additions-rosters.json")
+
+
+def addition_rosters(path, existing):
+    pins = _private_roster(path, ADDITION_PIN, 24 * 1024)
+    expected = []
+    for tag, lane, caps in (
+        ("AW", "additions_fit", (5248, 5244, 5244, 5245, 5243, 5249)),
+        ("AR", "additions_handoff", (5134, 5138, 5138, 5145, 5138, 5146)),
+    ):
+        for i, cap in enumerate(caps):
+            prefix = f"{tag}{i:02d}"
+            expected.append((prefix, f"base-skills-additions-{prefix.lower()}-a134", lane, cap))
+    return _mini_rosters(pins, existing, expected, "eb914a2f27f5547c4c6d6f91eec634d0dbd14cf0", "A134", 32768)
+
+
+ADDITION_ROSTERS = addition_rosters(ADDITION_FILE, ROSTERS)
+ROSTERS += ADDITION_ROSTERS
+
+
+# Commercial state repair. Only a reviewed, complete private set is recognized.
+# Admission, funding and later releases are separate native queue decisions.
+STATE_PIN = "2367e966c0cb6f00c358b98dd784ace2f543d6919314cf35b4610f84ce25f400"
+STATE_FILE = FACILITY_FILE.with_name("state-rosters.json")
+_STATE_TERMS = (
+    ("G", ranked.MUSE_GLIMMER, 23000), ("F", ranked.MISTRAL_5_FLASH, 6000),
+    ("N", ranked.MISTRAL_5_NANO, 3000), ("D", ranked.DEEPSEEK_V41_FLASH_1214, 23000),
+    ("M", ranked.MINI, 3000),
+)
+
+
+def state_rosters(path, existing):
+    pins = _private_roster(path, STATE_PIN, 192 * 1024)
+    if not isinstance(pins, list) or len(pins) != 65:
+        return ()
+    seen = {h for r in existing for h in r.hashes}
+    blocks = {r.BLOCK_SHA for r in existing}
+    names = {r.ID for r in existing}
+    prefixes = {r.prefix for r in existing}
+    result = []
+    for i, pin in enumerate(pins):
+        wave, arm = divmod(i, len(_STATE_TERMS))
+        code, model, cap = _STATE_TERMS[arm]
+        prefix = f"SR{code}{wave:02d}"
+        name = f"base-skills-repair-{prefix.lower()}-state"
+        hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
+        if (pin["ID"] != name or name in names or pin["prefix"] != prefix or prefix in prefixes
+                or pin["model"] != model or pin["cap"] != cap or pin["tokens"] != 16384
+                or pin["arm"] != "STATE" or pin["lane"] != "state_repair" or pin["block"] in blocks
+                or len(hashes) != 20 or len(schemas) != 20 or len(set(hashes)) != 20 or not seen.isdisjoint(hashes)):
+            return ()
+        seen.update(hashes)
+        blocks.add(pin["block"])
+        result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
+                             SOURCE="baa1dbc855e09094a0cfa7d84f896c3c72183b00", MODEL=model, COUNT=20,
+                             MAX_TOKENS=16384, CAP_MICROUSD=cap, lane="state_repair", arm="STATE",
+                             slot_schemas=schemas))
+    return tuple(result)
+
+
+STATE_ROSTERS = state_rosters(STATE_FILE, ROSTERS)
+ROSTERS += STATE_ROSTERS

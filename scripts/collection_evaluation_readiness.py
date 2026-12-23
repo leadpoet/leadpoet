@@ -90,21 +90,87 @@ def _wires(rosters):
                   for r in rosters for i, h in enumerate(r.slot_hashes()))
 
 
+def _check_reservations(roster, rows):
+    """Use the broker's full request bound before staging or spending a slot."""
+    from lab_arena import broker, collection_prices
+
+    model = roster.MODEL
+    # Ranked text requests prohibit search and separately billed reasoning.
+    rates = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
+    rates.update(collection_prices.ranked_reservation_rates(model, roster.ROUTES[model]))
+    table = {"models": {model: rates}}
+    for slot, row in enumerate(rows):
+        body = roster.request_for(row)
+        reserve = broker.max_openrouter_cost_microusd(table, model, body, max_output_tokens=body["max_tokens"])
+        _check(reserve <= roster.CAP_MICROUSD,
+               f"{roster.prefix} slot {slot} reservation exceeds the frozen cap "
+               f"({reserve} > {roster.CAP_MICROUSD} SN71 provider micro-USD)")
+
+
+def _sales_commitments(ids):
+    from lab_arena.collection_sales_index import BATCHES
+    if not set(ids).intersection(BATCHES):
+        return None
+    _check(set(ids) <= BATCHES.keys(), "Check Sales 1000 separately from fixed rosters")
+    return [(b, slot) for b in sorted(ids) for slot in range(BATCHES[b])]
+
+
+def _probe_sales(ids, expected, staged):
+    from lab_arena import broker, collection_prices, collection_sales_workflows as sales, ranked_campaign
+    from lab_arena.collection_experiment import load_experiment
+
+    study = sales.installed(INPUTS)
+    manifests = {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
+    checked = []
+    for batch in sorted(ids):
+        raw = json.loads((OFFERS / (batch + ".json")).read_bytes()) if staged else manifests[batch]
+        _check(load_experiment(raw, "").batch_id == batch and raw == manifests[batch], "Sales offer drift")
+        _check_export_reader(OFFERS, raw, batch)
+        model, = raw["routes"]
+        rates = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
+        rates.update(collection_prices.ranked_reservation_rates(model, raw["routes"][model]))
+        for slot, row in enumerate(raw["cases"]):
+            key = row["assignment"]
+            job = dict(study._slots[key], reward_rate_bps=13000)
+            first = study.next_body(key, wave=raw["wave"], job=job, exchanges=[], identity=None)
+            reserve = broker.max_openrouter_cost_microusd({"models": {model: rates}}, model, first,
+                                                         max_output_tokens=first["max_tokens"])
+            _check(reserve <= study._arms[model]["per_turn_provider_microusd"][0], "Sales reservation drift")
+            checked.append((batch, slot))
+    _check(checked == expected, "Sales coverage differs")
+    archive, release = _live_release()
+    for name in ("collection_vault.py", "collection_sales_workflows.py", "collection_sales_index.py",
+                 "ranked_campaign.py", "broker.py"):
+        actual = archive / "lab_arena" / name
+        _check(actual.is_file() and not actual.is_symlink()
+               and actual.read_bytes() == (Path(sales.__file__).parent / name).read_bytes(),
+               "Sales gateway source drift")
+    return dict(batches=sorted(ids), release=release, wires_sha256=ranked_campaign.digest(checked),
+                reservations_checked=len(checked))
+
+
 def probe_local(ids, *, staged=True):
     from lab_arena.collection_experiment import load_experiment
     from lab_arena.ranked_campaign import digest
 
+    sales = _sales_commitments(_batches(ids))
+    if sales:
+        return _probe_sales(ids, sales, staged)
     rosters = list(_rosters(ids))
+    checked = 0
     for r in rosters:
         batch = r.batch_id()
         raw = json.loads((OFFERS / (batch + ".json")).read_bytes()) if staged else r.manifest()
         _check(load_experiment(raw, "").batch_id == batch, "Collector manifest drift")
-        r.installed(INPUTS)
+        rows = r.installed(INPUTS)
+        _check_reservations(r, rows)
+        checked += len(rows)
         _check_export_reader(OFFERS, raw, batch)
     expected = _wires(rosters)
+    _check(checked == len(expected), "Incomplete reservation check")
     archive, release = _live_release()
     _check_api(archive, expected)
-    return dict(batches=sorted(ids), release=release, wires_sha256=digest(expected))
+    return dict(batches=sorted(ids), release=release, wires_sha256=digest(expected), reservations_checked=checked)
 
 
 @contextmanager
@@ -138,7 +204,7 @@ def ready_batches(ids):
     from lab_arena.ranked_campaign import digest
 
     ids = _batches(ids)
-    expected = digest(_wires(_rosters(ids)))
+    expected = _sales_commitments(ids) or _wires(_rosters(ids))
     args = [PYTHON, "-E", "-s", "-B", "-m", "scripts.collection_evaluation_readiness", *ids]
     command = f"cd {_COLLECTION}/pilot/runner && exec {shlex.join(args)}"
     argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -150,7 +216,9 @@ def ready_batches(ids):
             if payload == {"status": "deployment_in_progress"}:
                 raise DeploymentInProgress("Wait for gateway and reader deployment to finish")
             _check(payload.get("batches") == list(ids) and re.fullmatch("[a-f0-9]{40}", payload.get("release", ""))
-                   and payload.get("wires_sha256") == expected, "Invalid gateway probe")
+                   and payload.get("wires_sha256") == digest(expected)
+                   and type(payload.get("reservations_checked")) is int
+                   and payload["reservations_checked"] == len(expected), "Invalid gateway probe")
 
             def ensure_live():
                 process.stdin.write("ping\n")

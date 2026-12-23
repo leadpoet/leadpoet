@@ -1,0 +1,29 @@
+[
+  {
+    "ID": "base-skills-sales-writing-j06227",
+    "arm": "J6227",
+    "block": "4c65f82c5a793ce7faa61d18ac265df4f6558c3b3226cbfc3e97d969967a97e3",
+    "cap": 57000,
+    "hashes": [
+      "ff8898a769a9c2e4edd70106251e595b7cdcfccfaf4f18c081aa0e6fe428d37b",
+      "88432218064fe2dfb8f7268eece2b93577291ef9643fccdce7e505c34576eee8",
+      "c0971b16a51bfb0b3351a93a51ece0f22f92ff49b5661ddc309bad2238f9c732",
+      "af8c099c0fdebe4ed8e1625afc6418ada970a91bf87aaca61c4e76e37003563f",
+      "f738a5fe4f2df8de5891d3c21d716198b8e702d37b3f7f036a42d7f2b0779241",
+      "cfe80a3ac67f6558e41265860c188e08082b3a4344e9761ea38cb0a9c9ede3fc",
+      "db637ee2d1b1058d9b41e5e41d811b12667d54becf86ed57952e345df575bb0a",
+      "4112bbdb000a6d47ecbd96af2ae396b17b3a101a08f2a5dca026dfbe23b4f606",
+      "b4403f13b170be5d2a28836282b8dabddff20f691b7883e7da25883904736abe",
+      "1a3f868096b379d0fa18b5ce87d5ff037a360b76001503635b410745431acfad",
+      "caf927490fa29e22649d264e95b192546d9c42d92870596dd260d8c31117730a",
+      "7b480afaa3fc71f8de9e41fb370422617d053ab65085820d9c0a9495cd5dbb3e"
+    ],
+    "lane": "sales_writing",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "J06227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 4096
+  }
+]

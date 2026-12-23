@@ -2260,7 +2260,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             args.experiment_inputs / "sales-recovery32",
             reviewed_plan_sha256=collection_sales_recovery_index.REVIEWED_PLAN_SHA256,
         )
-        recovery_context.offer(experiment)
+        history_recovery = experiment.batch_id in collection_sales_recovery_index.HISTORY_BATCHES
+        recovery_context.offer(experiment, history_bound_continuation=history_recovery)
         study = recovery_context.study
         agent = builder = collection_sales_workflows.CORRECTION_SOURCE
     elif scorecard:
@@ -2501,6 +2502,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                             current_epoch,
                             reviewed_plan_sha256=collection_sales_recovery_index.REVIEWED_PLAN_SHA256,
                             parent_context_lookup=recovery_context.parent_context,
+                            history_bound_continuation=history_recovery,
+                            history_parent_context_lookup=recovery_context.history_parent_context,
                             recovery_link_lookup=recovery_context.admitted_link,
                             before_claim=partial(recovery_context.verify_client, collection_vault.client()),
                             on_settled=on_pool_settled,

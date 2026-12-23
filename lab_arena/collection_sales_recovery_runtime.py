@@ -34,6 +34,11 @@ class RecoveryContext:
     _parents: dict
     _identity: dict
 
+    def verify_client(self, client):
+        """Establish the normal attested connection before committing a child lease."""
+        client._pinned()
+        self.require_identity(client._identity)
+
     def require_identity(self, identity):
         if type(identity) is not dict or identity != self._identity:
             raise ValueError("attested vault identity differs from signed parent evidence")

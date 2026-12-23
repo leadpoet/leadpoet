@@ -2136,7 +2136,6 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     evidence_spec = None
     experiment = None
     recovery_context = None
-    recovery_claim_gate = before_claim
     if raw.get("schema") == evidence.SCHEMA:
         # Company evidence lookups: four fixed Deepline calls in-process, no model and no relay.
         evidence_spec = evidence.load_evidence_pack(raw, prompt)
@@ -2475,9 +2474,6 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         partial(current_epoch, batch_storage=True),
                         admission_lock=lease_lock, preview_lock=preview, vault_gate=_vault_gate(args),
                         before_claim=before_claim, weight_gate=weight_gate)
-                    if sales_recovery:
-                        # The governed intake repeats this gate atomically inside its locked claim.
-                        recovery_claim_gate = lambda: None
                     before_claim = None  # Rechecked inside admission after any wait.
                     from lab_arena.collection_sampling import synthetic_policy
                     intake.synthetic_audit = synthetic_policy(offers, experiment)
@@ -2492,7 +2488,6 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                                                                on_pool_settled)
                     if sales_recovery:
                         from lab_arena import collection_sales_worker
-                        recovery_context.require_identity(collection_vault.client()._identity)
                         return collection_sales_worker.execute_recovery(
                             experiment,
                             study,
@@ -2507,7 +2502,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                             reviewed_plan_sha256=collection_sales_recovery_index.REVIEWED_PLAN_SHA256,
                             parent_context_lookup=recovery_context.parent_context,
                             recovery_link_lookup=recovery_context.admitted_link,
-                            before_claim=recovery_claim_gate,
+                            before_claim=partial(recovery_context.verify_client, collection_vault.client()),
                             on_settled=on_pool_settled,
                         )
                     if ranked:

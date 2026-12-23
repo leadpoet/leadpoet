@@ -27,6 +27,21 @@ def _context(row):
 
 
 class RecoveryRuntimeTests(unittest.TestCase):
+    def test_cold_client_attests_before_child_claim(self):
+        class Client:
+            _identity = None
+
+            def _pinned(self):
+                self._identity = {}
+
+        ctx = _context(_row())
+        client = Client()
+        with self.assertRaises(ValueError):
+            ctx.require_identity(client._identity)
+        ctx.verify_client(client)
+        with self.assertRaises(ValueError):
+            ctx.require_identity({"different": True})
+
     def test_reviewed_index_is_exact_first_turn_census(self):
         self.assertEqual(sum(BATCHES.values()), 27)
         self.assertEqual(len(BATCHES), 6)

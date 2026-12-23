@@ -499,6 +499,7 @@ def test_strict_openrouter_429_cools_other_round_but_invalid_hint_does_not():
         transport=FakeTransport([(200, rate_limit)]),
         openrouter_shared_gate=gate,
     )
+    before_first = time.monotonic()
     limited = first.execute(
         context(4), operation_id="openrouter.responses", parameters=PARAMETERS,
         action_sequence=1, timeout_ms=120_000,
@@ -510,16 +511,29 @@ def test_strict_openrouter_429_cools_other_round_but_invalid_hint_does_not():
     assert limited.call["actual_microusd"] == 0
     assert limited.call.get("idempotent", False) is False
 
+    # Setup can consume the entire cooldown on a busy worker. Verify the
+    # stored deadline and actual dispatch, not time spent in the second call.
+    with gate._condition:
+        state = gate._states[fingerprint()]
+        assert state.cooldown_generation == 1
+        until = state.cooldown_until
+    assert until >= before_first + 0.04
+    sent_at = []
+
+    class TimedTransport(FakeTransport):
+        def send(self, **kwargs):
+            sent_at.append(time.monotonic())
+            return super().send(**kwargs)
+
     second, _, _ = make_broker(
-        transport=FakeTransport([(200, response(id="gen-after-cooldown"))]),
+        transport=TimedTransport([(200, response(id="gen-after-cooldown"))]),
         openrouter_shared_gate=gate,
     )
-    started = time.monotonic()
     assert second.execute(
         context(5), operation_id="openrouter.responses", parameters=PARAMETERS,
         action_sequence=1, timeout_ms=120_000,
     ).status == 200
-    assert time.monotonic() - started >= 0.025
+    assert len(sent_at) == 1 and sent_at[0] >= until
 
     invalid_gate = br.OpenRouterSharedGate(
         max_concurrency=1, fallback_seconds=(1.0, 1.0)

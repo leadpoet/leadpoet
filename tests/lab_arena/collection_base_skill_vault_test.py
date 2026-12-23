@@ -119,7 +119,10 @@ def test_native_base_skill_same_schema_does_not_widen_to_an_unpinned_wire(monkey
 def test_each_workflow_wire_requires_its_own_schema(monkeypatch, roster):
     calls = []
     doc = _document(roster, request_hash=roster.hashes[1])
-    assert roster.schema_for(1) != roster.schema_for(0)
+    # The additions blocks deliberately reuse one schema across all their slots.
+    if roster.schema_for(1) == roster.schema_for(0):
+        doc["response_schema_sha256"] = "sha256:" + "0" * 64
+    assert doc["response_schema_sha256"] != "sha256:" + roster.schema_for(1)
     with pytest.raises(ValueError, match="invalid_evaluation_policy"):
         _consume(monkeypatch, doc, calls)
     assert not calls
@@ -253,7 +256,9 @@ def test_added_skills_require_the_frozen_default_mini_roster(tmp_path, monkeypat
         monkeypatch.setattr(skills, "ADDITION_PIN", hashlib.sha256(raw).hexdigest())
 
     publish(rows)
-    batch = skills.addition_rosters(path, skills.ROSTERS)
+    # Exclude the installed copy only from this synthetic fixture. Preserve the collision check.
+    others = tuple(r for r in skills.ROSTERS if r not in skills.ADDITION_ROSTERS)
+    batch = skills.addition_rosters(path, others)
     assert len(batch) == 12
     assert skills.addition_rosters(path, batch) == ()
     path.chmod(0o644)

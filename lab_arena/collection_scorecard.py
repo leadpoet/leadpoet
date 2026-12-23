@@ -221,7 +221,8 @@ def run(spec, inputs, intake, database, objects, transport, pricing, owner_looku
         spec, intake, database, objects, transport, pricing, owner_lookup, epoch, before_claim, on_settled,
         source=roster.SOURCE, assigned=assigned, prepare=prepare, send=lambda adapter, body: adapter.scorecard_decision(body),
         parse=roster.parse, artifact_kind=roster.ARTIFACT_KIND, answer_field="answer",
-        parse_assigned=roster.parse_packet if getattr(roster, "lane", "") == "facility_source_packet" else None,
+        parse_assigned=(roster.parse_packet if getattr(roster, "lane", "") == "facility_source_packet" else
+                        roster.parse_state if getattr(roster, "lane", "") == "state_repair" else None),
     )
 
 

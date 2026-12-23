@@ -183,7 +183,7 @@ class Roster:
                 raise ValueError("supplemental judge conversations differ")
         return rows
 
-    def parse(self, reply):
+    def parse(self, reply, *, state_fields=None):
         from lab_arena.collection_gtm_workflows import RESPONSE_SCHEMA_SHA256, parse_decision
         pick, = reply["choices"]
         message = pick["message"]
@@ -194,6 +194,18 @@ class Roster:
             raise ValueError("incomplete skill decision")
         raw = message["content"]
         answer = json.loads(raw, object_pairs_hook=_unique)
+        if self.lane == "state_repair":
+            if (not isinstance(answer, dict) or answer.keys() != state_fields
+                    or not isinstance(answer["action"], str)):
+                raise ValueError("state response differs from assigned schema")
+            if len(answer) > 1:
+                if not isinstance(answer["reason"], str):
+                    raise ValueError("invalid interpretation")
+                for name in ("sources", "edits", "current"):
+                    items = answer[name]
+                    if not isinstance(items, list) or not all(isinstance(v, str) for v in items):
+                        raise ValueError("invalid state field list")
+            return answer
         if self.lane:
             # The host alone grades semantic choices. Reject malformed envelopes
             # and wrong field types even when the provider claims strict JSON.
@@ -219,6 +231,17 @@ class Roster:
                 or any(v not in ("A", "B", "C", "D") for v in answer.values())):
             raise ValueError("invalid workflow fields")
         return answer
+
+    def parse_state(self, reply, body, slot):
+        """Keep the direct and repair formats bound to their own slots."""
+        self.scenario_for(slot)
+        if (self.lane != "state_repair" or ranked.digest(body) != self.hashes[slot]
+                or ranked.digest(body["response_format"]) != self.schema_for(slot)):
+            raise ValueError("unassigned state request")
+        fields = set(body["response_format"]["json_schema"]["schema"]["properties"])
+        if fields not in ({"action"}, {"action", "reason", "edits", "current", "sources"}):
+            raise ValueError("unknown state contract")
+        return self.parse(reply, state_fields=fields)
 
     def parse_packet(self, reply, body, slot):
         """Parse one registered facility source packet against its frozen request."""
@@ -544,3 +567,47 @@ def addition_rosters(path, existing):
 
 ADDITION_ROSTERS = addition_rosters(ADDITION_FILE, ROSTERS)
 ROSTERS += ADDITION_ROSTERS
+
+
+# Commercial state repair. Only a reviewed, complete private set is recognized.
+# Admission, funding and later releases are separate native queue decisions.
+STATE_PIN = "2367e966c0cb6f00c358b98dd784ace2f543d6919314cf35b4610f84ce25f400"
+STATE_FILE = FACILITY_FILE.with_name("state-rosters.json")
+_STATE_TERMS = (
+    ("G", ranked.MUSE_GLIMMER, 23000), ("F", ranked.MISTRAL_5_FLASH, 6000),
+    ("N", ranked.MISTRAL_5_NANO, 3000), ("D", ranked.DEEPSEEK_V41_FLASH_1214, 23000),
+    ("M", ranked.MINI, 3000),
+)
+
+
+def state_rosters(path, existing):
+    pins = _private_roster(path, STATE_PIN, 192 * 1024)
+    if not isinstance(pins, list) or len(pins) != 65:
+        return ()
+    seen = {h for r in existing for h in r.hashes}
+    blocks = {r.BLOCK_SHA for r in existing}
+    names = {r.ID for r in existing}
+    prefixes = {r.prefix for r in existing}
+    result = []
+    for i, pin in enumerate(pins):
+        wave, arm = divmod(i, len(_STATE_TERMS))
+        code, model, cap = _STATE_TERMS[arm]
+        prefix = f"SR{code}{wave:02d}"
+        name = f"base-skills-repair-{prefix.lower()}-state"
+        hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
+        if (pin["ID"] != name or name in names or pin["prefix"] != prefix or prefix in prefixes
+                or pin["model"] != model or pin["cap"] != cap or pin["tokens"] != 16384
+                or pin["arm"] != "STATE" or pin["lane"] != "state_repair" or pin["block"] in blocks
+                or len(hashes) != 20 or len(schemas) != 20 or len(set(hashes)) != 20 or not seen.isdisjoint(hashes)):
+            return ()
+        seen.update(hashes)
+        blocks.add(pin["block"])
+        result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
+                             SOURCE="baa1dbc855e09094a0cfa7d84f896c3c72183b00", MODEL=model, COUNT=20,
+                             MAX_TOKENS=16384, CAP_MICROUSD=cap, lane="state_repair", arm="STATE",
+                             slot_schemas=schemas))
+    return tuple(result)
+
+
+STATE_ROSTERS = state_rosters(STATE_FILE, ROSTERS)
+ROSTERS += STATE_ROSTERS

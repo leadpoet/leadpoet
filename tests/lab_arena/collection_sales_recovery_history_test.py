@@ -202,3 +202,20 @@ class JournalBoundaryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_history_selection_requires_live_readiness(monkeypatch):
+    import json
+    import pytest
+    from scripts import queue_priority
+
+    checked = []
+    monkeypatch.setattr(queue_priority, "_ready_batches", lambda ids: checked.append(ids))
+    windows = [(json.dumps({"scope": "sales468-frozen-tail", "slots": [[batch, 0]]}), 1)
+               for batch in index.HISTORY_BATCHES]
+    queue_priority._guard(windows, True)
+    assert checked == [set(index.HISTORY_BATCHES)]
+    unknown = json.dumps({"scope": "sales468-unknown", "slots": [["pool-" + "f" * 64, 0]]})
+    with pytest.raises(queue_priority.QueuePriorityError, match="Unknown or held"):
+        queue_priority._guard(windows + [(unknown, 1)], True)
+    assert len(checked) == 1

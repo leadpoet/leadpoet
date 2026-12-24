@@ -358,12 +358,12 @@ def test_contact_copy_once_then_unchanged_sql(access, monkeypatch, capsys):
     assert "private-fixture" not in create + str(capsys.readouterr())
 
 
-@pytest.mark.parametrize("advocacy", (False, True))
-def test_wording_requires_exact_private_review_before_access(access, tmp_path, monkeypatch, capsys, advocacy):
-    migration = subject.ADVOCACY if advocacy else subject.WORDING
-    other = subject.WORDING if advocacy else subject.ADVOCACY
-    flag = "--advocacy-review" if advocacy else "--wording-review"
-    pin = "ADVOCACY_REVIEW" if advocacy else "WORDING_REVIEW"
+@pytest.mark.parametrize("kind", ("WORDING", "ADVOCACY", "SALES_POLICY"))
+def test_wording_requires_exact_private_review_before_access(access, tmp_path, monkeypatch, capsys, kind):
+    migration = getattr(subject, kind)
+    other = subject.ADVOCACY if kind == "WORDING" else subject.WORDING
+    flag = "--" + kind.lower().replace("_", "-") + "-review"
+    pin = kind + "_REVIEW"
     import hashlib
     sql = b"SELECT 1"
     monkeypatch.setattr(subject, "verified_sql", lambda *args: sql)

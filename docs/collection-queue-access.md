@@ -67,6 +67,24 @@ The private scope file is in the collection gateway's `research-receipts`
 directory. Future windows require the owner to approve their exact digest,
 row count, purpose and combined original cap before the command can use them.
 
+## Data Factory priority
+
+For guarded releases use the owner purpose prefix `factory: `. The four
+[Mini wording](https://github.com/leadpoet/Poet-26B/blob/main/results/cards/mini-factory-wording-2026-12-23.md)
+blocks MF9 through MF12 also use this priority by frozen scope. Keep
+the existing release checks, exact packs and independent canary review.
+Repeating a release reports `already_selected` for lower-priority draws
+and cannot promote them.
+
+For ordinary synthetic sources eligible for unattended refill, use a fresh
+`factory-` scope ID and the approved purpose prefix `auto-refill: factory `.
+Register the native offer and exact reserve as usual. Only the native visit
+automatically selects these reserves. Never use this path for guarded evaluations.
+Regular windows go first. One background window can wait at rank 3 even
+when regular supply is full, so a grant too small for the regular queue can
+still serve it. The existing claim checks protect higher ranks and verify
+funding. No approval is created on exhaustion.
+
 ## Access boundary
 
 Provisioning is owned by the [Secrets Manager template](../deploy/aws/arena-queue-priority-access.yml) (`us-east-1`, account `493765492819`), the [reviewed queue migration](../scripts/844-scoped-queue-priority-operator.sql) and the [access check](../scripts/check_queue_executor_access.sql). The machine secret is `leadpoet/arena/queue-priority`; its read is granted only to the `gavin` and `pranav` sessions of the existing LabOperator role.

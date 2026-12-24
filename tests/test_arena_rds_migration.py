@@ -358,23 +358,29 @@ def test_contact_copy_once_then_unchanged_sql(access, monkeypatch, capsys):
     assert "private-fixture" not in create + str(capsys.readouterr())
 
 
-def test_wording_requires_exact_private_review_before_access(access, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("advocacy", (False, True))
+def test_wording_requires_exact_private_review_before_access(access, tmp_path, monkeypatch, capsys, advocacy):
+    migration = subject.ADVOCACY if advocacy else subject.WORDING
+    other = subject.WORDING if advocacy else subject.ADVOCACY
+    flag = "--advocacy-review" if advocacy else "--wording-review"
+    pin = "ADVOCACY_REVIEW" if advocacy else "WORDING_REVIEW"
     import hashlib
     sql = b"SELECT 1"
     monkeypatch.setattr(subject, "verified_sql", lambda *args: sql)
     file = tmp_path / "summary"
     file.write_bytes(b"fixture")
     file.chmod(0o600)
-    option = ["--wording-review", str(file)]
-    apply = ["--apply", subject.WORDING, "--local-port", "25551", "--ca-file", str(access.ca)]
+    option = [flag, str(file)]
+    assert subject.main(["--verify-only", other, *option]) == 1
+    apply = ["--apply", migration, "--local-port", "25551", "--ca-file", str(access.ca)]
     assert subject.main(apply) == 1
     assert subject.main([*apply, *option]) == 1
     assert subject.main(["--verify-only", subject.CONTACT_PILOT, *option]) == 1
     assert subject.main(["--check-access", *option]) == 1
-    assert subject.main(["--verify-only", subject.WORDING]) == 0
+    assert subject.main(["--verify-only", migration]) == 0
     output = capsys.readouterr()
     assert output.out.strip() == "ARENA_MIGRATION_SQL_ONLY" and str(file) not in output.err
-    monkeypatch.setattr(subject, "WORDING_REVIEW", hashlib.sha256(b"fixture").hexdigest())
+    monkeypatch.setattr(subject, pin, hashlib.sha256(b"fixture").hexdigest())
     file.chmod(0o644)
     assert subject.main([*apply, *option]) == 1
     file.chmod(0o600)

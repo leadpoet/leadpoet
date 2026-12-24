@@ -28,6 +28,8 @@ HOST = "leadpoet-subnet-arena.cgfmio6maf8s.us-east-1.rds.amazonaws.com"
 USER = "arena_migrator"
 CONTACT_PILOT = "1046-independent-contact-pilot.sql"
 WORDING = "1123-register-factory-wording.sql"
+ADVOCACY = "1126-register-advocacy-opening.sql"
+ADVOCACY_REVIEW = "556a55fa0b05f0073bec0fb178f401cd62562339df5ba72f7cbcae1cffe104de"
 WORDING_REVIEW = "1eb64db74fd1ec7512ed0e79f17f9ba48adf7c9cb41534038f06270f4aaa6c2a"
 SECRET = "leadpoet/arena/migrations/pranav"
 ROLE_QUERY = """
@@ -146,7 +148,7 @@ def connect(local_port, ca_file, *, profile=DEFAULT_PROFILE):
         raise
 
 
-def _wording_review(path):
+def _wording_review(path, expected):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
@@ -154,7 +156,7 @@ def _wording_review(path):
             require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
                     "need a private owner-only review file")
             raw = stream.read(16385)
-        require(len(raw) <= 16384 and hashlib.sha256(raw).hexdigest() == WORDING_REVIEW,
+        require(len(raw) <= 16384 and hashlib.sha256(raw).hexdigest() == expected,
                 "unexpected wording review")
         return (raw,)
     except OSError:
@@ -181,6 +183,7 @@ def main(argv=None):
     parser.add_argument("--contact-pilot-dir", type=Path,
                         help="Original private candidate for the disabled independent contact registration only")
     parser.add_argument("--wording-review", type=Path, help="Verified private scope summary for 633 only")
+    parser.add_argument("--advocacy-review", type=Path, help="Verified private scope summary for 670 only")
     parser.add_argument("--local-port", type=int)
     parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--aws-profile", choices=(DEFAULT_PROFILE, ADMIN_PROFILE), default=DEFAULT_PROFILE)
@@ -193,6 +196,9 @@ def main(argv=None):
         wording = migration is not None and migration.resolve().name == WORDING
         require(not args.wording_review or wording, "wording summary requires the wording registration")
         require(not (args.apply and wording) or args.wording_review, "wording registration requires private summary")
+        advocacy = migration is not None and migration.resolve().name == ADVOCACY
+        require(not args.advocacy_review or advocacy, "advocacy summary requires the advocacy registration")
+        require(not (args.apply and advocacy) or args.advocacy_review, "advocacy registration requires private summary")
         windows = None
         if args.check_access:
             require(not args.commit and not args.expected_sha256, "check-access accepts no migration binding")
@@ -200,7 +206,9 @@ def main(argv=None):
         else:
             sql = verified_sql(args.repo, migration, args.commit, args.expected_sha256)
         if args.wording_review:
-            windows = _wording_review(args.wording_review)
+            windows = _wording_review(args.wording_review, WORDING_REVIEW)
+        if args.advocacy_review:
+            windows = _wording_review(args.advocacy_review, ADVOCACY_REVIEW)
         if args.contact_pilot_dir:
             from scripts.collection_contact_pilot import registration_receipts
             try:
@@ -215,11 +223,11 @@ def main(argv=None):
                 if args.apply:
                     with connection.cursor() as cursor:
                         if windows is not None:
-                            _stage_receipts(cursor, windows, wording)
+                            _stage_receipts(cursor, windows, wording or advocacy)
                         cursor.execute(sql.decode("utf-8"))
             finally:
                 connection.close()
-        if (contact or wording) and args.verify_only and windows is None:
+        if (contact or wording or advocacy) and args.verify_only and windows is None:
             print("ARENA_MIGRATION_SQL_ONLY")
         else:
             print("ARENA_MIGRATION_APPLIED" if args.apply else "ARENA_MIGRATION_READY")

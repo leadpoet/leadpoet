@@ -213,6 +213,11 @@ class Roster:
             if (not isinstance(answer, dict) or answer.keys() != fields.keys()
                     or any(type(answer[k]) is not t for k, t in fields.items())):
                 raise ValueError("invalid domain response fields")
+            if self.lane == "email_revision" and (
+                not all(v.strip() for v in answer.values())
+                or any("\r" in answer[k] or "\n" in answer[k] for k in ("recipient", "service", "subject"))
+            ):
+                raise ValueError("invalid email header or empty text")
             if self.lane == "withheld" and bool(answer["lookup"].strip()) == bool(answer["decision"].strip()):
                 raise ValueError("expected either a lookup or a decision")
             if self.lane == "sales-policy" and (not answer["buyer"].strip() or not answer["history"]):
@@ -235,6 +240,14 @@ class Roster:
                 or any(v not in ("A", "B", "C", "D") for v in answer.values())):
             raise ValueError("invalid workflow fields")
         return answer
+
+    def parse_email(self, reply, body, slot):
+        """A structural check on every slot. Factual review stays with the private grader."""
+        self.scenario_for(slot)
+        if (self.lane != "email_revision" or ranked.digest(body) != self.hashes[slot]
+                or ranked.digest(body["response_format"]) != EMAIL_REVISION_SCHEMA):
+            raise ValueError("unassigned email response")
+        return self.parse(reply)
 
     def parse_state(self, reply, body, slot):
         """Keep the direct and repair formats bound to their own slots."""
@@ -318,6 +331,7 @@ WORKFLOW = Roster(
     ),
 )
 _DOMAIN_TYPES = {
+    "email_revision": dict(recipient=str, service=str, subject=str, body=str),
     "sales-policy": dict(buyer=str, history=list),
     "withheld": dict(lookup=str, decision=str),
     "escalation": dict(first=str, second=str, third=str, fourth=str),
@@ -780,6 +794,45 @@ def advocacy_rosters(path, existing):
 ADVOCACY_ROSTERS = advocacy_rosters(ADVOCACY_FILE, ROSTERS)
 ROSTERS += ADVOCACY_ROSTERS
 
+
+# Poet 750. Recognition of frozen request digests never selects or funds a slot.
+EMAIL_REVISION_FILE = FACILITY_FILE.with_name("email-revision-rosters.json")
+EMAIL_REVISION_PIN = "a43e178c362ed0c01fc5e6e8785eaa500dabe2e8fbf1dd2261312f0b0b5595a9"
+EMAIL_REVISION_SOURCE = "d39c846b0ea5990a99cfcdff19d70cdf13f271a3"
+EMAIL_REVISION_SCHEMA = "565ec19c0d2a7ec36ed20f1adc3c619024b1360c5078902a3af85de6c029a36d"
+
+
+def email_revision_rosters(path, existing):
+    pins = _private_roster(path, EMAIL_REVISION_PIN, 65536)
+    if not isinstance(pins, list) or len(pins) != 20:
+        return ()
+    seen = {h for r in existing for h in r.hashes}
+    blocks = {r.BLOCK_SHA for r in existing}
+    names = {r.ID for r in existing}
+    prefixes = {r.prefix for r in existing}
+    result = []
+    for index, pin in enumerate(pins):
+        wave, arm = divmod(index, 2)
+        tag, model, cap = (("G", ranked.MUSE_GLIMMER, 13250), ("M", ranked.MINI, 1750))[arm]
+        prefix = f"E{tag}{wave:02d}"
+        name = "base-skills-mail-" + prefix.lower()
+        hashes = tuple(pin["hashes"])
+        if (pin["ID"] != name or pin["prefix"] != prefix or name in names or prefix in prefixes
+                or pin["block"] in blocks or pin["model"] != model or pin["cap"] != cap
+                or pin["tokens"] != 8192 or pin["arm"] != "ED" or pin["lane"] != "email_revision"
+                or pin["schemas"] != [EMAIL_REVISION_SCHEMA] * 20 or len(hashes) != 20
+                or len(set(hashes)) != 20 or not seen.isdisjoint(hashes)):
+            return ()
+        seen.update(hashes)
+        blocks.add(pin["block"])
+        result.append(Roster(name, prefix, pin["block"], EMAIL_REVISION_SCHEMA, hashes,
+                             SOURCE=EMAIL_REVISION_SOURCE, MODEL=model, COUNT=20,
+                             MAX_TOKENS=8192, CAP_MICROUSD=cap, lane="email_revision", arm="ED"))
+    return tuple(result)
+
+
+EMAIL_REVISION_ROSTERS = email_revision_rosters(EMAIL_REVISION_FILE, ROSTERS)
+ROSTERS += EMAIL_REVISION_ROSTERS
 
 
 # Card 135. One independent first-step audit only. A134 means default reasoning.

@@ -807,3 +807,39 @@ def sales_policy_rosters(existing):
 
 SALES_POLICY_ROSTERS = sales_policy_rosters(ROSTERS)
 ROSTERS += SALES_POLICY_ROSTERS
+
+
+# Poet 746. Keep the failed MSP1 attempt separate from the new source check.
+SALES_SOURCE_HASHES = (
+    "bb046d362404297e3fd452bf09613aea086228284fde578c89cb67d53bf153d3",
+    "686b16959393c74e11cf5c2f97f3aa54bee49d18bac30e77a4ce9efca023610f",
+    "84d0b1eba5c5e76f92782ad9b4853ae614d40613f67fecb5b21df634a77a404a",
+    "321c6cf33a41271707de716bd018095b212bf348b76f7a33e9fa2165a096f6df",
+    "619c24423f12c1833186133fdb5ad5ea9708075799f3fcdf93d8077e8584f3dc",
+    "0526398d67a1f49c570404e15b64f1e85e62ad49e0a660787366081f2a3c6277",
+    "59cd2a5d2222fe75903560e59d84dc676ae8b56184e04ab2c5bf37788acfd81e",
+    "8967e61f08757307f36a3e4a87bc834c15cfaf37fe7fd18be20e2470f1ae3658",
+    "db613635e379d88748b587927dded03175c11bb6156ac4a732996956fbedf674",
+    "65c6e377a17393424bcf2ad844de4c3b2a36639f0257bde0dc19ffdcbea2508c",
+)
+
+
+def sales_source_rosters(existing):
+    from dataclasses import replace
+
+    if len(SALES_POLICY_ROSTERS) != 1 or SALES_POLICY_ROSTERS[0] not in existing:
+        return ()
+    roster = replace(SALES_POLICY_ROSTERS[0], ID="base-skills-mini-sales-policy-2-a135", prefix="MSP2",
+                     SOURCE="b6b76836ad8fc3e73d6c3f1c17fa278b80c79c18",
+                     BLOCK_SHA="dd3eed71b282197ee2609f0e57234b735f162ea4ee939aa359d3335164ef3247",
+                     hashes=SALES_SOURCE_HASHES)
+    if len(roster.hashes) != roster.COUNT or len(set(roster.hashes)) != roster.COUNT:
+        return ()
+    if any(r.ID == roster.ID or r.prefix == roster.prefix or r.BLOCK_SHA == roster.BLOCK_SHA
+           or not set(r.hashes).isdisjoint(roster.hashes) for r in existing):
+        return ()
+    return (roster,)
+
+
+SALES_SOURCE_ROSTERS = sales_source_rosters(ROSTERS)
+ROSTERS += SALES_SOURCE_ROSTERS

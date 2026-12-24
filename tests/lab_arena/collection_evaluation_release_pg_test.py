@@ -6095,8 +6095,10 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     assert _pilot_snapshot(p, previous_ids, previous_pins) == prior
     _check_conflict_continuation(p, rows, stopped_rows, grants, opened)
     _check_conflict_flash_stop(p, rows, windows, claim_eval, settle_eval, refuse_eval)
-    _check_authority_pair(p, rows, claim_eval, settle_eval)
+    prior = _check_authority_pair(p, rows, claim_eval, settle_eval)
     _check_factory_wording_registration(p, claim_eval, settle_eval)
+    install(p, 1124)
+    _check_authority_pair(p, prior, claim_eval, settle_eval, promise=True)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -6483,14 +6485,17 @@ def _check_conflict_primary_stop(p, rows, windows, choose, issue, settle_eval, r
     assert accounting() == bills and _ledger_fingerprints(p) == after
 
 
-def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
+def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval, *, promise=False):
     """New grants must leave the completed, failed and never-issued #570 draws intact."""
     from scripts.collection_queue_receipts import prepare
 
-    script = (Path(__file__).resolve().parents[2] / "scripts" /
-              "1121-register-authority-pair-opening.sql").read_text()
+    source = "40e8681e53076046729e815cd0b0e1e9cb15c68c" if promise else "139c75b78ed622fdca4579c308819c18c6c3e694"
+    name = "promise" if promise else "authority"
+    title = "Promise proof (promise-proof-2026-12-24)" if promise else "Authority pair (authority-pair-2026-12-23)"
+    file = "1125-register-promise-proof-opening.sql" if promise else "1121-register-authority-pair-opening.sql"
+    script = (Path(__file__).resolve().parents[2] / "scripts" / file).read_text()
     rows = _read_rows(script, "$pins$")
-    tags = ("ZDG", "ZDN", "ZDD")
+    tags = ("YDG", "YDN", "YDD") if promise else ("ZDG", "ZDN", "ZDD")
     assert [r["prefix"] for r in rows] == [f"{tag}{n:02d}" for n in range(13) for tag in tags]
     terms = {
         "G": ("meta/muse-glimmer-1.5", "deepinfra/fp4", 23000),
@@ -6504,8 +6509,8 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
     assert len(set(batches)) == 39 and set(batches).isdisjoint(previous_ids)
     assert len(set(pins)) == 78 and set(pins).isdisjoint(previous_pins)
     prior = _pilot_snapshot(p, previous_ids, previous_pins)
-    assert len(prior["selected"]) == len(prior["jobs"]) == 501
-    assert sum(b["cost_microusd"] is None for b in prior["receipts"]) == 6
+    assert len(prior["selected"]) == len(prior["jobs"]) == (60 if promise else 501)
+    assert sum(b["cost_microusd"] is None for b in prior["receipts"]) == (0 if promise else 6)
     grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
@@ -6519,15 +6524,19 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
         with pytest.raises(p.driver.Error, match=expected):
             install_candidate(script.replace("DO $register$", stmt + ";\nDO $register$"))
 
-    stopped = "requires the prior conflict stops"
-    for prefix in ("CDF01", "CQM03", "CQM12"):
-        row = next(r for r in stopped_rows if r["prefix"] == prefix)
-        drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{row['more']}'", stopped)
-    drift("INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
-          f"VALUES('{previous_ids[27]}',13,0,3000)", stopped)
-    drift(f"DELETE FROM public.collection_selected_slots WHERE batch_id='{previous_ids[27]}' AND slot=12", stopped)
-    drift("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
-          f"WHERE scope_sha256='{stopped_rows[0]['pair']}'", stopped)
+    if promise:
+        drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{previous_pins[-1]}'",
+              "prior registration")
+    else:
+        stopped = "requires the prior conflict stops"
+        for prefix in ("CDF01", "CQM03", "CQM12"):
+            row = next(r for r in stopped_rows if r["prefix"] == prefix)
+            drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{row['more']}'", stopped)
+        drift("INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+              f"VALUES('{previous_ids[27]}',13,0,3000)", stopped)
+        drift(f"DELETE FROM public.collection_selected_slots WHERE batch_id='{previous_ids[27]}' AND slot=12", stopped)
+        drift("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+              f"WHERE scope_sha256='{stopped_rows[0]['pair']}'", stopped)
     with pytest.raises(p.driver.Error, match="binding payload differs"):
         install_candidate(script.replace(pins[0], "0"*64, 1))
     assert p.sql(grants, owner=True) == before and _ledger_fingerprints(p) == ledger
@@ -6559,14 +6568,14 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
         prefix, batch = row["prefix"], row["batch"]
         model, route, cap = terms[prefix[2]]
         b, e = native[batch]["batch"], native[batch]["roster"]
-        assert b["harness_commit"] == "139c75b78ed622fdca4579c308819c18c6c3e694"
+        assert b["harness_commit"] == source
         assert b["scenario_ids"] == [f"{prefix}-s{n+1}" for n in range(20)]
         assert b["models"] == [model] * 20 and b["prices"] == {model: 0}
         assert b["budgets"] == e["slot_caps"] == {model: cap}
         assert e["route_map"] == {model: route} and e["canary_slots"] == [0, 1]
         for part, (key, start, stop) in enumerate((("pair", 0, 2), ("more", 2, 20)), 1):
             doc, summary = prepare(
-                f"base-skills-authority-{prefix.lower()}-{start}-{stop}",
+                f"base-skills-{name}-{prefix.lower()}-{start}-{stop}",
                 [[batch, s, f"{prefix}-s{s+1}", model, 1, cap] for s in range(start, stop)],
             )
             pin = row[key]
@@ -6574,7 +6583,7 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
             windows[pin] = json.dumps(doc, sort_keys=True, indent=2) + "\n"
             approval = opened[pin]
             assert approval["purpose"] == (
-                f"Authority pair (authority-pair-2026-12-23) {prefix} {batch[5:17]} window {part}")
+                f"{title} {prefix} {batch[5:17]} window {part}")
             assert approval["slot_count"] == stop - start
             assert approval["max_spend_microusd"] == (stop - start) * cap
             assert approval["enabled"] is (i < 3)
@@ -6617,7 +6626,7 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
                                  b["budgets"], {model: route}, model)
                 assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, cap)
                 assert job["reward_rate_bps"] == 13000
-                settle_eval(job, route, f"authority-{prefix}-{slot}", roster=bid,
+                settle_eval(job, route, f"{name}-{prefix}-{slot}", roster=bid,
                             other_roster=batches[(i+1) % 3], plain_refused=True)
         assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
                      (batches,), owner=True) == 3 * stop
@@ -6632,6 +6641,7 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
     assert p.sql(grants, owner=True) == opened
     assert _pilot_snapshot(p, previous_ids, previous_pins) == prior
     assert p.sql(dispatch, owner=True) == immutable
+    return rows
 
 
 def _check_factory_wording_registration(p, claim_eval, settle_eval):

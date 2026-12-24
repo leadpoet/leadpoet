@@ -740,3 +740,20 @@ def wording_rosters(path, existing):
 
 WORDING_ROSTERS = wording_rosters(WORDING_FILE, ROSTERS)
 ROSTERS += WORDING_ROSTERS
+
+PROMISE_PIN = "77e4e1710a4728bab239cdc3b80744c0cb5f2a9e103ec39c04d44afb6eaa6eb3"
+PROMISE_FILE = FACILITY_FILE.with_name("promise-rosters.json")
+
+
+def promise_rosters(path, existing):
+    """Admit only the frozen, disjoint certificate check on three reasoning routes."""
+    installed = {id(r) for r in existing}
+    if len(AUTHORITY_ROSTERS) != 39 or any(id(r) not in installed for r in AUTHORITY_ROSTERS):
+        return ()
+    sequence = [("D", term) for term in _STATE_TERMS if term[0] in ("G", "N", "D")]
+    return _decision_rosters(path, existing, PROMISE_PIN, sequence, "Y", "promise",
+                             "40e8681e53076046729e815cd0b0e1e9cb15c68c")
+
+
+PROMISE_ROSTERS = promise_rosters(PROMISE_FILE, ROSTERS)
+ROSTERS += PROMISE_ROSTERS

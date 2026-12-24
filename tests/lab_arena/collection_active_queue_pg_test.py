@@ -158,3 +158,40 @@ def test_billing_hold_excludes_only_its_arm_until_release(db):
             RETURNS TABLE(model text, reason text) LANGUAGE sql AS $$ VALUES ('billing','wave_open') $$;
         """)
         assert read(c)["queued_slots"] == 4
+
+
+def test_zero_width_panels_cannot_protect_funding(db):
+    # A retired first-wave slot appears open to the evaluation reader. It must
+    # not reserve the last funding account when only background work remains.
+    driver, dsn = db
+    with closing(driver.connect(**dsn)) as conn, conn.cursor() as c:
+        conn.autocommit = True
+        install(c)
+        c.execute("""
+            DROP FUNCTION public.collection_evaluation_release_v1(text);
+            CREATE FUNCTION public.collection_evaluation_release_v1(text)
+            RETURNS TABLE(eligible_slots int[]) LANGUAGE sql AS $$
+                SELECT ARRAY[0,1] $$;
+        """)
+        # Use the original gate function with a small representative roster.
+        gate = (SCRIPTS / "865-evaluation-batch-release.sql").read_text()
+        name = "public.collection_held_evaluation_draws_v1()"
+        original = gate[gate.index("CREATE OR REPLACE FUNCTION " + name):gate.index("$held$;") + 7]
+        roster = sorted(RETIRED) + [LIVE]
+        original = re.sub(r"s.batch_id IN \([^)]+\)", "s.batch_id IN (" +
+                          ",".join(map(repr, roster)) + ")", original, count=1)
+        c.execute(original)
+        c.execute(f"ALTER FUNCTION {name} OWNER TO lab_arena_owner")
+        c.executemany("INSERT INTO public.collection_selected_slots VALUES (%s,0,0)", [(b,) for b in roster])
+        c.execute("INSERT INTO public.collection_selected_slots VALUES (%s,1,0),(%s,2,0)", (OLD, LIVE))
+        c.execute("INSERT INTO public.collection_jobs(batch_id,slot,status) VALUES (%s,1,'running')", (OLD,))
+        c.execute(f"SELECT {name}")
+        assert c.fetchone()[0] == {LIVE: {"2": True}}
+        patch = (SCRIPTS / "1124-exclude-retired-evaluations-from-funding-floor.sql").read_text()
+        assert set(re.findall(r"'(pool-[a-f0-9]{64})'", patch)) == RETIRED
+        c.execute(patch)
+        c.execute(patch)
+        c.execute(f"SELECT {name}")
+        assert c.fetchone()[0] == {**{b: {"0": True} for b in RETIRED}, LIVE: {"2": True}}
+        c.execute("SELECT count(*) FROM public.collection_selected_slots WHERE work_rank=0")
+        assert c.fetchone()[0] == len(roster) + 2

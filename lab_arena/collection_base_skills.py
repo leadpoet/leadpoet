@@ -718,3 +718,25 @@ def authority_rosters(path, existing):
 
 AUTHORITY_ROSTERS = authority_rosters(AUTHORITY_FILE, ROSTERS)
 ROSTERS += AUTHORITY_ROSTERS
+
+# Poet mini-factory-wording-2026-12-23. Recognition only, no scope or queue grant.
+WORDING_PIN = "62b629500ce5e41f46cb60088e59974e5a41860055b3ba79319499697c4705b1"
+WORDING_FILE = FACILITY_FILE.with_name("wording-rosters.json")
+
+
+def wording_rosters(path, existing):
+    """Load only the four frozen private blocks under the original fragment contract."""
+    pins = _private_roster(path, WORDING_PIN, 16 * 1024)
+    base = FRAGMENT_ROSTERS[0]
+    if not isinstance(pins, list) or len(pins) != 4 or any(
+            not isinstance(p, dict) or p.get("schemas") != [base.schema_hash] for p in pins):
+        return ()
+    # The fragment planner writes one shared schema. The Mini validator expects one per slot.
+    expanded = [dict(p, schemas=p["schemas"] * base.COUNT) for p in pins]
+    expected = [(f"MF{i}", f"base-skills-mini-fragment-{i}-a135", "fragment", 1000)
+                for i in range(9, 13)]
+    return _mini_rosters(expanded, existing, expected, base.SOURCE, "A135", 4096)
+
+
+WORDING_ROSTERS = wording_rosters(WORDING_FILE, ROSTERS)
+ROSTERS += WORDING_ROSTERS

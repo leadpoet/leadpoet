@@ -247,6 +247,50 @@ def test_challenge_routes_remain_scoped():
             ranked.validate_catalog(model, endpoint)
 
 
+def test_private_wording_rosters(tmp_path, monkeypatch):
+    base = skills.FRAGMENT_ROSTERS[0]
+    path = tmp_path / "private.json"
+    existing = tuple(r for r in skills.ROSTERS if r not in skills.WORDING_ROSTERS)
+    assert not skills.wording_rosters(path, existing)
+    pins = [dict(ID=f"base-skills-mini-fragment-{i}-a135", prefix=f"MF{i}",
+                 block=digest([i]), hashes=[digest([i, j]) for j in range(10)],
+                 schemas=[base.schema_hash], lane="fragment", arm="A135", cap=1000,
+                 tokens=4096, model=MINI) for i in range(9, 13)]
+
+    def packed(rows):
+        raw = wire_bytes(rows)
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        monkeypatch.setattr(skills, "WORDING_PIN", sha256(raw).hexdigest())
+        return skills.wording_rosters(path, existing)
+
+    rosters = packed(pins)
+    assert len(rosters) == 4
+    assert not skills.wording_rosters(path, existing + rosters)
+    path.chmod(0o644)
+    assert not skills.wording_rosters(path, existing)
+    path.chmod(0o600)
+    path.write_bytes(wire_bytes(pins) + b" ")
+    assert not skills.wording_rosters(path, existing)
+    assert not packed(pins[:3])
+    for change in [dict(cap=1001), dict(schemas=[digest("other")]), dict(hashes=pins[1]["hashes"]),
+                   dict(prefix="MF1"), dict(block=base.BLOCK_SHA), dict(tokens=8192)]:
+        assert not packed([dict(pins[0], **change), *pins[1:]])
+    monkeypatch.setattr(skills, "ROSTERS", existing + rosters)
+    receipts = []
+    for pin, r in zip(pins, rosters):
+        proposed = dataclasses.replace(base, ID=pin["ID"], prefix=pin["prefix"],
+                                       BLOCK_SHA=pin["block"], hashes=tuple(pin["hashes"]))
+        assert r.manifest() == proposed.manifest()
+        spec = load_experiment(r.manifest(), "")
+        for start, size in ((0, 2), (2, 8)):
+            receipt = tmp_path / f"{r.prefix}-{start}.json"
+            scope = planner.plan(spec, start, receipt)
+            assert scope["selected_slots"] == size
+            receipts.append(receipt)
+    assert review(receipts)["max_spend_microusd"] == 40000
+
+
 def test_fragment_audit_requests_and_scopes(tmp_path):
     previous = {h for r in skills.ROSTERS if r not in skills.FRAGMENT_ROSTERS for h in r.hashes}
     hashes = set()
@@ -444,7 +488,8 @@ def _installed_private_inventory():
     sizes = ((skills.FACILITY_ROSTERS, 1, 10), (skills.DISCLOSURE_ROSTERS, 48, 10),
              (skills.ADDITION_ROSTERS, 12, 10), (skills.STATE_ROSTERS, 65, 20),
              (skills.LINKED_ROSTERS, 65, 20), (skills.ESCALATION_ROSTERS, 130, 20),
-             (skills.CONFLICT_ROSTERS, 91, 20), (skills.AUTHORITY_ROSTERS, 39, 20))
+             (skills.CONFLICT_ROSTERS, 91, 20), (skills.AUTHORITY_ROSTERS, 39, 20),
+             (skills.WORDING_ROSTERS, 4, 10))
     suffix = ()
     for group, count, size in sizes:
         assert len(group) in (0, count)

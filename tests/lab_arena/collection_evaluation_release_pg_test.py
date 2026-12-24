@@ -6103,6 +6103,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     _check_sales_policy_registration(p, claim_eval, settle_eval)
     _check_sales_policy_registration(p, claim_eval, settle_eval, source_check=True)
     _check_email_revision_registration(p, claim_eval, settle_eval)
+    _check_sales_policy_registration(p, claim_eval, settle_eval, withheld=True)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -6895,7 +6896,7 @@ def _check_email_revision_registration(p, claim_eval, settle_eval):
     assert p.sql(sql,owner=True)==granted
 
 
-def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check=False):
+def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check=False, withheld=False):
     from dataclasses import asdict
     import re
     from lab_arena import collection_base_skills as skills
@@ -6904,13 +6905,19 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check
 
     root = Path(__file__).resolve().parents[2]
     filename = migrations.SALES_SOURCE if source_check else migrations.SALES_POLICY
+    assert not (source_check and withheld)
+    if withheld:
+        filename = migrations.WITHHELD
+    cap = 5200 if withheld else 5000
     migration = (root / "scripts" / filename).read_text()
     digest = migrations.SALES_SOURCE_REVIEW if source_check else migrations.SALES_POLICY_REVIEW
+    if withheld:
+        digest = migrations.WITHHELD_REVIEW
     assert migration.count(digest) == 1
     source = re.search(r"source_commit constant text := '([0-9a-f]{40})'", migration)[1]
     model, route = "thinkingmachines/inkling-2-mini", "primeintellect/flex"
-    if source_check:
-        roster, = skills.SALES_SOURCE_ROSTERS
+    if source_check or withheld:
+        roster, = skills.WITHHELD_ROSTERS if withheld else skills.SALES_SOURCE_ROSTERS
         assert roster.SOURCE == source
         prefix, batch, label = roster.prefix, roster.batch_id(), roster.ID
     else:
@@ -6921,25 +6928,27 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check
     for name, start, stop in (("canary", 0, 2), ("held", 2, 10)):
         receipt, summary = prepare(
             f"{label}-{start}-{stop}",
-            [[batch, slot, f"{prefix}-s{slot+1}", model, 1, 5000] for slot in range(start, stop)],
+            [[batch, slot, f"{prefix}-s{slot+1}", model, 1, cap] for slot in range(start, stop)],
         )
         pin = summary["scope_sha256"]
         receipts[pin] = json.dumps(receipt, sort_keys=True, indent=2) + "\n"
         row[name] = dict(scope_sha256=pin, start=start, stop=stop, slot_count=stop-start,
-                         max_spend_microusd=(stop-start)*5000)
+                         max_spend_microusd=(stop-start)*cap)
         scopes.append(dict(scope_sha256=pin, start=start, stop=stop, selected_slots=stop-start,
-                           selected_cap_microusd=(stop-start)*5000))
+                           selected_cap_microusd=(stop-start)*cap))
     if source_check:
         review = dict(card="mini-sales-source-check-2026-12-24", inputs="7fc4fff5da6eafbcb4a4d9bf137f8786df60e85e3026161a43605a2f35008ac9", worker=source,
                       status="review_only", pins=asdict(roster), scopes=scopes)
+    elif withheld:
+        review = dict(card="base-skill-withheld-facts-2026-12-19", status="review_only", batches=[row])
     else:
         review = dict(card="mini-sales-policy-split-2026-12-24", status="review_only", batches=[row])
     raw = json.dumps(review, sort_keys=True, separators=(",", ":")).encode()
     # The original 700 fixture uses a fictional unregistered batch. For
-    # 746 exercise the actual commitment, with synthetic job results only.
-    if source_check:
+    # 746 and 135 exercise the actual commitment, with synthetic job results only.
+    if source_check or withheld:
         assert sha256(raw).hexdigest() == digest
-    sql = migration if source_check else migration.replace(digest, sha256(raw).hexdigest(), 1)
+    sql = migration if source_check or withheld else migration.replace(digest, sha256(raw).hexdigest(), 1)
 
     def apply(data, *, script=sql):
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
@@ -6961,7 +6970,8 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check
         assert all(disabled[k] == v for k, v in before.items())
         assert len(disabled) == len(before) + 2 and all(not disabled[k]["enabled"] for k in receipts)
         assert _ledger_fingerprints(p) == ledger
-    with pytest.raises(p.driver.Error, match="746 review digest mismatch" if source_check else "700 review digest mismatch"):
+    card_number = 135 if withheld else (746 if source_check else 700)
+    with pytest.raises(p.driver.Error, match=f"{card_number} review digest mismatch"):
         apply(raw + b" ")
     assert p.sql(grants, owner=True) == (disabled if source_check else before)
     assert bool(_registrations(p, [batch])) is source_check
@@ -6974,7 +6984,7 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check
     b, roster = native["batch"], native["roster"]
     assert b["harness_commit"] == source
     assert b["scenario_ids"] == [f"{prefix}-s{i}" for i in range(1, 11)]
-    assert b["budgets"] == roster["slot_caps"] == {model: 5000}
+    assert b["budgets"] == roster["slot_caps"] == {model: cap}
     assert roster["route_map"] == {model: route} and roster["canary_slots"] == [0, 1]
     assert after[row["canary"]["scope_sha256"]]["enabled"]
     assert not after[row["held"]["scope_sha256"]]["enabled"]
@@ -6989,12 +6999,15 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check
         operator(receipts[row["held"]["scope_sha256"]])
     assert operator(receipts[row["canary"]["scope_sha256"]])["changed_count"] == 2
     assert state(p, batch, model)["eligible_slots"] == [0, 1]
-    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s AND work_rank=3 "
-                 "AND slot IN (0,1) AND draw_cap=5000", (batch,), owner=True) == 2
+    # 1122 reserves rank 3 for Factory sources. The withheld-facts audit
+    # is an ordinary evaluation with its own purpose and slot ceiling.
+    rank = 0 if withheld else 3
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s AND work_rank=%s "
+                 "AND slot IN (0,1) AND draw_cap=%s", (batch, rank, cap), owner=True) == 2
     for slot in range(2):
         job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"],
                          b["budgets"], {model: route}, model)
-        assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, 5000)
+        assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, cap)
         settle_eval(job, route, f"sales-policy-{prefix}-{slot}", roster=batch,
                     other_roster="unrelated", plain_refused=True)
     assert state(p, batch, model)["eligible_slots"] == []

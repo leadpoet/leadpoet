@@ -218,6 +218,8 @@ class Roster:
                 or any("\r" in answer[k] or "\n" in answer[k] for k in ("recipient", "service", "subject"))
             ):
                 raise ValueError("invalid email header or empty text")
+            if self.lane == "withheld" and bool(answer["lookup"].strip()) == bool(answer["decision"].strip()):
+                raise ValueError("expected either a lookup or a decision")
             if self.lane == "sales-policy" and (not answer["buyer"].strip() or not answer["history"]):
                 raise ValueError("empty buyer or history")
             if self.lane == "sales_writing" and (
@@ -331,6 +333,7 @@ WORKFLOW = Roster(
 _DOMAIN_TYPES = {
     "email_revision": dict(recipient=str, service=str, subject=str, body=str),
     "sales-policy": dict(buyer=str, history=list),
+    "withheld": dict(lookup=str, decision=str),
     "escalation": dict(first=str, second=str, third=str, fourth=str),
     "research": dict(target_leaders=list, deployment_status=str, tier_comparison=str),
     "messaging": dict(unproven_sentence=str, weakness_diagnosis=str, stalled_action=str,
@@ -831,6 +834,43 @@ def email_revision_rosters(path, existing):
 EMAIL_REVISION_ROSTERS = email_revision_rosters(EMAIL_REVISION_FILE, ROSTERS)
 ROSTERS += EMAIL_REVISION_ROSTERS
 
+
+# Card 135. One independent first-step audit only. A134 means default reasoning.
+# The reachable and unavailable scored views and every follow-up remain outside this roster.
+WITHHELD_PILOT = {
+    "ID": "base-skills-withheld-wf135-a134", "prefix": "WF135", "arm": "A134",
+    "lane": "withheld", "tokens": 32768, "cap": 5200, "model": ranked.MINI,
+    "block": "0d4879bf13246fa3360fcf1d9c220d92eaf5f2c59340cf91c5c07d240918e453",
+    "hashes": [
+        "e2779c95de70879f726e03d3e905999d198484dde4d2b754f0232e41a1b261db",
+        "e628a07550ff1f790173eeae6aaab99311c07fd94ffe8f7b4cd5d4b697c3f03c",
+        "ffcd7ffb7673927c2d3533b6d7c1738ac414fcc3243a3304610d32b3bff0aea3",
+        "581fc7215cee523adb02308c021d824cb4f835ef751c6b628ddd5601163235e2",
+        "c0598c68c0cd8ef3ded5a1275cff0eb467eccb269b21342cf41f7e81e7360c40",
+        "c636f61bd380583b5f44a79f921e554a968b9c2d05658393ebefd4a64ad97480",
+        "20e519cc3d648f673595e4e4e09bffc695de973cbba90707ad3592a3b96976f7",
+        "6791cb667b979fbd1f642ead7bdf24f7abdfe0a7fa0b3f9466146cb4bb56a74e",
+        "42f0d6408bc53283e308358beaced72948f2b331d5df3d377c175c5fcef0e429",
+        "3db55cb6e6ec1ac758ae8b1d5bc125e108ef1a09bf662e7f63d7510c4a596e31",
+    ],
+    "schemas": [
+        "2b567633a8ae2d753db77f10de0b8fa9dd66283b94f3e7b779e8b0a2bfd5b808",
+        "daf9abac2e44251034c0add1714f00a2b3908a7229b024c4a0a631bc66f1ccce",
+        "0f8c4a1d473ecb7c4afbf0ef188be58ca32a5d07e8c5e75897993e647cec3899",
+        "2b567633a8ae2d753db77f10de0b8fa9dd66283b94f3e7b779e8b0a2bfd5b808",
+        "daf9abac2e44251034c0add1714f00a2b3908a7229b024c4a0a631bc66f1ccce",
+        "0f8c4a1d473ecb7c4afbf0ef188be58ca32a5d07e8c5e75897993e647cec3899",
+        "2b567633a8ae2d753db77f10de0b8fa9dd66283b94f3e7b779e8b0a2bfd5b808",
+        "daf9abac2e44251034c0add1714f00a2b3908a7229b024c4a0a631bc66f1ccce",
+        "0f8c4a1d473ecb7c4afbf0ef188be58ca32a5d07e8c5e75897993e647cec3899",
+        "2b567633a8ae2d753db77f10de0b8fa9dd66283b94f3e7b779e8b0a2bfd5b808",
+    ],
+}
+WITHHELD_ROSTERS = _mini_rosters(
+    [WITHHELD_PILOT], ROSTERS, [("WF135", "base-skills-withheld-wf135-a134", "withheld", 5200)],
+    "b6b76836ad8fc3e73d6c3f1c17fa278b80c79c18", "A134", 32768,
+)
+ROSTERS += WITHHELD_ROSTERS
 
 # Poet 700. Bind only the ten reviewed source requests.
 SALES_POLICY_HASHES = (

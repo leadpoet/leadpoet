@@ -724,9 +724,9 @@ WORDING_PIN = "62b629500ce5e41f46cb60088e59974e5a41860055b3ba79319499697c4705b1"
 WORDING_FILE = FACILITY_FILE.with_name("wording-rosters.json")
 
 
-def wording_rosters(path, existing):
+def _fragment_rosters(path, existing, pin, first):
     """Load only the four frozen private blocks under the original fragment contract."""
-    pins = _private_roster(path, WORDING_PIN, 16 * 1024)
+    pins = _private_roster(path, pin, 16 * 1024)
     base = FRAGMENT_ROSTERS[0]
     if not isinstance(pins, list) or len(pins) != 4 or any(
             not isinstance(p, dict) or p.get("schemas") != [base.schema_hash] for p in pins):
@@ -734,8 +734,12 @@ def wording_rosters(path, existing):
     # The fragment planner writes one shared schema. The Mini validator expects one per slot.
     expanded = [dict(p, schemas=p["schemas"] * base.COUNT) for p in pins]
     expected = [(f"MF{i}", f"base-skills-mini-fragment-{i}-a135", "fragment", 1000)
-                for i in range(9, 13)]
+                for i in range(first, first+4)]
     return _mini_rosters(expanded, existing, expected, base.SOURCE, "A135", 4096)
+
+
+def wording_rosters(path, existing):
+    return _fragment_rosters(path, existing, WORDING_PIN, 9)
 
 
 WORDING_ROSTERS = wording_rosters(WORDING_FILE, ROSTERS)
@@ -757,3 +761,15 @@ def promise_rosters(path, existing):
 
 PROMISE_ROSTERS = promise_rosters(PROMISE_FILE, ROSTERS)
 ROSTERS += PROMISE_ROSTERS
+
+# Poet 670. Recognize the four new source contrasts only with their own private pin.
+ADVOCACY_PIN = "3808dd63189cd3b060f52f432597456f7df7e5baa8b2fcb401580feb25e7aa88"
+ADVOCACY_FILE = FACILITY_FILE.with_name("advocacy-rosters.json")
+
+
+def advocacy_rosters(path, existing):
+    return _fragment_rosters(path, existing, ADVOCACY_PIN, 13)
+
+
+ADVOCACY_ROSTERS = advocacy_rosters(ADVOCACY_FILE, ROSTERS)
+ROSTERS += ADVOCACY_ROSTERS

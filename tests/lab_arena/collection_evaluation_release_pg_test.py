@@ -6099,6 +6099,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     _check_factory_wording_registration(p, claim_eval, settle_eval)
     install(p, 1124)
     _check_authority_pair(p, prior, claim_eval, settle_eval, promise=True)
+    _check_factory_wording_registration(p, claim_eval, settle_eval, advocacy=True)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -6644,17 +6645,20 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval, *, promise=F
     return rows
 
 
-def _check_factory_wording_registration(p, claim_eval, settle_eval):
+def _check_factory_wording_registration(p, claim_eval, settle_eval, *, advocacy=False):
     """Register only the four reviewed Mini wording rosters and their eight windows."""
     from scripts import arena_rds_migration
     from scripts.collection_queue_receipts import prepare
 
-    for version in (883, 884, 887, 981, 1122):
-        install(p, version)
+    if not advocacy:
+        for version in (883, 884, 887, 981, 1122):
+            install(p, version)
 
     root = Path(__file__).resolve().parents[2]
-    migration = (root / "scripts" / "1123-register-factory-wording.sql").read_text()
-    review_hash = arena_rds_migration.WORDING_REVIEW
+    card = "mini-advocacy-source-2026-12-24" if advocacy else "mini-factory-wording-2026-12-23"
+    migration = (root / "scripts" / (arena_rds_migration.ADVOCACY if advocacy else arena_rds_migration.WORDING)).read_text()
+    review_hash = arena_rds_migration.ADVOCACY_REVIEW if advocacy else arena_rds_migration.WORDING_REVIEW
+    study = "670" if advocacy else "633"
     assert migration.count(review_hash) == 1
 
     model = "thinkingmachines/inkling-2-mini"
@@ -6662,7 +6666,7 @@ def _check_factory_wording_registration(p, claim_eval, settle_eval):
     rows = []
     receipts = {}
     batches = []
-    for number in range(9, 13):
+    for number in (range(13, 17) if advocacy else range(9, 13)):
         prefix = f"MF{number}"
         batch = "pool-" + sha256(f"factory-wording-{number}".encode()).hexdigest()
         batches.append(batch)
@@ -6681,7 +6685,7 @@ def _check_factory_wording_registration(p, claim_eval, settle_eval):
                              start=start, stop=stop)
         rows.append(row)
 
-    review = dict(card="mini-factory-wording-2026-12-23", status="review_only", batches=rows)
+    review = dict(card=card, status="review_only", batches=rows)
     review_bytes = json.dumps(review, sort_keys=True, separators=(",", ":")).encode("utf-8")
     test_sql = migration.replace(review_hash, sha256(review_bytes).hexdigest(), 1)
 
@@ -6700,7 +6704,7 @@ def _check_factory_wording_registration(p, claim_eval, settle_eval):
     bad_review = json.loads(review_bytes)
     bad_review["batches"][0]["canary"]["scope_sha256"] = "0" * 64
     bad_bytes = json.dumps(bad_review, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    with pytest.raises(p.driver.Error, match="633 review digest mismatch"):
+    with pytest.raises(p.driver.Error, match=study + " review digest mismatch"):
         apply_review(bad_bytes)
     assert p.sql(grants_sql, owner=True) == grants_before
     assert not _registrations(p, batches) and _ledger_fingerprints(p) == ledger_before
@@ -6724,7 +6728,7 @@ def _check_factory_wording_registration(p, claim_eval, settle_eval):
         for name in ("canary", "held"):
             pin = row[name]["scope_sha256"]
             grant = opened[pin]
-            assert grant["purpose"].startswith("factory: mini-factory-wording-2026-12-23 ")
+            assert grant["purpose"].startswith(f"factory: {card} ")
             assert grant["slot_count"] == row[name]["slot_count"]
             assert grant["max_spend_microusd"] == row[name]["max_spend_microusd"]
             assert grant["enabled"] is (name == "canary")
@@ -6765,30 +6769,32 @@ def _check_factory_wording_registration(p, claim_eval, settle_eval):
     assert p.sql("SELECT count(*) FROM public.collection_selected_slots WHERE batch_id=ANY(%s)",
                  (batches,), owner=True) == 8
     assert all(state(p, row["batch"], model)["eligible_slots"] == [0, 1] for row in rows)
-    with pytest.raises(p.driver.Error, match="633 inventory or prior activity differs"):
+    with pytest.raises(p.driver.Error, match=study + " inventory or prior activity differs"):
         apply_review(review_bytes)
     assert p.sql(grants_sql, owner=True) == opened
     assert _registrations(p, batches) == native
     assert p.sql("SELECT count(*) FROM public.collection_selected_slots WHERE batch_id=ANY(%s)",
                  (batches,), owner=True) == 8
 
-    # The fixture still has 1,000 micro-USD foreground draws. An equal-cost
-    # rank-three slot must wait even when the ordinary grant is funded.
-    b = native[batches[0]]["batch"]
-    assert claim_eval(batches[0], b["harness_commit"], b["scenario_ids"], b["models"],
-                      b["budgets"], {model: route}, model) is None
-    # In the disposable fixture leave only the outstanding higher-cost jobs
-    # ahead of these slots and enroll one smaller spare grant.
-    from tests.lab_arena.collection_rate_independent_pg_test import VARIABLE
-    from tests.lab_arena.collection_provider_credit_pg_test import proof
+    # The first check leaves only larger foreground reservations.
+    if not advocacy:
+        # The fixture still has 1,000 micro-USD foreground draws. An equal-cost
+        # rank-three slot must wait even when the ordinary grant is funded.
+        b = native[batches[0]]["batch"]
+        assert claim_eval(batches[0], b["harness_commit"], b["scenario_ids"], b["models"],
+                          b["budgets"], {model: route}, model) is None
+        # In the disposable fixture leave only the outstanding higher-cost jobs
+        # ahead of these slots and enroll one smaller spare grant.
+        from tests.lab_arena.collection_rate_independent_pg_test import VARIABLE
+        from tests.lab_arena.collection_provider_credit_pg_test import proof
 
-    grant = list(p.enrollment(21, 1, 10_000, alter={"terms_sha256": VARIABLE}))
-    grant[6] = Json(dict(grant[6].adapted, ciphertext_b64="lov1.ranked-evaluation-fixture",
-                         provider_credit=proof("mini-wording", 10_000)))
-    assert p.rpc("register", *grant)["status"] == "enrolled"
-    p.sql("DELETE FROM public.collection_selected_slots s WHERE s.work_rank<3 "
-          "AND coalesce(s.draw_cap,1)<=10000 AND NOT EXISTS ("
-          "SELECT FROM public.collection_jobs j WHERE (j.batch_id,j.slot)=(s.batch_id,s.slot))", owner=True)
+        grant = list(p.enrollment(21, 1, 10_000, alter={"terms_sha256": VARIABLE}))
+        grant[6] = Json(dict(grant[6].adapted, ciphertext_b64="lov1.ranked-evaluation-fixture",
+                             provider_credit=proof("mini-wording", 10_000)))
+        assert p.rpc("register", *grant)["status"] == "enrolled"
+        p.sql("DELETE FROM public.collection_selected_slots s WHERE s.work_rank<3 "
+              "AND coalesce(s.draw_cap,1)<=10000 AND NOT EXISTS ("
+              "SELECT FROM public.collection_jobs j WHERE (j.batch_id,j.slot)=(s.batch_id,s.slot))", owner=True)
     # Exercise the same governed claim, Mini dispatch and billing path as the
     # preceding releases. Even after successful settlement no tail may run.
     for i, batch in enumerate(batches):
@@ -6798,7 +6804,7 @@ def _check_factory_wording_registration(p, claim_eval, settle_eval):
                              b["budgets"], {model: route}, model)
             assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, 1000)
             assert job["reward_rate_bps"] == 13000
-            settle_eval(job, route, f"wording-{i}-{slot}", roster=batch,
+            settle_eval(job, route, f"wording-{study}-{i}-{slot}", roster=batch,
                         other_roster=batches[(i + 1) % 4], plain_refused=True)
         assert p.sql("SELECT collection_evaluation_canary_complete_v1(%s)", (batch,), owner=True)
         assert state(p, batch, model)["eligible_slots"] == []

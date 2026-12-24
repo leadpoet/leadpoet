@@ -247,31 +247,35 @@ def test_challenge_routes_remain_scoped():
             ranked.validate_catalog(model, endpoint)
 
 
-def test_private_wording_rosters(tmp_path, monkeypatch):
+@pytest.mark.parametrize("advocacy", (False, True))
+def test_private_wording_rosters(tmp_path, monkeypatch, advocacy):
+    load = skills.advocacy_rosters if advocacy else skills.wording_rosters
+    cohort = skills.ADVOCACY_ROSTERS if advocacy else skills.WORDING_ROSTERS
+    pin_name = "ADVOCACY_PIN" if advocacy else "WORDING_PIN"
     base = skills.FRAGMENT_ROSTERS[0]
     path = tmp_path / "private.json"
-    existing = tuple(r for r in skills.ROSTERS if r not in skills.WORDING_ROSTERS)
-    assert not skills.wording_rosters(path, existing)
+    existing = tuple(r for r in skills.ROSTERS if r not in cohort)
+    assert not load(path, existing)
     pins = [dict(ID=f"base-skills-mini-fragment-{i}-a135", prefix=f"MF{i}",
                  block=digest([i]), hashes=[digest([i, j]) for j in range(10)],
                  schemas=[base.schema_hash], lane="fragment", arm="A135", cap=1000,
-                 tokens=4096, model=MINI) for i in range(9, 13)]
+                 tokens=4096, model=MINI) for i in (range(13, 17) if advocacy else range(9, 13))]
 
     def packed(rows):
         raw = wire_bytes(rows)
         path.write_bytes(raw)
         path.chmod(0o600)
-        monkeypatch.setattr(skills, "WORDING_PIN", sha256(raw).hexdigest())
-        return skills.wording_rosters(path, existing)
+        monkeypatch.setattr(skills, pin_name, sha256(raw).hexdigest())
+        return load(path, existing)
 
     rosters = packed(pins)
     assert len(rosters) == 4
-    assert not skills.wording_rosters(path, existing + rosters)
+    assert not load(path, existing + rosters)
     path.chmod(0o644)
-    assert not skills.wording_rosters(path, existing)
+    assert not load(path, existing)
     path.chmod(0o600)
     path.write_bytes(wire_bytes(pins) + b" ")
-    assert not skills.wording_rosters(path, existing)
+    assert not load(path, existing)
     assert not packed(pins[:3])
     for change in [dict(cap=1001), dict(schemas=[digest("other")]), dict(hashes=pins[1]["hashes"]),
                    dict(prefix="MF1"), dict(block=base.BLOCK_SHA), dict(tokens=8192)]:
@@ -489,7 +493,8 @@ def _installed_private_inventory():
              (skills.ADDITION_ROSTERS, 12, 10), (skills.STATE_ROSTERS, 65, 20),
              (skills.LINKED_ROSTERS, 65, 20), (skills.ESCALATION_ROSTERS, 130, 20),
              (skills.CONFLICT_ROSTERS, 91, 20), (skills.AUTHORITY_ROSTERS, 39, 20),
-             (skills.WORDING_ROSTERS, 4, 10), (skills.PROMISE_ROSTERS, 39, 20))
+             (skills.WORDING_ROSTERS, 4, 10), (skills.PROMISE_ROSTERS, 39, 20),
+             (skills.ADVOCACY_ROSTERS, 4, 10))
     suffix = ()
     for group, count, size in sizes:
         assert len(group) in (0, count)

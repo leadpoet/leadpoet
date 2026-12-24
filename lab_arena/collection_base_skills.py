@@ -773,3 +773,34 @@ def advocacy_rosters(path, existing):
 
 ADVOCACY_ROSTERS = advocacy_rosters(ADVOCACY_FILE, ROSTERS)
 ROSTERS += ADVOCACY_ROSTERS
+
+
+# Poet 700. Bind only the ten reviewed source requests.
+SALES_POLICY_HASHES = (
+    'e39fe8285a962ecb3fd8a028f2b88e40637ad6747374614ca683096fe744a4c4',
+    'aeed2a7ab7ae0a8d6b1f300973b592caaf4d19d3b41c45d882c833c06564314b',
+    'e6608fe1d09bf70dbe8f88b4df86b94b9385c779d3874cabbef0c9dc1605510e',
+    '95a1d13ff1018fd55d2dcdbd75d49dd8cb2339f56f24d0a3c62b56ce090a3a9a',
+    'd2a8b489ce8b37f76f3521a7d49e5353cf6dc20bd4c8213f4ee803b8d3a9f48c',
+    '14be7388ca83b86856276f2eea68240b249d29aabd81148b26c0705989077fd7',
+    '264f117648edd0f4d3edec52efdbeb630e66a48e2f4e720cb5326469092daf18',
+    'fe5ce25239936930083d49045bf2dc34887a03469c0bed89530869c6f5c67739',
+    'f88de617bd2b01769386238b5fd02fa14fe2458be24b6bd5f6344f865ad00699',
+    'b2f194c3d34a5812950897ca16d2edf01c2fca9c49c29a63c3328636202c99fd',
+)
+
+
+def sales_policy_rosters(existing):
+    r = Roster('base-skills-mini-sales-policy-1-a135', 'MSP1', '303a5e9a596df6d93029f27ff88b30a8ffc0b8b7b89b4e323d23225b823c52fa',
+               '6604cad43127a238cf2480a21f3757cfbf512389f5a151e6964b54418056f1fa', SALES_POLICY_HASHES,
+               SOURCE='aa9cfc026c73267af735ea86614011dc6a91b927', MODEL=ranked.MINI, MAX_TOKENS=4096,
+               CAP_MICROUSD=5000, lane='sales-policy', arm='A135')
+    if (len(set(r.hashes)) != r.COUNT or any(
+            other.ID == r.ID or other.prefix == r.prefix or other.BLOCK_SHA == r.BLOCK_SHA
+            or not set(other.hashes).isdisjoint(r.hashes) for other in existing)):
+        return ()
+    return (r,)
+
+
+SALES_POLICY_ROSTERS = sales_policy_rosters(ROSTERS)
+ROSTERS += SALES_POLICY_ROSTERS

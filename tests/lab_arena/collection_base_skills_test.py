@@ -501,7 +501,7 @@ def _installed_private_inventory():
         assert all(item.COUNT == size for item in group)
         suffix += group
     if suffix:
-        assert skills.ROSTERS[-len(suffix):] == suffix
+        assert skills.ROSTERS[-len(suffix)-len(skills.SALES_POLICY_ROSTERS):-len(skills.SALES_POLICY_ROSTERS)] == suffix
     return suffix
 
 
@@ -513,7 +513,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
     assert len(skills.FACILITY_ROSTERS) in (0, 1)
-    assert len(skills.ROSTERS) == len(_installed_private_inventory()) + 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3 + 3 + 3 + 2
+    assert len(skills.ROSTERS) == len(_installed_private_inventory()) + 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3 + 3 + 3 + 2 + len(skills.SALES_POLICY_ROSTERS)
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -1044,7 +1044,7 @@ def test_workflow_envelope_and_slot_uniqueness():
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
     assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows)
-    assert sum(r.COUNT for r in rows) == sum(r.COUNT for r in _installed_private_inventory()) + 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36 + 36 + 36 + 524
+    assert sum(r.COUNT for r in rows) == sum(r.COUNT for r in _installed_private_inventory()) + 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36 + 36 + 36 + 524 + sum(r.COUNT for r in skills.SALES_POLICY_ROSTERS)
     assert len({item.prefix for item in rows}) == len(rows)
 
 
@@ -1203,7 +1203,7 @@ def test_sales_panel_controls_only():
     assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 648000
 
 
-@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS + skills.SALES_COUNTED_ROSTERS + skills.SALES_COMPLETE_ROSTERS + skills.SALES_PRIMARY_ROSTERS)
+@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS + skills.SALES_COUNTED_ROSTERS + skills.SALES_COMPLETE_ROSTERS + skills.SALES_PRIMARY_ROSTERS + skills.SALES_POLICY_ROSTERS)
 def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, roster):
     from lab_arena import collection_vault as vault
     seen = []
@@ -1223,3 +1223,24 @@ def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, rost
     with pytest.raises(ValueError, match="standing_vault_invalid_route"):
         prices(roster.MODEL, route, 0, roster=roster.ID, standing=True)
     assert len(seen) == 1
+
+
+def test_sales_policy_roster_is_exact_and_disjoint():
+    from scripts.collection_scorecard import plan, windows
+
+    (roster,) = skills.SALES_POLICY_ROSTERS
+    assert skills.ROSTERS[-1] is roster
+    assert (roster.ID, roster.prefix, roster.COUNT, roster.CAP_MICROUSD) == (
+        "base-skills-mini-sales-policy-1-a135", "MSP1", 10, 5000)
+    assert roster.MODEL == skills.ranked.MINI
+    assert roster.lane == "sales-policy" and roster.arm == "A135"
+    assert roster.batch_id() == "pool-8817925c13ada0ceb25cd5831189d95c3dba7af77965b3da6d6105172479c688"
+    assert skills.sales_policy_rosters([roster]) == ()
+    assert set(roster.hashes).isdisjoint(h for r in skills.ROSTERS[:-1] for h in r.hashes)
+    spec = roster.load(roster.manifest())
+    actual = [(a, b, plan(spec, a)["scope_sha256"], plan(spec, a)["selected_cap_microusd"])
+              for a, b in windows(roster.COUNT)]
+    assert actual == [
+        (0, 2, "e2df6036017d97cfb6e471dee7bfb7d7f57d211e6925fa24fdde33cecc629bf2", 10000),
+        (2, 10, "317c21577258bb1e82aa1f0aae5aa773ce6711d676e744a77b9293c1871a799f", 40000),
+    ]

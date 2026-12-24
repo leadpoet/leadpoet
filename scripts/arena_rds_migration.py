@@ -28,6 +28,8 @@ HOST = "leadpoet-subnet-arena.cgfmio6maf8s.us-east-1.rds.amazonaws.com"
 USER = "arena_migrator"
 CONTACT_PILOT = "1046-independent-contact-pilot.sql"
 WORDING = "1123-register-factory-wording.sql"
+SALES_POLICY = "1127-register-sales-policy-opening.sql"
+SALES_POLICY_REVIEW = "2c17dad592bdd743d0222224c15f80769432c76fa38dddf4508ef8fb80f67417"
 ADVOCACY = "1126-register-advocacy-opening.sql"
 ADVOCACY_REVIEW = "556a55fa0b05f0073bec0fb178f401cd62562339df5ba72f7cbcae1cffe104de"
 WORDING_REVIEW = "1eb64db74fd1ec7512ed0e79f17f9ba48adf7c9cb41534038f06270f4aaa6c2a"
@@ -183,6 +185,7 @@ def main(argv=None):
     parser.add_argument("--contact-pilot-dir", type=Path,
                         help="Original private candidate for the disabled independent contact registration only")
     parser.add_argument("--wording-review", type=Path, help="Verified private scope summary for 633 only")
+    parser.add_argument("--sales-policy-review", type=Path, help="Verified private scope summary for 700 only")
     parser.add_argument("--advocacy-review", type=Path, help="Verified private scope summary for 670 only")
     parser.add_argument("--local-port", type=int)
     parser.add_argument("--ca-file", type=Path)
@@ -193,22 +196,25 @@ def main(argv=None):
         contact = migration is not None and migration.resolve().name == CONTACT_PILOT
         require(not args.contact_pilot_dir or contact, "contact receipts require the contact registration")
         require(not (args.apply and contact) or args.contact_pilot_dir, "contact registration requires receipts")
-        wording = migration is not None and migration.resolve().name == WORDING
-        require(not args.wording_review or wording, "wording summary requires the wording registration")
-        require(not (args.apply and wording) or args.wording_review, "wording registration requires private summary")
-        advocacy = migration is not None and migration.resolve().name == ADVOCACY
-        require(not args.advocacy_review or advocacy, "advocacy summary requires the advocacy registration")
-        require(not (args.apply and advocacy) or args.advocacy_review, "advocacy registration requires private summary")
+        reviews = {
+            WORDING: (args.wording_review, WORDING_REVIEW),
+            ADVOCACY: (args.advocacy_review, ADVOCACY_REVIEW),
+            SALES_POLICY: (args.sales_policy_review, SALES_POLICY_REVIEW),
+        }
+        selected = migration.resolve().name if migration else None
+        for name, (path, _) in reviews.items():
+            require(not path or selected == name, "private summary requires its own registration")
+        review = selected in reviews
+        path, digest = reviews.get(selected, (None, None))
+        require(not (args.apply and review) or path, "registration requires private summary")
         windows = None
         if args.check_access:
             require(not args.commit and not args.expected_sha256, "check-access accepts no migration binding")
             sql = None
         else:
             sql = verified_sql(args.repo, migration, args.commit, args.expected_sha256)
-        if args.wording_review:
-            windows = _wording_review(args.wording_review, WORDING_REVIEW)
-        if args.advocacy_review:
-            windows = _wording_review(args.advocacy_review, ADVOCACY_REVIEW)
+        if path:
+            windows = _wording_review(path, digest)
         if args.contact_pilot_dir:
             from scripts.collection_contact_pilot import registration_receipts
             try:
@@ -223,11 +229,11 @@ def main(argv=None):
                 if args.apply:
                     with connection.cursor() as cursor:
                         if windows is not None:
-                            _stage_receipts(cursor, windows, wording or advocacy)
+                            _stage_receipts(cursor, windows, review)
                         cursor.execute(sql.decode("utf-8"))
             finally:
                 connection.close()
-        if (contact or wording or advocacy) and args.verify_only and windows is None:
+        if (contact or review) and args.verify_only and windows is None:
             print("ARENA_MIGRATION_SQL_ONLY")
         else:
             print("ARENA_MIGRATION_APPLIED" if args.apply else "ARENA_MIGRATION_READY")

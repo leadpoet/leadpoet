@@ -1244,3 +1244,23 @@ def test_sales_policy_roster_is_exact_and_disjoint():
         (0, 2, "e2df6036017d97cfb6e471dee7bfb7d7f57d211e6925fa24fdde33cecc629bf2", 10000),
         (2, 10, "317c21577258bb1e82aa1f0aae5aa773ce6711d676e744a77b9293c1871a799f", 40000),
     ]
+
+
+def test_sales_policy_response_shape():
+    roster, = skills.SALES_POLICY_ROSTERS
+    def parse(data):
+        return roster.parse({"choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": json.dumps(data)}}]})
+    source = {"buyer": "Ira", "history": ["Monday, Ira: Please wait."]}
+    assert parse(source) == source
+    for bad in ({"buyer": "Ira"}, dict(source, history="not a list"),
+                dict(source, history=[]), dict(source, history=[False]),
+                dict(source, buyer=" "), dict(source, answer="stop")):
+        with pytest.raises(ValueError):
+            parse(bad)
+
+
+def test_generic_roster_lanes_have_response_types():
+    generic = {r.lane for r in skills.ROSTERS if type(r).parse is skills.Roster.parse
+               and r.lane and r.lane != "state_repair"}
+    assert generic <= skills._DOMAIN_TYPES.keys()

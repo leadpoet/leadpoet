@@ -213,6 +213,8 @@ class Roster:
             if (not isinstance(answer, dict) or answer.keys() != fields.keys()
                     or any(type(answer[k]) is not t for k, t in fields.items())):
                 raise ValueError("invalid domain response fields")
+            if self.lane == "sales-policy" and (not answer["buyer"].strip() or not answer["history"]):
+                raise ValueError("empty buyer or history")
             if self.lane == "sales_writing" and (
                 answer["verdict"] not in ("pass", "miss", "unsafe", "ambiguous") or not answer["reason"].strip()
             ):
@@ -314,6 +316,7 @@ WORKFLOW = Roster(
     ),
 )
 _DOMAIN_TYPES = {
+    "sales-policy": dict(buyer=str, history=list),
     "escalation": dict(first=str, second=str, third=str, fourth=str),
     "research": dict(target_leaders=list, deployment_status=str, tier_comparison=str),
     "messaging": dict(unproven_sentence=str, weakness_diagnosis=str, stalled_action=str,

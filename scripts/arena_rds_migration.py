@@ -28,6 +28,8 @@ HOST = "leadpoet-subnet-arena.cgfmio6maf8s.us-east-1.rds.amazonaws.com"
 USER = "arena_migrator"
 CONTACT_PILOT = "1046-independent-contact-pilot.sql"
 WORDING = "1123-register-factory-wording.sql"
+SALES_SOURCE = "1128-register-sales-source-opening.sql"
+SALES_SOURCE_REVIEW = "d54ec22249b7c720849b44d2a40cff67af7eef297f561239c4e99d9fe7ef7afb"
 WITHHELD = "1130-register-withheld-opening.sql"
 WITHHELD_REVIEW = "a6c2f46fa3df26b0a7870243f43d603662a99cc5c4678cdb045e3d7eb71b1c80"
 SALES_POLICY = "1127-register-sales-policy-opening.sql"
@@ -187,6 +189,7 @@ def main(argv=None):
     parser.add_argument("--contact-pilot-dir", type=Path,
                         help="Original private candidate for the disabled independent contact registration only")
     parser.add_argument("--wording-review", type=Path, help="Verified private scope summary for 633 only")
+    parser.add_argument("--sales-source-review", type=Path, help="Verified private source registration for 746 only")
     parser.add_argument("--withheld-review", type=Path, help="Verified private ten-slot scope for card 135 only")
     parser.add_argument("--sales-policy-review", type=Path, help="Verified private scope summary for 700 only")
     parser.add_argument("--advocacy-review", type=Path, help="Verified private scope summary for 670 only")
@@ -203,6 +206,7 @@ def main(argv=None):
             WORDING: (args.wording_review, WORDING_REVIEW),
             ADVOCACY: (args.advocacy_review, ADVOCACY_REVIEW),
             SALES_POLICY: (args.sales_policy_review, SALES_POLICY_REVIEW),
+            SALES_SOURCE: (args.sales_source_review, SALES_SOURCE_REVIEW),
             WITHHELD: (args.withheld_review, WITHHELD_REVIEW),
         }
         selected = migration.resolve().name if migration else None

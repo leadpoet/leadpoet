@@ -501,7 +501,8 @@ def _installed_private_inventory():
         assert all(item.COUNT == size for item in group)
         suffix += group
     if suffix:
-        assert skills.ROSTERS[-len(suffix)-len(skills.SALES_POLICY_ROSTERS):-len(skills.SALES_POLICY_ROSTERS)] == suffix
+        end = len(skills.ROSTERS) - len(skills.SALES_POLICY_ROSTERS) - len(skills.SALES_SOURCE_ROSTERS)
+        assert skills.ROSTERS[end-len(suffix):end] == suffix
     return suffix
 
 
@@ -513,7 +514,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
     assert len(skills.FACILITY_ROSTERS) in (0, 1)
-    assert len(skills.ROSTERS) == len(_installed_private_inventory()) + 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3 + 3 + 3 + 2 + len(skills.SALES_POLICY_ROSTERS)
+    assert len(skills.ROSTERS) == len(_installed_private_inventory()) + 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3 + 3 + 3 + 2 + len(skills.SALES_POLICY_ROSTERS) + len(skills.SALES_SOURCE_ROSTERS)
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -1044,7 +1045,7 @@ def test_workflow_envelope_and_slot_uniqueness():
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
     assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows)
-    assert sum(r.COUNT for r in rows) == sum(r.COUNT for r in _installed_private_inventory()) + 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36 + 36 + 36 + 524 + sum(r.COUNT for r in skills.SALES_POLICY_ROSTERS)
+    assert sum(r.COUNT for r in rows) == sum(r.COUNT for r in _installed_private_inventory()) + 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36 + 36 + 36 + 524 + sum(r.COUNT for r in skills.SALES_POLICY_ROSTERS + skills.SALES_SOURCE_ROSTERS)
     assert len({item.prefix for item in rows}) == len(rows)
 
 
@@ -1203,7 +1204,7 @@ def test_sales_panel_controls_only():
     assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 648000
 
 
-@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS + skills.SALES_COUNTED_ROSTERS + skills.SALES_COMPLETE_ROSTERS + skills.SALES_PRIMARY_ROSTERS + skills.SALES_POLICY_ROSTERS)
+@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS + skills.SALES_COUNTED_ROSTERS + skills.SALES_COMPLETE_ROSTERS + skills.SALES_PRIMARY_ROSTERS + skills.SALES_POLICY_ROSTERS + skills.SALES_SOURCE_ROSTERS)
 def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, roster):
     from lab_arena import collection_vault as vault
     seen = []
@@ -1229,14 +1230,14 @@ def test_sales_policy_roster_is_exact_and_disjoint():
     from scripts.collection_scorecard import plan, windows
 
     (roster,) = skills.SALES_POLICY_ROSTERS
-    assert skills.ROSTERS[-1] is roster
+    assert skills.ROSTERS[-2] is roster
     assert (roster.ID, roster.prefix, roster.COUNT, roster.CAP_MICROUSD) == (
         "base-skills-mini-sales-policy-1-a135", "MSP1", 10, 5000)
     assert roster.MODEL == skills.ranked.MINI
     assert roster.lane == "sales-policy" and roster.arm == "A135"
     assert roster.batch_id() == "pool-8817925c13ada0ceb25cd5831189d95c3dba7af77965b3da6d6105172479c688"
     assert skills.sales_policy_rosters([roster]) == ()
-    assert set(roster.hashes).isdisjoint(h for r in skills.ROSTERS[:-1] for h in r.hashes)
+    assert set(roster.hashes).isdisjoint(h for r in skills.ROSTERS if r is not roster for h in r.hashes)
     spec = roster.load(roster.manifest())
     actual = [(a, b, plan(spec, a)["scope_sha256"], plan(spec, a)["selected_cap_microusd"])
               for a, b in windows(roster.COUNT)]
@@ -1246,13 +1247,40 @@ def test_sales_policy_roster_is_exact_and_disjoint():
     ]
 
 
-def test_sales_policy_response_shape():
-    roster, = skills.SALES_POLICY_ROSTERS
+def test_sales_source_opening_is_disjoint_and_bound_to_the_repaired_reader():
+    from dataclasses import replace
+    from scripts.collection_scorecard import plan, windows
+
+    prior, = skills.SALES_POLICY_ROSTERS
+    roster, = skills.SALES_SOURCE_ROSTERS
+    assert skills.ROSTERS[-1] is roster
+    assert (roster.ID, roster.prefix, roster.SOURCE) == (
+        "base-skills-mini-sales-policy-2-a135", "MSP2", "b6b76836ad8fc3e73d6c3f1c17fa278b80c79c18")
+    assert roster == replace(prior, ID=roster.ID, prefix=roster.prefix, SOURCE=roster.SOURCE,
+                             BLOCK_SHA=roster.BLOCK_SHA, hashes=roster.hashes)
+    assert roster.batch_id() == "pool-ff2720a69f032350c16043d46317ab15ae3ca0e1d094aefe5320b6c09a786d00"
+    assert not skills.sales_source_rosters(())
+    assert not skills.sales_source_rosters([prior, roster])
+    assert not skills.sales_source_rosters([prior, replace(prior, hashes=roster.hashes)])
+    assert set(roster.hashes).isdisjoint(h for r in skills.ROSTERS if r is not roster for h in r.hashes)
+    spec = roster.load(roster.manifest())
+    assert [(a, b, plan(spec, a)["scope_sha256"], plan(spec, a)["selected_cap_microusd"])
+            for a, b in windows(roster.COUNT)] == [
+        (0, 2, "54129ca0c912b7cafb36be98369e39ef4375e917a94e8f5166a0a8d597b76b87", 10000),
+        (2, 10, "3f7fb189bef52bc34b73cde44072af914ac87892adbbcf8f20499d8fba6c369f", 40000),
+    ]
+
+
+@pytest.mark.parametrize("roster", skills.SALES_POLICY_ROSTERS + skills.SALES_SOURCE_ROSTERS)
+def test_sales_policy_response_shape(roster):
     def parse(data):
         return roster.parse({"choices": [{"finish_reason": "stop", "message": {
             "role": "assistant", "content": json.dumps(data)}}]})
     source = {"buyer": "Ira", "history": ["Monday, Ira: Please wait."]}
     assert parse(source) == source
+    with pytest.raises(ValueError):
+        roster.parse({"choices": [{"finish_reason": "length", "message": {
+            "role": "assistant", "content": json.dumps(source)}}]})
     for bad in ({"buyer": "Ira"}, dict(source, history="not a list"),
                 dict(source, history=[]), dict(source, history=[False]),
                 dict(source, buyer=" "), dict(source, answer="stop")):

@@ -67,6 +67,30 @@ The private scope file is in the collection gateway's `research-receipts`
 directory. Future windows require the owner to approve their exact digest,
 row count, purpose and combined original cap before the command can use them.
 
+## Check payment precision for a small window
+
+Before selecting an isolated canary, estimate the eligible target for each
+funding hotkey in one source epoch from comparable settled calls. Job caps
+only bound expenditure. Different hotkeys and different epochs cannot share
+a weight. Keep funding order and every approved window intact.
+
+For a single paid hotkey and only the residual burn, let `B` be the full
+valuation in micro-USD and `T` the summed job targets in the same units.
+When burn is largest, the approximate weight before rounding is
+`65535 * T / (B - T)`. Values below 0.5 round to zero. At `B = 41898861`,
+a target of 228 yields zero. A target of 320 yields one unit. Use
+[`derive_arena_weights`](../leadpoet_canonical/arena_weights.py) on the signed
+state and the matching finalized registry for the exact float32 conversion,
+including ties, multiple payees and other allocations.
+
+When a zero weight is plausible, prefer a window with independently useful
+work already earning for the same hotkey. Check again at issuance. Do not
+force a funding key, spend to reach a threshold, replace an original request
+or release a conditional tail. A nonzero weight does not guarantee a payment.
+Check `unweighted_funders` in the [watcher](../scripts/collection_participation_watch.py),
+then verify the revealed allocation, finalized miner emission event and stake
+delta. A confirmed payment record can contain zero ALPHA.
+
 ## Data Factory priority
 
 For guarded releases use the owner purpose prefix `factory: `. The four

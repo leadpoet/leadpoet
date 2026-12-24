@@ -48,6 +48,7 @@ RESERVE = """
 SELECT s.scope_sha256,r.queue_scope_receipt,s.slot_count
 FROM arena_ops.approved_scopes s JOIN arena_ops.collection_queue_scope_registry r USING(scope_sha256)
 WHERE s.enabled AND s.purpose LIKE 'auto-refill:%'
+AND s.purpose NOT LIKE 'auto-refill: factory %'  -- handled only by the native background visit
 AND NOT EXISTS (SELECT FROM arena_ops.priority_audit a WHERE a.scope_sha256=s.scope_sha256 AND a.applied)
 AND NOT EXISTS (SELECT FROM arena_ops.classify_registered_draws(r.queue_scope_receipt::jsonb) d
                 WHERE d.action IS DISTINCT FROM 'add')

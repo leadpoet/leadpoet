@@ -752,3 +752,105 @@ def test_951_approves_dec14_part_a_fresh_c1_base_windows_in_run_order(refill):
         [2419, 60_475_000], [2175, 97_875_000], [2419, 60_475_000], [2175, 97_875_000], [2419, 60_475_000],
         [2175, 97_875_000], [2419, 60_475_000], [2175, 97_875_000], [2420, 60_500_000],
     ]  # Nemotron P8 and Qwen P8 windows, interleaved
+
+
+@pytest.fixture
+def factory(qualification_refill):
+    for version in (981, 1122, 1122):
+        install(qualification_refill, version)
+    return qualification_refill
+
+
+def test_factory_waits_for_primary_and_resumes_after_settlement(factory):
+    from psycopg2.extras import Json
+
+    p = factory
+
+    def background(name):
+        return reserve(p, name, [0], purpose="auto-refill: factory synthetic")
+
+    background("base-skills-guarded")
+    disabled = background("factory-disabled")
+    p.sql("update arena_ops.approved_scopes set enabled=false where scope_sha256=%s", (disabled,), owner=True)
+    first = background("factory-first")
+    second = background("factory-next")
+    primary = reserve(p, "normal", [0])
+    assert visit(p)["scope_sha256"] == primary
+    assert selected(p, "normal") == [[0, 0, 100]]
+    assert visit(p)["scope_sha256"] == first
+    assert selected(p, "factory-first") == [[0, 3, 100]]
+    assert not selected(p, "factory-next")
+    visit(p)
+    assert len(audits(p)) == 2
+
+    # All funded keys can afford primary. Rank 3 must not take any of them.
+    assert not claim(p, "factory-first", models=(A,), expected=A)
+    token = "sha256:" + digest("normal-token")
+    job = claim(p, "normal", models=(A,), expected=A, token=token)
+    assert job["slot"] == 0
+    assert not claim(p, "factory-first", models=(A,), expected=A)
+    p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 201)
+    assert claim(p, "factory-first", models=(A,), expected=A)["slot"] == 0
+    assert visit(p)["scope_sha256"] == second
+    assert selected(p, "factory-next") == [[0, 3, 100]]
+    assert [r[0] for r in audits(p)] == [primary, first, second]
+    assert not selected(p, "base-skills-guarded")
+    assert not selected(p, "factory-disabled")
+
+
+@pytest.mark.parametrize("scope,purpose", [
+    ("base-skills-mini-fragment-9-a135-0-2", "Mini wording"),
+    ("base-skills-mini-fragment-12-a135-2-10", "Mini wording"),
+    ("guarded", "factory: reviewed canary"),
+])
+def test_factory_guarded_release_remains_opt_in_and_replay_never_promotes(factory, scope, purpose):
+    p = factory
+    select(p, "guarded", 0, 0, 100)
+    assert claim(p, "guarded", models=(A,) * 4, expected=A)["slot"] == 0
+    raw = json.dumps(dict(json.loads(receipt("guarded", [1, 2])), scope=scope))
+    sha = approve(p, raw, purpose)
+    assert visit(p)["status"] == "reserve_needed"
+    assert selected(p, "guarded") == [[0, 0, 100]]
+
+    def operator(text, apply):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("set local role arena_queue_priority")
+            cur.execute("select arena_ops.prioritize_registered_draws(%s,%s)", (text, apply))
+            return cur.fetchone()[0]
+
+    # The one-argument form must remain a read-only preview across PG versions.
+    preview = p.sql("select arena_ops.prioritize_registered_draws(%s)", (raw,), owner=True)
+    assert preview == operator(raw, False)
+    assert preview["applied"] is False and preview["action_counts"] == {"add": 2}
+    assert selected(p, "guarded") == [[0, 0, 100]]
+    assert operator(raw, True)["changed_count"] == 2
+    assert operator(raw, True)["action_counts"] == {"already_selected": 2}
+    assert selected(p, "guarded") == [[0, 0, 100], [1, 3, 100], [2, 3, 100]]
+    assert audits(p) == [[sha, True, 2, {"add": 2}]]
+    ordinary = receipt("guarded", [3])
+    approve(p, ordinary, "independent foreground")
+    assert operator(ordinary, True)["changed_count"] == 1
+    assert selected(p, "guarded")[-1] == [3, 0, 100]
+
+
+def test_factory_uses_only_a_stranded_grant_while_primary_is_covered(factory):
+    p = factory
+    small = register(p, 3, 1, 45, proof("spare", 45))
+    primary = reserve(p, "covered", range(10))
+    later = reserve(p, "later", [0])
+    spare = register_window(p, receipt("factory-small", [0], cap=40), purpose="auto-refill: factory small")
+    assert visit(p)["scope_sha256"] == primary
+    assert visit(p)["status"] == "stalled"  # No live demand yet.
+    assert not selected(p, "factory-small")
+    active = claim(p, "covered", models=(A,) * 10, expected=A)
+    assert active["registration_id"] != small[0]
+    result = visit(p)
+    assert result["ready"] >= result["target"]
+    assert result["scope_sha256"] == spare
+    assert not selected(p, "later")
+    assert visit(p)["status"] == "covered"
+    job = claim(p, "factory-small", cost=40, models=(A,), expected=A)
+    assert job["registration_id"] == small[0]
+    # Two new starts raise the target, so the next ordinary window wins.
+    assert visit(p)["scope_sha256"] == later
+    assert selected(p, "later") == [[0, 0, 100]]

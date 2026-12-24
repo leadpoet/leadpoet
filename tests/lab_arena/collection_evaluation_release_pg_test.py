@@ -6999,8 +6999,11 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check
         operator(receipts[row["held"]["scope_sha256"]])
     assert operator(receipts[row["canary"]["scope_sha256"]])["changed_count"] == 2
     assert state(p, batch, model)["eligible_slots"] == [0, 1]
-    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s AND work_rank=3 "
-                 "AND slot IN (0,1) AND draw_cap=%s", (batch, cap), owner=True) == 2
+    # 1122 reserves rank 3 for Factory sources. The withheld-facts audit
+    # is an ordinary evaluation with its own purpose and slot ceiling.
+    rank = 0 if withheld else 3
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s AND work_rank=%s "
+                 "AND slot IN (0,1) AND draw_cap=%s", (batch, rank, cap), owner=True) == 2
     for slot in range(2):
         job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"],
                          b["budgets"], {model: route}, model)

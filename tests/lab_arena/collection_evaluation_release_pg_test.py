@@ -6102,6 +6102,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     _check_factory_wording_registration(p, claim_eval, settle_eval, advocacy=True)
     _check_sales_policy_registration(p, claim_eval, settle_eval)
     _check_sales_policy_registration(p, claim_eval, settle_eval, source_check=True)
+    _check_email_revision_registration(p, claim_eval, settle_eval)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -6813,6 +6814,86 @@ def _check_factory_wording_registration(p, claim_eval, settle_eval, *, advocacy=
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
             operator(receipts[rows[i]["held"]["scope_sha256"]])
     assert p.sql(grants_sql, owner=True) == opened
+
+def _check_email_revision_registration(p, claim_eval, settle_eval):
+    """750 starts with two slots per model. Even clean canaries do not authorize tails."""
+    from scripts import arena_rds_migration as runner
+    from scripts.collection_queue_receipts import prepare
+
+    root = Path(__file__).resolve().parents[2]
+    migration = (root / "scripts" / runner.EMAIL_REVISION).read_text()
+    assert migration.count(runner.EMAIL_REVISION_REVIEW) == 1
+    arms = (("G", "meta/muse-glimmer-1.5", "deepinfra/fp4", 13250),
+            ("M", "thinkingmachines/inkling-2-mini", "primeintellect/flex", 1750))
+    batches, receipts = [], {}
+    for wave in range(10):
+        for label, model, route, cap in arms:
+            prefix = f"E{label}{wave:02d}"
+            batch = "pool-" + sha256(("fixture-" + prefix).encode()).hexdigest()
+            row = dict(batch=batch, prefix=prefix, model=model, route=route, repeat=1)
+            for part,start,stop in (("canary",0,2),("held",2,20)):
+                obj, meta = prepare(f"base-skills-mail-{prefix.lower()}-{start}-{stop}",
+                    [[batch,i,f"{prefix}-s{i+1}",model,1,cap] for i in range(start,stop)])
+                receipts[prefix,part] = json.dumps(obj,sort_keys=True,indent=2)+"\n"
+                row[part] = dict(meta,start=start,stop=stop)
+            batches.append(row)
+    raw = json.dumps(dict(card="email-regeneration-2026-12-24",status="review_only",batches=batches),
+                     sort_keys=True,separators=(",",":")).encode()
+    candidate = migration.replace(runner.EMAIL_REVISION_REVIEW,sha256(raw).hexdigest())
+
+    def apply(data):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            runner._stage_receipts(cur,(data,),wording=True)
+            cur.execute(candidate)
+
+    def operator(key):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)",(receipts[key],))
+            return cur.fetchone()[0]
+
+    sql = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    prior = p.sql(sql,owner=True)
+    ledger = _ledger_fingerprints(p)
+    ids = [r["batch"] for r in batches]
+    with pytest.raises(p.driver.Error, match="750 review digest mismatch"):
+        apply(raw+b" ")
+    assert not _registrations(p,ids) and p.sql(sql,owner=True)==prior
+    apply(raw)
+    granted = p.sql(sql,owner=True)
+    assert len(granted)==len(prior)+40 and all(granted[k]==v for k,v in prior.items())
+    actual = _registrations(p,ids)
+    for i,r in enumerate(batches):
+        registered = actual[r["batch"]]
+        assert registered["roster"]["route_map"]=={r["model"]:r["route"]}
+        assert registered["roster"]["canary_slots"]==[0,1]
+        assert registered["batch"]["budgets"]=={r["model"]:arms[i%2][-1]}
+        for part in ("canary","held"):
+            assert granted[r[part]["scope_sha256"]]["enabled"] is (part=="canary" and i<2)
+    apply(raw)
+    assert p.sql(sql,owner=True)==granted and _ledger_fingerprints(p)==ledger
+    for key in (("EG00","held"), ("EM00","held"),("EG01","canary"), ("EM09","canary")):
+        with pytest.raises(p.driver.Error,match="receipt is not approved"):
+            operator(key)
+    for i,r in enumerate(batches[:2]):
+        bid,route,model=r["batch"],r["route"],r["model"]
+        assert operator((r["prefix"],"canary"))["changed_count"]==2
+        assert state(p,bid,model)["eligible_slots"]==[0,1]
+        b=actual[bid]["batch"]
+        for slot in range(2):
+            job=claim_eval(bid,b["harness_commit"],b["scenario_ids"],b["models"],
+                           b["budgets"],{model:route},model)
+            assert (job["slot"],job["attempt"],job["budget_microusd"])==(slot,1,arms[i][-1])
+            assert job["reward_rate_bps"]==13000
+            settle_eval(job,route,f"mail-{i}-{slot}",roster=bid,other_roster=ids[1-i],plain_refused=True)
+        assert state(p,bid,model)["eligible_slots"]==[]
+        with pytest.raises(p.driver.Error,match="receipt is not approved"):
+            operator((r["prefix"],"held"))
+    with pytest.raises(p.driver.Error,match="750 inventory or prior activity differs"):
+        apply(raw)
+    assert p.sql(sql,owner=True)==granted
+
 
 def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check=False):
     from dataclasses import asdict

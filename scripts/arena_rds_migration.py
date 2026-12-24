@@ -27,6 +27,8 @@ INSTANCE = "leadpoet-subnet-arena"
 HOST = "leadpoet-subnet-arena.cgfmio6maf8s.us-east-1.rds.amazonaws.com"
 USER = "arena_migrator"
 CONTACT_PILOT = "1046-independent-contact-pilot.sql"
+EMAIL_REVISION = "1129-register-email-revision-opening.sql"
+EMAIL_REVISION_REVIEW = "6fb75cfa6679e8e44d43ddf874a004040cce42bc0d9c764fa39923a2acc13e14"
 WORDING = "1123-register-factory-wording.sql"
 SALES_POLICY = "1127-register-sales-policy-opening.sql"
 SALES_POLICY_REVIEW = "2c17dad592bdd743d0222224c15f80769432c76fa38dddf4508ef8fb80f67417"
@@ -184,6 +186,7 @@ def main(argv=None):
     parser.add_argument("--expected-sha256")
     parser.add_argument("--contact-pilot-dir", type=Path,
                         help="Original private candidate for the disabled independent contact registration only")
+    parser.add_argument("--email-revision-review", type=Path, help="Exact private scope summary for 750 only")
     parser.add_argument("--wording-review", type=Path, help="Verified private scope summary for 633 only")
     parser.add_argument("--sales-policy-review", type=Path, help="Verified private scope summary for 700 only")
     parser.add_argument("--advocacy-review", type=Path, help="Verified private scope summary for 670 only")
@@ -197,6 +200,7 @@ def main(argv=None):
         require(not args.contact_pilot_dir or contact, "contact receipts require the contact registration")
         require(not (args.apply and contact) or args.contact_pilot_dir, "contact registration requires receipts")
         reviews = {
+            EMAIL_REVISION: (args.email_revision_review, EMAIL_REVISION_REVIEW),
             WORDING: (args.wording_review, WORDING_REVIEW),
             ADVOCACY: (args.advocacy_review, ADVOCACY_REVIEW),
             SALES_POLICY: (args.sales_policy_review, SALES_POLICY_REVIEW),

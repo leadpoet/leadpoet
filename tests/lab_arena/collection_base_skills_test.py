@@ -494,7 +494,7 @@ def _installed_private_inventory():
              (skills.LINKED_ROSTERS, 65, 20), (skills.ESCALATION_ROSTERS, 130, 20),
              (skills.CONFLICT_ROSTERS, 91, 20), (skills.AUTHORITY_ROSTERS, 39, 20),
              (skills.WORDING_ROSTERS, 4, 10), (skills.PROMISE_ROSTERS, 39, 20),
-             (skills.ADVOCACY_ROSTERS, 4, 10))
+             (skills.ADVOCACY_ROSTERS, 4, 10), (skills.EMAIL_REVISION_ROSTERS, 20, 20))
     suffix = ()
     for group, count, size in sizes:
         assert len(group) in (0, count)
@@ -1264,3 +1264,87 @@ def test_generic_roster_lanes_have_response_types():
     generic = {r.lane for r in skills.ROSTERS if type(r).parse is skills.Roster.parse
                and r.lane and r.lane != "state_repair"}
     assert generic <= skills._DOMAIN_TYPES.keys()
+
+
+def test_email_revision_authority_is_private_disjoint_and_closed(tmp_path, monkeypatch):
+    from lab_arena import ranked_campaign as ranked
+    from lab_arena.collection_vault import _base_skill_request
+
+    fields = ["recipient", "service", "subject", "body"]
+    contract = {"type": "json_schema", "json_schema": {
+        "name": "recap", "strict": True, "schema": {
+            "type": "object", "additionalProperties": False, "required": fields,
+            "properties": {name: {"type": "string"} for name in fields}}}}
+    assert digest(contract) == skills.EMAIL_REVISION_SCHEMA
+    proposed = []
+    for wave in range(10):
+        for arm, model, cap in (("G", ranked.MUSE_GLIMMER, 13250), ("M", MINI, 1750)):
+            prefix = f"E{arm}{wave:02d}"
+            requests = [dict(id=f"s{n:02}", request=dict(
+                model=model, provider=ranked.provider_policy(model), response_format=contract,
+                usage={"include": True}, max_tokens=8192, messages=[
+                    dict(role="system", content="Invented test only."),
+                    dict(role="user", content=f"Item {wave} - {n}")])) for n in range(20)]
+            data = b"".join(wire_bytes(row) + b"\n" for row in requests)
+            block = sha256(data).hexdigest()
+            folder = tmp_path / "scorecard" / block
+            folder.mkdir(parents=True)
+            (folder / "requests.jsonl").write_bytes(data)
+            proposed.append(dict(ID="base-skills-mail-" + prefix.lower(), block=block, prefix=prefix,
+                                 schemas=[digest(contract)] * 20, hashes=[digest(r["request"]) for r in requests],
+                                 model=model, cap=cap, tokens=8192, arm="ED", lane="email_revision"))
+    private = tmp_path / "test-only"
+    assert skills.email_revision_rosters(private, ()) == ()
+    private.write_bytes(wire_bytes(proposed))
+    private.chmod(0o600)
+    assert skills.email_revision_rosters(private, ()) == ()
+    monkeypatch.setattr(skills, "EMAIL_REVISION_PIN", digest(proposed))
+    private.chmod(0o644)
+    assert skills.email_revision_rosters(private, ()) == ()
+    private.chmod(0o600)
+    rosters = skills.email_revision_rosters(private, ())
+    assert len(rosters) == 20 and skills.email_revision_rosters(private, rosters[:1]) == ()
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 3000000
+    assert sum(2 * r.CAP_MICROUSD for r in rosters[:2]) == 30000
+    paths = []
+    for roster in rosters:
+        rows = roster.installed(tmp_path)
+        assert roster.manifest()["arms"][0]["reasoning"] == "default"
+        spec = roster.load(roster.manifest())
+        for start, stop in planner.windows(roster.COUNT):
+            path = tmp_path / f"{roster.ID}-{start}"
+            planner.experiment_summary(spec, f"{roster.ID}-{start}-{stop}",
+                                       slice(start, stop), roster.CAP_MICROUSD, path)
+            paths.append(path)
+        for i, row in enumerate(rows):
+            h = digest(row["request"])
+            assert _base_skill_request(rosters, roster.MODEL, h) == (
+                roster, (roster.scenario_for(i), digest(contract)))
+            assert _base_skill_request(rosters, "unknown", h) is None
+    assert review(paths)["max_spend_microusd"] == 3000000
+    assert len(paths) == 40
+    for bad in (proposed[:-1], [proposed[0]] * 20,
+                [dict(proposed[0], cap=13251), *proposed[1:]],
+                [dict(proposed[0], hashes=proposed[1]["hashes"]), *proposed[1:]],
+                [dict(proposed[0], arm="A135"), *proposed[1:]]):
+        private.write_bytes(wire_bytes(bad))
+        monkeypatch.setattr(skills, "EMAIL_REVISION_PIN", digest(bad))
+        assert skills.email_revision_rosters(private, ()) == ()
+
+    fixture = dict(recipient="Isa", service="Audit", subject="Update", body="Hello\nThank you")
+    roster = rosters[0]
+    body = roster.installed(tmp_path)[19]["request"]
+
+    def parse(doc, slot=19, request=body):
+        return roster.parse_email({"choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": json.dumps(doc)}}]}, request, slot)
+
+    assert parse(fixture) == fixture
+    for bad in (dict(fixture, body=" "), dict(fixture, service=True), dict(fixture, extra=True),
+                dict(fixture, subject="Subject\nCc"), dict(fixture, recipient="A\rB"), {}):
+        with pytest.raises(ValueError):
+            parse(bad)
+    with pytest.raises(ValueError):
+        parse(fixture, 18)
+    with pytest.raises(ValueError):
+        parse(fixture, request=dict(body, reasoning={"enabled": False}))

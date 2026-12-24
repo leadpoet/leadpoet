@@ -38,7 +38,7 @@ def test_disabled_contact_pilot(ranked_pool, tmp_path, monkeypatch):
             conn.autocommit = True
             cur.execute("SET ROLE rate_test_migrator")
             if windows is not None:
-                migration._stage_contact_receipts(cur, windows)
+                migration._stage_receipts(cur, windows)
             cur.execute(statement)
             cur.execute("SELECT to_regclass('pg_temp.ci1_receipts')")
             assert cur.fetchone() == (None,)

@@ -6096,6 +6096,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     _check_conflict_continuation(p, rows, stopped_rows, grants, opened)
     _check_conflict_flash_stop(p, rows, windows, claim_eval, settle_eval, refuse_eval)
     _check_authority_pair(p, rows, claim_eval, settle_eval)
+    _check_factory_wording_registration(p, claim_eval, settle_eval)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -6631,3 +6632,166 @@ def _check_authority_pair(p, stopped_rows, claim_eval, settle_eval):
     assert p.sql(grants, owner=True) == opened
     assert _pilot_snapshot(p, previous_ids, previous_pins) == prior
     assert p.sql(dispatch, owner=True) == immutable
+
+
+def _check_factory_wording_registration(p, claim_eval, settle_eval):
+    """Register only the four reviewed Mini wording rosters and their eight windows."""
+    from scripts import arena_rds_migration
+    from scripts.collection_queue_receipts import prepare
+
+    for version in (883, 884, 887, 981, 1122):
+        install(p, version)
+
+    root = Path(__file__).resolve().parents[2]
+    migration = (root / "scripts" / "1123-register-factory-wording.sql").read_text()
+    review_hash = arena_rds_migration.WORDING_REVIEW
+    assert migration.count(review_hash) == 1
+
+    model = "thinkingmachines/inkling-2-mini"
+    route = "primeintellect/flex"
+    rows = []
+    receipts = {}
+    batches = []
+    for number in range(9, 13):
+        prefix = f"MF{number}"
+        batch = "pool-" + sha256(f"factory-wording-{number}".encode()).hexdigest()
+        batches.append(batch)
+        row = dict(prefix=prefix, batch=batch, model=model, route=route, repeat=1)
+        for name, start, stop in (("canary", 0, 2), ("held", 2, 10)):
+            receipt, summary = prepare(
+                f"base-skills-mini-fragment-{number}-a135-{start}-{stop}",
+                [[batch, slot, f"{prefix}-s{slot + 1}", model, 1, 1000]
+                 for slot in range(start, stop)],
+            )
+            pin = summary["scope_sha256"]
+            assert pin not in receipts
+            receipts[pin] = json.dumps(receipt, sort_keys=True, indent=2) + "\n"
+            row[name] = dict(scope_sha256=pin, slot_count=stop-start,
+                             max_spend_microusd=(stop-start)*1000,
+                             start=start, stop=stop)
+        rows.append(row)
+
+    review = dict(card="mini-factory-wording-2026-12-23", status="review_only", batches=rows)
+    review_bytes = json.dumps(review, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    test_sql = migration.replace(review_hash, sha256(review_bytes).hexdigest(), 1)
+
+    def apply_review(raw, sql=test_sql):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            arena_rds_migration._stage_receipts(cur, (raw,), wording=True)
+            cur.execute(sql)
+
+    grants_sql = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    grants_before = p.sql(grants_sql, owner=True)
+    ledger_before = _ledger_fingerprints(p)
+    assert not _registrations(p, batches)
+
+    # A changed reviewed pin must fail the fixed review digest before any DDL commits.
+    bad_review = json.loads(review_bytes)
+    bad_review["batches"][0]["canary"]["scope_sha256"] = "0" * 64
+    bad_bytes = json.dumps(bad_review, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    with pytest.raises(p.driver.Error, match="633 review digest mismatch"):
+        apply_review(bad_bytes)
+    assert p.sql(grants_sql, owner=True) == grants_before
+    assert not _registrations(p, batches) and _ledger_fingerprints(p) == ledger_before
+
+    apply_review(review_bytes)
+    opened = p.sql(grants_sql, owner=True)
+    native = _registrations(p, batches)
+    assert len(opened) == len(grants_before) + 8
+    assert all(opened[key] == value for key, value in grants_before.items())
+    assert len(native) == 4
+    assert sum(opened[pin]["max_spend_microusd"] for pin in receipts) == 40_000
+    for row in rows:
+        batch, prefix = row["batch"], row["prefix"]
+        b, roster = native[batch]["batch"], native[batch]["roster"]
+        assert b["harness_commit"] == "220a85a11c8417f822994b8a8262d6d72b2f4742"
+        assert b["experiment_terms_hash"] == "sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1"
+        assert b["scenario_ids"] == [f"{prefix}-s{slot}" for slot in range(1, 11)]
+        assert b["models"] == [model] * 10 and b["prices"] == {model: 0}
+        assert b["budgets"] == roster["slot_caps"] == {model: 1000}
+        assert roster["route_map"] == {model: route} and roster["canary_slots"] == [0, 1]
+        for name in ("canary", "held"):
+            pin = row[name]["scope_sha256"]
+            grant = opened[pin]
+            assert grant["purpose"].startswith("factory: mini-factory-wording-2026-12-23 ")
+            assert grant["slot_count"] == row[name]["slot_count"]
+            assert grant["max_spend_microusd"] == row[name]["max_spend_microusd"]
+            assert grant["enabled"] is (name == "canary")
+
+    # Reapplying before any draw is a no-op for both native registrations and grants.
+    apply_review(review_bytes)
+    assert p.sql(grants_sql, owner=True) == opened
+    assert _registrations(p, batches) == native
+    assert _ledger_fingerprints(p) == ledger_before
+
+    def operator(raw, apply=True):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,%s)", (raw, apply))
+            return cur.fetchone()[0]
+
+    for row in rows:
+        for name in ("canary", "held"):
+            pin = row[name]["scope_sha256"]
+            raw = receipts[pin]
+            if name == "held":
+                with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                    operator(raw)
+                continue
+            result = operator(raw)
+            assert result["scope_sha256"] == pin
+            assert result["changed_count"] == 2 and result["action_counts"] == {"add": 2}
+            assert p.sql("SELECT jsonb_agg(jsonb_build_array(slot,work_rank,draw_cap) ORDER BY slot) "
+                         "FROM public.collection_selected_slots WHERE batch_id=%s", (row["batch"],), owner=True) \
+                == [[0, 3, 1000], [1, 3, 1000]]
+            assert state(p, row["batch"], model)["eligible_slots"] == [0, 1]
+            replay = operator(raw)
+            assert replay["changed_count"] == 0 and replay["action_counts"] == {"already_selected": 2}
+            assert p.sql("SELECT jsonb_agg(jsonb_build_array(slot,work_rank,draw_cap) ORDER BY slot) "
+                         "FROM public.collection_selected_slots WHERE batch_id=%s", (row["batch"],), owner=True) \
+                == [[0, 3, 1000], [1, 3, 1000]]
+
+    assert p.sql("SELECT count(*) FROM public.collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (batches,), owner=True) == 8
+    assert all(state(p, row["batch"], model)["eligible_slots"] == [0, 1] for row in rows)
+    with pytest.raises(p.driver.Error, match="633 inventory or prior activity differs"):
+        apply_review(review_bytes)
+    assert p.sql(grants_sql, owner=True) == opened
+    assert _registrations(p, batches) == native
+    assert p.sql("SELECT count(*) FROM public.collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (batches,), owner=True) == 8
+
+    # The fixture still has 1,000 micro-USD foreground draws. An equal-cost
+    # rank-three slot must wait even when the ordinary grant is funded.
+    b = native[batches[0]]["batch"]
+    assert claim_eval(batches[0], b["harness_commit"], b["scenario_ids"], b["models"],
+                      b["budgets"], {model: route}, model) is None
+    # In the disposable fixture leave only the outstanding higher-cost jobs
+    # ahead of these slots and enroll one smaller spare grant.
+    from tests.lab_arena.collection_rate_independent_pg_test import VARIABLE
+    from tests.lab_arena.collection_provider_credit_pg_test import proof
+
+    grant = list(p.enrollment(21, 1, 10_000, alter={"terms_sha256": VARIABLE}))
+    grant[6] = Json(dict(grant[6].adapted, ciphertext_b64="lov1.ranked-evaluation-fixture",
+                         provider_credit=proof("mini-wording", 10_000)))
+    assert p.rpc("register", *grant)["status"] == "enrolled"
+    p.sql("DELETE FROM public.collection_selected_slots s WHERE s.work_rank<3 "
+          "AND coalesce(s.draw_cap,1)<=10000 AND NOT EXISTS ("
+          "SELECT FROM public.collection_jobs j WHERE (j.batch_id,j.slot)=(s.batch_id,s.slot))", owner=True)
+    # Exercise the same governed claim, Mini dispatch and billing path as the
+    # preceding releases. Even after successful settlement no tail may run.
+    for i, batch in enumerate(batches):
+        b = native[batch]["batch"]
+        for slot in range(2):
+            job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"],
+                             b["budgets"], {model: route}, model)
+            assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, 1000)
+            assert job["reward_rate_bps"] == 13000
+            settle_eval(job, route, f"wording-{i}-{slot}", roster=batch,
+                        other_roster=batches[(i + 1) % 4], plain_refused=True)
+        assert p.sql("SELECT collection_evaluation_canary_complete_v1(%s)", (batch,), owner=True)
+        assert state(p, batch, model)["eligible_slots"] == []
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            operator(receipts[rows[i]["held"]["scope_sha256"]])
+    assert p.sql(grants_sql, owner=True) == opened

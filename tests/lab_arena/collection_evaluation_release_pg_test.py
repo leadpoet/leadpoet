@@ -6101,6 +6101,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     _check_authority_pair(p, prior, claim_eval, settle_eval, promise=True)
     _check_factory_wording_registration(p, claim_eval, settle_eval, advocacy=True)
     _check_sales_policy_registration(p, claim_eval, settle_eval)
+    _check_sales_policy_registration(p, claim_eval, settle_eval, source_check=True)
     _check_email_revision_registration(p, claim_eval, settle_eval)
 
 
@@ -6894,46 +6895,77 @@ def _check_email_revision_registration(p, claim_eval, settle_eval):
     assert p.sql(sql,owner=True)==granted
 
 
-def _check_sales_policy_registration(p, claim_eval, settle_eval):
-    from scripts import arena_rds_migration
+def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check=False):
+    from dataclasses import asdict
+    import re
+    from lab_arena import collection_base_skills as skills
+    from scripts import arena_rds_migration as migrations
     from scripts.collection_queue_receipts import prepare
 
     root = Path(__file__).resolve().parents[2]
-    migration = (root / "scripts/1127-register-sales-policy-opening.sql").read_text()
-    # Keep this fixture independent of private scope bytes.
-    import re
-    digest = re.search(r"IS DISTINCT FROM '([0-9a-f]{64})'\s*\n  THEN RAISE EXCEPTION '700 review digest mismatch'", migration)[1]
+    filename = migrations.SALES_SOURCE if source_check else migrations.SALES_POLICY
+    migration = (root / "scripts" / filename).read_text()
+    digest = migrations.SALES_SOURCE_REVIEW if source_check else migrations.SALES_POLICY_REVIEW
+    assert migration.count(digest) == 1
     source = re.search(r"source_commit constant text := '([0-9a-f]{40})'", migration)[1]
-    model, route, prefix = "thinkingmachines/inkling-2-mini", "primeintellect/flex", "MSP1"
-    batch = "pool-" + sha256(b"sales-policy-fixture").hexdigest()
+    model, route = "thinkingmachines/inkling-2-mini", "primeintellect/flex"
+    if source_check:
+        roster, = skills.SALES_SOURCE_ROSTERS
+        assert roster.SOURCE == source
+        prefix, batch, label = roster.prefix, roster.batch_id(), roster.ID
+    else:
+        prefix, label = "MSP1", "base-skills-mini-sales-policy-1-a135"
+        batch = "pool-" + sha256(b"sales-policy-fixture").hexdigest()
     row = dict(batch=batch, prefix=prefix, model=model, route=route, repeat=1)
-    receipts = {}
+    receipts, scopes = {}, []
     for name, start, stop in (("canary", 0, 2), ("held", 2, 10)):
         receipt, summary = prepare(
-            f"base-skills-mini-sales-policy-1-a135-{start}-{stop}",
+            f"{label}-{start}-{stop}",
             [[batch, slot, f"{prefix}-s{slot+1}", model, 1, 5000] for slot in range(start, stop)],
         )
         pin = summary["scope_sha256"]
         receipts[pin] = json.dumps(receipt, sort_keys=True, indent=2) + "\n"
         row[name] = dict(scope_sha256=pin, start=start, stop=stop, slot_count=stop-start,
                          max_spend_microusd=(stop-start)*5000)
-    review = dict(card="mini-sales-policy-split-2026-12-24", status="review_only", batches=[row])
+        scopes.append(dict(scope_sha256=pin, start=start, stop=stop, selected_slots=stop-start,
+                           selected_cap_microusd=(stop-start)*5000))
+    if source_check:
+        review = dict(card="mini-sales-source-check-2026-12-24", inputs="7fc4fff5da6eafbcb4a4d9bf137f8786df60e85e3026161a43605a2f35008ac9", worker=source,
+                      status="review_only", pins=asdict(roster), scopes=scopes)
+    else:
+        review = dict(card="mini-sales-policy-split-2026-12-24", status="review_only", batches=[row])
     raw = json.dumps(review, sort_keys=True, separators=(",", ":")).encode()
-    sql = migration.replace(digest, sha256(raw).hexdigest(), 1)
+    # The original 700 fixture uses a fictional unregistered batch. For
+    # 746 exercise the actual commitment, with synthetic job results only.
+    if source_check:
+        assert sha256(raw).hexdigest() == digest
+    sql = migration if source_check else migration.replace(digest, sha256(raw).hexdigest(), 1)
 
-    def apply(data):
+    def apply(data, *, script=sql):
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
             cur.execute("SET ROLE rate_test_migrator")
-            arena_rds_migration._stage_receipts(cur, (data,), wording=True)
-            cur.execute(sql)
+            migrations._stage_receipts(cur, (data,), wording=True)
+            cur.execute(script)
 
     grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
-    with pytest.raises(p.driver.Error, match="700 review digest mismatch"):
+    if source_check:
+        prior_hold = ("UPDATE arena_ops.approved_scopes SET enabled=true "
+                      "WHERE purpose='factory: mini-sales-policy-split-2026-12-24 MSP1 held';")
+        with pytest.raises(p.driver.Error, match="746 missing predecessor inventory"):
+            apply(raw, script=sql.replace("DO $register$", prior_hold + "\nDO $register$"))
+        with pytest.raises(p.driver.Error, match="746 opening drift"):
+            apply(raw, script=sql.replace("DO $release$", prior_hold + "\nDO $release$"))
+        disabled = p.sql(grants, owner=True)
+        assert all(disabled[k] == v for k, v in before.items())
+        assert len(disabled) == len(before) + 2 and all(not disabled[k]["enabled"] for k in receipts)
+        assert _ledger_fingerprints(p) == ledger
+    with pytest.raises(p.driver.Error, match="746 review digest mismatch" if source_check else "700 review digest mismatch"):
         apply(raw + b" ")
-    assert p.sql(grants, owner=True) == before
-    assert not _registrations(p, [batch]) and _ledger_fingerprints(p) == ledger
+    assert p.sql(grants, owner=True) == (disabled if source_check else before)
+    assert bool(_registrations(p, [batch])) is source_check
+    assert _ledger_fingerprints(p) == ledger
     apply(raw)
     after = p.sql(grants, owner=True)
     assert len(after) == len(before) + 2
@@ -6957,12 +6989,17 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval):
         operator(receipts[row["held"]["scope_sha256"]])
     assert operator(receipts[row["canary"]["scope_sha256"]])["changed_count"] == 2
     assert state(p, batch, model)["eligible_slots"] == [0, 1]
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s AND work_rank=3 "
+                 "AND slot IN (0,1) AND draw_cap=5000", (batch,), owner=True) == 2
     for slot in range(2):
         job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"],
                          b["budgets"], {model: route}, model)
         assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, 5000)
-        settle_eval(job, route, f"sales-policy-{slot}", roster=batch,
+        settle_eval(job, route, f"sales-policy-{prefix}-{slot}", roster=batch,
                     other_roster="unrelated", plain_refused=True)
     assert state(p, batch, model)["eligible_slots"] == []
     with pytest.raises(p.driver.Error, match="inventory or prior activity differs"):
         apply(raw)
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        operator(receipts[row["held"]["scope_sha256"]])
+    assert p.sql(grants, owner=True) == after

@@ -494,7 +494,7 @@ def _installed_private_inventory():
              (skills.LINKED_ROSTERS, 65, 20), (skills.ESCALATION_ROSTERS, 130, 20),
              (skills.CONFLICT_ROSTERS, 91, 20), (skills.AUTHORITY_ROSTERS, 39, 20),
              (skills.WORDING_ROSTERS, 4, 10), (skills.PROMISE_ROSTERS, 39, 20),
-             (skills.ADVOCACY_ROSTERS, 4, 10))
+             (skills.ADVOCACY_ROSTERS, 4, 10), (skills.WITHHELD_ROSTERS, 1, 10))
     suffix = ()
     for group, count, size in sizes:
         assert len(group) in (0, count)
@@ -1264,3 +1264,35 @@ def test_generic_roster_lanes_have_response_types():
     generic = {r.lane for r in skills.ROSTERS if type(r).parse is skills.Roster.parse
                and r.lane and r.lane != "state_repair"}
     assert generic <= skills._DOMAIN_TYPES.keys()
+
+def test_withheld_audit_only(tmp_path):
+    from lab_arena import collection_vault as vault
+
+    (r,) = skills.WITHHELD_ROSTERS
+    assert (r.ID, r.prefix, r.COUNT, r.arm, r.lane) == (
+        "base-skills-withheld-wf135-a134", "WF135", 10, "A134", "withheld")
+    assert (r.MAX_TOKENS, r.CAP_MICROUSD, r.ROUTES) == (32768, 5200, {MINI: "primeintellect/flex"})
+    assert r.batch_id() == "pool-5d62f997ff2e69135444662352e1efd68812a80ee955c9709415bd2bca3c4ae0"
+    assert r.manifest()["arms"][0]["reasoning"] == "default"
+    assert r.manifest()["revisions"][MINI] == MINI + "-20261120"
+    assert len(set(r.slot_schemas)) == 3
+    assert r._matches_reasoning({})
+    for key in ("reasoning", "reasoning_effort", "include_reasoning"):
+        assert not r._matches_reasoning({key: None})
+    for i, h in enumerate(r.hashes):
+        assert vault._base_skill_request(skills.ROSTERS, MINI, h) == (r, (r.scenario_for(i), r.schema_for(i)))
+    assert vault._base_skill_request(skills.ROSTERS, MINI, "0" * 64) is None
+    spec = load_experiment(r.manifest(), "")
+    windows = [(a, b, planner.plan(spec, a)) for a, b in planner.windows(r.COUNT)]
+    assert [(a, b, w["scope_sha256"], w["selected_cap_microusd"]) for a, b, w in windows] == [
+        (0, 2, "0aeb9e0cd4de110f7090929654dab26bb3d481cbf1df4e6127b351cb43dc7c6e", 10400),
+        (2, 10, "a588adc34ce6f5654f1683b09547e843cc5afd8dfb46843c92bd748532e2bdd6", 41600),
+    ]
+    def parse(raw):
+        return r.parse({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": raw}}]})
+    for answer in (dict(lookup="field", decision=""), dict(lookup="", decision="hold")):
+        assert parse(json.dumps(answer)) == answer
+    for bad in ('{"lookup":"a","decision":"b"}', '{"lookup":" ", "decision":""}',
+                '{"lookup":"a","lookup":"b","decision":""}', '{"lookup":"","decision":1}', '{}'):
+        with pytest.raises(ValueError):
+            parse(bad)

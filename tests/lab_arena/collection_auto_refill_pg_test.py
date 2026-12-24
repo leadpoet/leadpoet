@@ -818,7 +818,11 @@ def test_factory_guarded_release_remains_opt_in_and_replay_never_promotes(factor
             cur.execute("select arena_ops.prioritize_registered_draws(%s,%s)", (text, apply))
             return cur.fetchone()[0]
 
-    assert operator(raw, False)["action_counts"] == {"add": 2}
+    # The one-argument form must remain a read-only preview across PG versions.
+    preview = p.sql("select arena_ops.prioritize_registered_draws(%s)", (raw,), owner=True)
+    assert preview == operator(raw, False)
+    assert preview["applied"] is False and preview["action_counts"] == {"add": 2}
+    assert selected(p, "guarded") == [[0, 0, 100]]
     assert operator(raw, True)["changed_count"] == 2
     assert operator(raw, True)["action_counts"] == {"already_selected": 2}
     assert selected(p, "guarded") == [[0, 0, 100], [1, 3, 100], [2, 3, 100]]

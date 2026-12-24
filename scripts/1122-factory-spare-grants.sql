@@ -30,7 +30,9 @@ BEGIN
      'a2b9b489b54bee112c82161bdc3f6504419badc4a2088d1dfd86aad6db4ee691',
      'f3a52c3c1bb2b8f299d39a8fd401f52ae4ff306dccde5821d2bbd1f707897fb5')
   LOOP
-    SELECT pg_get_functiondef(fn),to_jsonb(p)-'prosrc' INTO STRICT definition,attrs
+    -- PG15/16 include the SQL text offset in the parsed default. Compare
+    -- the complete rendered definition (including defaults) and all other attributes.
+    SELECT pg_get_functiondef(fn),to_jsonb(p)-'prosrc'-'proargdefaults' INTO STRICT definition,attrs
       FROM pg_proc p WHERE p.oid=fn AND p.proowner='lab_arena_owner'::regrole
         AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog'];
     IF EXISTS (SELECT FROM pg_proc p WHERE p.oid=fn AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=revised)
@@ -99,7 +101,8 @@ BEGIN
       definition:=replace(definition,$old$SELECT r.batch_id,r.slot,0,r.cap$old$,$new$SELECT r.batch_id,r.slot,CASE WHEN reserve.background THEN 3 ELSE 0 END,r.cap$new$);
     END IF;
     EXECUTE definition;
-    IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=fn AND to_jsonb(p)-'prosrc'=attrs
+    IF pg_get_functiondef(fn) IS DISTINCT FROM definition OR NOT EXISTS (
+       SELECT FROM pg_proc p WHERE p.oid=fn AND to_jsonb(p)-'prosrc'-'proargdefaults'=attrs
        AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=revised)
     THEN RAISE EXCEPTION 'Factory queue body or authority changed in %',fn; END IF;
   END LOOP;

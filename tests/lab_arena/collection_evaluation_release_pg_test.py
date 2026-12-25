@@ -7199,7 +7199,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
                              ("1151-open-sales-luna-wave1-remainder.sql", "1152-open-sales-luna-waves-2-3.sql"))
     _check_sales_arm_opening(p, claim_eval, settle_eval, "Astra", "1150-register-sales-astra-opening.sql",
                              "openai/gpt-6.3-astra", "openai", 384369,
-                             ("1153-open-sales-astra-wave1-remainder.sql", "1154-open-sales-astra-waves-2-3.sql"))
+                             ("1155-open-sales-astra-wave1-remainder.sql", "1156-open-sales-astra-waves-2-3.sql"))
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -7493,10 +7493,31 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     enabled = lambda: {k for k, v in p.sql(grants, owner=True).items() if v["enabled"]}
     ids = lambda waves: {s for r in rows if r["wave"] in waves for s in r["scopes"]}
     was, ledger = enabled(), _ledger_fingerprints(p)
-    with pytest.raises(p.driver.Error, match="need wave 1 finished|open windows differ"):
+
+    def refused(body, message, change=None, args=()):
+        """Break one fact in a transaction that always rolls back, so only its own guard can answer."""
+        body = re.sub(r"(?m)^(BEGIN|COMMIT);$", "", body)
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            if change:
+                cur.execute(change, args)
+                assert cur.rowcount > 0
+            with pytest.raises(p.driver.Error, match=message):
+                cur.execute(body)
+            conn.rollback()
+
+    unpin = lambda body: re.sub(r"DISTINCT FROM '[0-9a-f]{64}'", f"DISTINCT FROM '{'0' * 64}'", body)
+    flip = "UPDATE arena_ops.approved_scopes SET enabled=NOT enabled WHERE scope_sha256=%s"
+    first = next(r for r in rows if r["wave"] == 1 and len(r["scopes"]) > 1)
+    second = next(r for r in rows if r["wave"] == 2)
+    refused(rest, "wave 1 open windows differ", flip, (first["scopes"][0],))
+    refused(rest, "wave 1 open windows differ", flip, (second["scopes"][0],))
+    refused(rest, "wave 1 open windows differ", flip + " OR scope_sha256=%s",
+            (first["scopes"][0], second["scopes"][0]))
+    with pytest.raises(p.driver.Error, match="open windows differ"):
         migrate(later)
     with pytest.raises(p.driver.Error, match="windows differ"):
-        migrate(re.sub(r"DISTINCT FROM '[0-9a-f]{64}'", f"DISTINCT FROM '{'0' * 64}'", rest))
+        migrate(unpin(rest))
     unpaid = next(r["bid"] for r in rows if r["wave"] == 2)
     with pytest.raises(p.driver.Error, match="every opening pair"):
         migrate(rest.replace(next(r["bid"] for r in rows if r["wave"] == 1), unpaid))
@@ -7525,9 +7546,19 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     # One cut reply is under the 5% limit. A stricter limit refuses the same ledger.
     with pytest.raises(p.driver.Error, match="need wave 1 finished"):
         migrate(later.replace("status='accepted')>95", "status='accepted')>99"))
+    one = [r["bid"] for r in rows if r["wave"] == 1]
+    pick = "(SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s) AND status='{}' LIMIT 1)"
+    refused(unpin(later), "waves 2 and 3 windows differ")
+    refused(later, "open windows differ", flip, (first["scopes"][1],))
+    refused(later, "need wave 1 finished",
+            "DELETE FROM public.collection_call_receipts WHERE job_id=" + pick.format("accepted"), (one,))
+    refused(later, "need wave 1 finished",
+            "INSERT INTO public.collection_unsettled_standing_calls(job_id,request_id) SELECT "
+            + pick.format("accepted") + ",'eval-0'", (one,))
     ledger = _ledger_fingerprints(p)
     migrate(later)
     migrate(later)
+    migrate(rest)
     assert enabled() - was == ids({1, 2, 3}) - opening and _ledger_fingerprints(p) == ledger
     assert choose(receipts[unpaid, 0])["changed_count"] == 2
 

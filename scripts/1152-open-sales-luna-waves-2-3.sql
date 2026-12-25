@@ -28,6 +28,9 @@ BEGIN
    WHERE starts_with(purpose,arm) AND NOT purpose LIKE '%) wave 1 depth %';
   IF pinned IS DISTINCT FROM '5a82b75619f0d4b4bf5c2d2fb09effd686578f20850c8dc23a044251dca0615b'
   THEN RAISE EXCEPTION 'Sales Luna waves 2 and 3 windows differ'; END IF;
+  -- Rerunning after these windows open changes nothing.
+  IF NOT EXISTS (SELECT FROM arena_ops.approved_scopes WHERE scope_sha256=ANY(targets) AND NOT enabled)
+  THEN RETURN; END IF;
   -- Windows that must already be open, and no others.
   IF (SELECT count(*) FROM arena_ops.approved_scopes
        WHERE starts_with(purpose,arm) AND enabled AND NOT scope_sha256=ANY(targets))<>12
@@ -47,6 +50,6 @@ BEGIN
 
   UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256=ANY(targets) AND NOT enabled;
   GET DIAGNOSTICS changed=ROW_COUNT;
-  IF changed NOT IN (0,59) THEN RAISE EXCEPTION 'Sales Luna waves 2 and 3 partial release'; END IF;
+  IF changed<>59 THEN RAISE EXCEPTION 'Sales Luna waves 2 and 3 partial release'; END IF;
 END $release$;
 COMMIT;

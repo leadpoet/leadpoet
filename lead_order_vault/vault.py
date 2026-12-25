@@ -126,6 +126,14 @@ _EVALUATION_REQUIRED_FIELDS = frozenset({"model", "messages", "max_tokens", "usa
 # Anthropic raises any reasoning budget to 1,024 tokens. Reasoning that is on
 # needs a request limit above that floor, so no provider has to raise it.
 MIN_EVALUATION_REASONING_OUTPUT_TOKENS = 1025
+# The only evaluation chats that may send ``zdr: false``: these exact models, each on its one route. No
+# provider lists zero retention for either, and theirs may keep a request for up to 30 days. They must say
+# so. Training use stays denied, and every other model and route must send ``zdr: true``. Owner-approved
+# December 25, 2026 for fictional evaluation cases. The vault cannot see that; the gateway must enforce it.
+EVALUATION_RETENTION_ROUTES = {
+    "anthropic/claude-opus-5.6": "google-vertex/global",
+    "anthropic/claude-fable-5.2": "google-vertex/global",
+}
 
 
 class VaultError(Exception):
@@ -235,6 +243,10 @@ def _evaluation_response_format(value) -> bool:
     return value is not None and provider_inference.strict_response_format(value)
 
 
+def _requires_zero_retention(model: str, route: str) -> bool:
+    return EVALUATION_RETENTION_ROUTES.get(model) != route
+
+
 def check_evaluation_body(parsed, wire_bytes: int) -> None:
     """Raise one of EVALUATION_BODY_ERRORS unless the vault forwards this body.
 
@@ -277,7 +289,7 @@ def check_evaluation_body(parsed, wire_bytes: int) -> None:
         or not isinstance(policy.get("only"), list)
         or len(policy["only"]) != 1
         or not isinstance(policy["only"][0], str)
-        or policy.get("zdr") is not True
+        or policy.get("zdr") is not _requires_zero_retention(parsed["model"], policy["only"][0])
         or policy.get("allow_fallbacks") is not False
         or policy.get("data_collection") != "deny"
         or policy.get("require_parameters") is not True

@@ -7195,9 +7195,11 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     _check_paired_opening(p, claim_eval, settle_eval, study="audience")
     _check_facility_opening(p, claim_eval, settle_eval)
     _check_sales_arm_opening(p, claim_eval, settle_eval, "Luna", "1147-register-sales-luna-opening.sql",
-                             "openai/gpt-6-luna", "azure", 7521)
+                             "openai/gpt-6-luna", "azure", 7521,
+                             ("1151-open-sales-luna-wave1-remainder.sql", "1152-open-sales-luna-waves-2-3.sql"))
     _check_sales_arm_opening(p, claim_eval, settle_eval, "Astra", "1150-register-sales-astra-opening.sql",
-                             "openai/gpt-6.3-astra", "openai", 384369)
+                             "openai/gpt-6.3-astra", "openai", 384369,
+                             ("1153-open-sales-astra-wave1-remainder.sql", "1154-open-sales-astra-waves-2-3.sql"))
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -7376,7 +7378,9 @@ def _check_facility_opening(p, claim_eval, settle_eval):
     assert p.sql(grants, owner=True) == expected
 
 
-def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model, route, cap):
+def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model, route, cap, releases):
+    import re
+
     from lab_arena.collection_sales_index import LATER_ARMS
     from scripts.collection_queue_receipts import prepare
     from scripts.collection_scorecard import windows
@@ -7483,6 +7487,49 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
         choose(receipts[wave2, 0])
     with pytest.raises(p.driver.Error, match="prior activity"):
         migrate(script)
+
+    # The rest of wave 1 opens only after all five pairs. Waves 2 and 3 need all of wave 1.
+    rest, later = ((Path(__file__).resolve().parents[2] / "scripts" / name).read_text() for name in releases)
+    enabled = lambda: {k for k, v in p.sql(grants, owner=True).items() if v["enabled"]}
+    ids = lambda waves: {s for r in rows if r["wave"] in waves for s in r["scopes"]}
+    was, ledger = enabled(), _ledger_fingerprints(p)
+    with pytest.raises(p.driver.Error, match="need wave 1 finished|open windows differ"):
+        migrate(later)
+    with pytest.raises(p.driver.Error, match="windows differ"):
+        migrate(re.sub(r"DISTINCT FROM '[0-9a-f]{64}'", f"DISTINCT FROM '{'0' * 64}'", rest))
+    unpaid = next(r["bid"] for r in rows if r["wave"] == 2)
+    with pytest.raises(p.driver.Error, match="every opening pair"):
+        migrate(rest.replace(next(r["bid"] for r in rows if r["wave"] == 1), unpaid))
+    assert enabled() == was
+    migrate(rest)
+    migrate(rest)
+    assert enabled() - was == ids({1}) - opening and _ledger_fingerprints(p) == ledger
+    with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+        migrate(later)
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        choose(receipts[unpaid, 0])
+    for r in (row for row in rows if row["wave"] == 1):
+        b = _registrations(p, [r["bid"]])[r["bid"]]["batch"]
+        for part, (start, stop) in enumerate(windows(r["slots"])):
+            if part == 0:
+                continue
+            assert choose(receipts[r["bid"], part])["changed_count"] == stop - start
+            for slot in range(start, stop):
+                job = claim_eval(r["bid"], b["harness_commit"], b["scenario_ids"], b["models"],
+                                 b["budgets"], {model: route}, model)
+                assert (job["slot"], job["attempt"]) == (slot, 1)
+                with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+                    migrate(later)
+                settle_eval(job, route, f"{tag}-rest-{r['depth']}-{slot}", roster=r["bid"], other_roster="unrelated",
+                            length_stop=(r["depth"], slot) == (1, start) and part == 1)
+    # One cut reply is under the 5% limit. A stricter limit refuses the same ledger.
+    with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+        migrate(later.replace("status='accepted')>95", "status='accepted')>99"))
+    ledger = _ledger_fingerprints(p)
+    migrate(later)
+    migrate(later)
+    assert enabled() - was == ids({1, 2, 3}) - opening and _ledger_fingerprints(p) == ledger
+    assert choose(receipts[unpaid, 0])["changed_count"] == 2
 
 
 def _check_precedence_opening(p, batches, grants, operator, block=0):

@@ -288,3 +288,21 @@ def test_added_skills_require_the_frozen_default_mini_roster(tmp_path, monkeypat
     with pytest.raises(ValueError):
         _consume(monkeypatch, _document(fake), calls)
     assert not calls
+
+
+@pytest.mark.parametrize("model,route,named", [
+    (ranked_campaign.ASTRA, "openai", True), (ranked_campaign.LUNA, "azure", False)])
+def test_sales_wire_selects_the_retention_roster_from_its_registered_batch(monkeypatch, model, route, named):
+    from lab_arena import collection_sales_workflows
+
+    roster = SimpleNamespace(MODEL=model, hashes=["3" * 64], ROUTES={model: route}, MAX_TOKENS=8192, schema_hash="4" * 64)
+    owned = {"scenario_id": "Sales1000w1d1-s1", "batch_id": "pool-" + "5" * 64}
+    monkeypatch.setattr(collection_sales_workflows, "gateway_claim", lambda document: owned)
+    document, calls, seen = dict(_document(roster), roster="caller-label"), [], []
+    with pytest.raises(ValueError, match="standing_vault_invalid"):
+        _consume(monkeypatch, document, calls, seen)
+    assert not seen and not calls
+
+    result = _consume(monkeypatch, _document(roster), calls, seen)
+    assert result["authorized"] is True and calls[0][1]["p_batch"] == owned["batch_id"]
+    assert [kwargs.get("roster") for _, kwargs in seen] == [owned["batch_id"] if named else None]

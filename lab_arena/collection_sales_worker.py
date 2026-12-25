@@ -116,6 +116,9 @@ def execute(
     from lab_arena.collection_workflow import store_artifact
 
     spec = study.offer(spec.raw)
+    if ranked.ASTRA in spec.routes and callable(pricing):
+        # Astra's OpenAI route is admitted only under this registered batch's own allowance.
+        pricing = partial(pricing, roster=spec.batch_id)
     client = collection_vault.client()
     job, prices = claim_at_current_price(
         partial(intake.claim_pool, spec, spec.raw["source"]), pricing, before_claim=before_claim

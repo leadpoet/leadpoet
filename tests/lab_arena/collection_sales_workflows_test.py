@@ -241,3 +241,38 @@ def test_later_arm_keeps_its_own_study_and_binding(tmp_path, monkeypatch):
     (linked / root.name).symlink_to(root)
     with pytest.raises(ValueError, match="invalid sales arm"):
         sales.installed(linked, model)
+
+
+def test_only_the_astra_arm_sends_a_reasoning_setting():
+    turn = dict(schema=dict(type="object", properties={"count": {"type": "integer"}}, required=["count"],
+                            additionalProperties=False))
+    messages = [dict(role="system", content="A toy game."), dict(role="user", content="Choose.")]
+
+    def arm(model, **extra):
+        return dict(model=model, revision=ranked.REVISIONS[model], policy=ranked.provider_policy(model), **extra)
+
+    low = {"effort": "low", "exclude": False}
+    body = sales._body(arm(ranked.ASTRA, reasoning=low), messages, turn, 0)
+    assert body["reasoning"] == low and body["provider"]["only"] == ["openai"]
+    assert "reasoning" not in sales._body(arm(ranked.LUNA), messages, turn, 0)
+    for bad in (arm(ranked.ASTRA), arm(ranked.ASTRA, reasoning={"effort": "high", "exclude": False}),
+                arm(ranked.LUNA, reasoning=low)):
+        with pytest.raises(ValueError, match="reasoning drift"):
+            sales._body(bad, messages, turn, 0)
+
+
+@pytest.mark.parametrize("model,named", [(ranked.ASTRA, True), (ranked.LUNA, False)])
+def test_worker_names_the_retention_roster_only_for_astra(monkeypatch, model, named):
+    from types import SimpleNamespace
+    from lab_arena import collection_prices, collection_sales_worker as worker, collection_vault
+
+    spec = SimpleNamespace(raw={"source": "s"}, routes={model: "route"}, batch_id="pool-registered")
+    seen = []
+    monkeypatch.setattr(collection_vault, "client", lambda: None)
+    monkeypatch.setattr(collection_prices, "claim_at_current_price",
+                        lambda claim, pricing, before_claim: (pricing(model), (None, None))[1])
+    study = SimpleNamespace(offer=lambda raw: spec)
+    intake = SimpleNamespace(claim_pool=lambda *a, **kw: None)
+    assert worker.execute(spec, study, intake, None, None, None, lambda m, **kw: seen.append((m, kw)),
+                          None, None, None, None) == 0
+    assert seen == [(model, {"roster": "pool-registered"} if named else {})]

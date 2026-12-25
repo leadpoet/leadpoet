@@ -75,6 +75,19 @@ ASTRA_SAFETY_RETENTION_ROSTERS = frozenset({
 })
 
 
+SALES_ASTRA_ROUTES = {"openai/gpt-6.3-astra": "openai"}
+
+
+def sales_astra_roster(roster):
+    """Whether `roster` is one of the registered Astra batches of the fictional Sales 1000 cases.
+
+    Approved by Gavin on December 25 for this evaluation only, on OpenAI, with no training use. Each
+    batch digest pins its exact cases, model, route and output limit, so no other roster can match.
+    """
+    from lab_arena.collection_sales_index import LATER_ARMS
+    return any(roster in LATER_ARMS.get(model, {}) for model in SALES_ASTRA_ROUTES)
+
+
 def safety_retention_allowed(roster, routes, model, *, correction=False):
     """Whether `model` on `routes` falls under the named allowance for `roster`; False for anything else."""
     if correction or not isinstance(roster, str):
@@ -93,6 +106,9 @@ def safety_retention_allowed(roster, routes, model, *, correction=False):
         return (model == ranked_campaign.ASTRA and astra.MODEL == model
                 and astra.MODEL in astra.ROUTES and dict(routes) == astra.ROUTES
                 and astra.MAX_TOKENS == 32768 and astra.manifest().get("mode") == "live")
+    if sales_astra_roster(roster):
+        # At most 38,912 input tokens on the fifth turn, far below the 272k long-context tier.
+        return model in SALES_ASTRA_ROUTES and dict(routes) == SALES_ASTRA_ROUTES
     if SAFETY_RETENTION_ROSTERS.get(roster) != model:
         return False
     from lab_arena import collection_p_panel_spec as p_spec
@@ -245,7 +261,7 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
                 # keep the native reserve at the approved base/cache-write ceiling for this route only.
                 pricing.pop("overrides", None)
             if model == ranked_campaign.ASTRA and model in allowed:
-                # Astra's only override starts above every input in its four
+                # Astra's only override starts above every input in its
                 # frozen rosters. The native reserve therefore uses the base
                 # $8/$40 per-million ceiling for these exact, hash-bound slots.
                 pricing.pop("overrides", None)

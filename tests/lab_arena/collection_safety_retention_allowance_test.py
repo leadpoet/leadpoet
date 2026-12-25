@@ -138,6 +138,44 @@ def test_only_the_four_frozen_astra_rosters_may_use_the_named_tier(monkeypatch):
                                                    ranked_campaign.ASTRA)
 
 
+def test_only_registered_sales_astra_batches_may_use_the_named_tier(monkeypatch):
+    """Approved December 25 for the fictional Sales 1000 cases on OpenAI only."""
+    from lab_arena.collection_sales_index import BATCHES, LATER_ARMS
+
+    astra = ranked_campaign.ASTRA
+    routes = {astra: "openai"}
+    pins = LATER_ARMS[astra]
+    assert prices.SALES_ASTRA_ROUTES == routes and len(pins) == 15
+    assert {b for b in BATCHES if prices.sales_astra_roster(b)} == pins.keys()
+    for roster in pins:
+        assert prices.safety_retention_allowed(roster, routes, astra)
+        assert not prices.safety_retention_allowed(roster, routes, astra, correction=True)
+        for other in ({astra: "azure"}, {astra: "openai/fast"}, {**routes, SOL: "openai"}):
+            assert not prices.safety_retention_allowed(roster, other, astra)
+        assert not prices.safety_retention_allowed(roster, OPENAI_ROUTES, SOL)
+    roster = next(iter(pins))
+    luna = next(iter(LATER_ARMS[ranked_campaign.LUNA]))
+    table = endpoint_prices(routes, models=[astra], roster=roster, open_url=_catalog(True, models=routes))
+    assert table["safety_retention"] == {"roster": roster, "models": [astra]}
+    assert table["models"][astra]["completion"] == "0.00004"
+    for other in (None, luna, roster + "x"):
+        with pytest.raises(CatalogError, match="strict zero-retention"):
+            endpoint_prices(routes, models=[astra], roster=other, open_url=_catalog(True, models=routes))
+    with pytest.raises(CatalogError, match="strict zero-retention"):
+        endpoint_prices(routes, models=[astra], roster=roster, open_url=_catalog(None, models=routes))
+
+    seen = []
+    monkeypatch.setattr(collection_vault, "endpoint_prices",
+                        lambda r, **kw: seen.append((r, kw)) or {"models": {astra: {"prompt": "0"}}})
+    collection_vault.route_prices.cache_clear()
+    assert collection_vault.route_prices(astra, "openai", 1, roster=roster, scorecard=True) == {"prompt": "0"}
+    assert seen == [(routes, {"models": [astra], "roster": roster})]
+    for args, kwargs in (((astra, "azure", 1), {}), ((SOL, "openai", 1), {}), ((astra, "openai", 1), {"standing": True})):
+        with pytest.raises(ValueError, match="invalid_route"):
+            collection_vault.route_prices(*args, roster=roster, **kwargs)
+    collection_vault.route_prices.cache_clear()
+
+
 @pytest.mark.parametrize("roster", spec.SOL_STAGES)
 def test_the_allowance_admits_sols_safety_retention_endpoint_on_its_rosters(roster):
     routes = spec.stage_routes(roster)

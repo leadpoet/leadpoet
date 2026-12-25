@@ -6,7 +6,8 @@
   "kms_contract": "0x2f83172a49584c017f2b256f0fb2dca14126ba9c",
   "kms_root_public_key": "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721",
   "next_compose_hashes": [
-    "102e8f97243eda0e343380d95cc9de1e4c08da4f3a3c29039bbeb3880170e351"
+    "102e8f97243eda0e343380d95cc9de1e4c08da4f3a3c29039bbeb3880170e351",
+    "189bade73150305119578f4a8c844f4913ee0bb7cdfe9c42670a32dc91de736a"
   ],
   "os_image_hash": "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623",
   "url": "https://ce60d7b49d8871a2a1277fc5835704434145bb15-8080s.dstack-base-prod5.phala.network",

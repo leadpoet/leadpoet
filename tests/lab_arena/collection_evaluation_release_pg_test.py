@@ -7428,11 +7428,14 @@ def _check_precedence_opening(p, batches, grants, operator, block=0):
         migrate(release)
 
 
-def _check_audience_opening(p, batches, grants, operator, *, mini_only=False):
+def _check_audience_opening(p, batches, grants, operator, *, block=0):
     import re
 
-    filename = ("1144-approve-audience-mini-only.sql" if mini_only
-                else "1138-approve-audience-paired-opening.sql")
+    mini_only = block > 0
+    size = 1 if block >= 2 else 2
+    filename = ("1138-approve-audience-paired-opening.sql",
+                "1144-approve-audience-mini-only.sql",
+                "1148-approve-mini-scope-02-held.sql")[block]
     release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
@@ -7447,11 +7450,11 @@ def _check_audience_opening(p, batches, grants, operator, *, mini_only=False):
     # Only substitute the two offline fixture batches and the signed bills
     # created above. The production commitments must not accept the fixtures.
     keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", release)
-    assert len(keys) == len(set(keys)) == 8
+    assert len(keys) == len(set(keys)) == size * 4
     held = set()
-    for i, batch in enumerate(batches[:2]):
+    for i, batch in enumerate(batches[:size]):
         bid, first, more, signed = keys[4*i:4*i+4]
-        assert batch["prefix"] in (("ASM01", "ASN01") if mini_only else ("ASM00", "ASN00"))
+        assert batch["prefix"] == f"AS{'MN'[i]}{block:02d}"
         a, b = batch["canary"]["scope_sha256"], batch["held"]["scope_sha256"]
         if not mini_only or i == 0:
             held.add(b)
@@ -7466,7 +7469,7 @@ def _check_audience_opening(p, batches, grants, operator, *, mini_only=False):
         release, count = re.subn(f"'{signed}', [0-9]+, [0-9]+", f"'{receipt_set}', 80, 104", release)
         assert count == 1
 
-    # A failure on the last arm rolls back the first.
+    # A bad receipt must roll back every change.
     with pytest.raises(p.driver.Error, match="signed evidence, bill or target differs"):
         migrate(release.replace(receipt_set, "0" * 64))
     assert p.sql(grants, owner=True) == before
@@ -7479,8 +7482,8 @@ def _check_audience_opening(p, batches, grants, operator, *, mini_only=False):
         assert operator((batch["prefix"], "held"))["changed_count"] == 18
         assert state(p, batch["batch"], batch["model"])["eligible_slots"] == list(range(2, 20))
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
-        operator(("ASM02" if mini_only else "ASM01", "canary"))
-    if mini_only:
+        operator((f"ASM{block+1:02d}", "canary"))
+    if block == 1:
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
             operator(("ASN01", "held"))
         assert state(p, batches[1]["batch"], batches[1]["model"])["eligible_slots"] == []
@@ -7489,18 +7492,18 @@ def _check_audience_opening(p, batches, grants, operator, *, mini_only=False):
 
 
 
-def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, study, *, third=False):
+def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, study, *, block=1):
     import re
 
-    size = 3 if study == "precedence" else 2
-    name = ("1140-approve-second-precedence-pairs.sql" if size == 3
-            else "1142-approve-second-audience-pairs.sql")
-    if third:
-        if study == "precedence":
-            name = "1143-approve-precedence-third-pairs.sql"
-        else:
-            size = 1
-            name = "1146-approve-audience-third-mini-pair.sql"
+    if study == "precedence":
+        size = 3
+        name = ("1140-approve-second-precedence-pairs.sql",
+                "1143-approve-precedence-third-pairs.sql",
+                "1147-approve-precedence-03-canary.sql")[block-1]
+    else:
+        size = 2 if block == 1 else 1
+        name = ("1142-approve-second-audience-pairs.sql",
+                "1146-approve-audience-third-mini-pair.sql")[block-1]
     script = (Path(__file__).resolve().parents[2] / "scripts" / name).read_text()
     keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", script)
     assert len(set(keys)) == len(keys) == size * 7
@@ -7532,7 +7535,7 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
             job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
                              b["budgets"], {model: row["route"]}, model)
             assert job["slot"] == slot
-            settle_eval(job, row["route"], f"{study}-{third}-later-{i}-{slot}", roster=bid,
+            settle_eval(job, row["route"], f"{study}-{block}-later-{i}-{slot}", roster=bid,
                         other_roster="unrelated", plain_refused=True)
         records = p.sql("SELECT jsonb_agg(d.receipt::text ORDER BY j.slot) FROM collection_jobs j "
                         "JOIN collection_vault_dispatches d USING(job_id) WHERE j.batch_id=%s",
@@ -7559,10 +7562,11 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
     with pytest.raises(p.driver.Error, match="next scope or activity differs"):
         migrate(script)
 
-    if third and study == "audience":
+    if block == 3:
+        return
+    if block >= 2 and study == "audience":
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
             operator(("ASN02", "canary"))
-        return
     for i, row in enumerate(batches[size:2*size]):
         bid, model = row["batch"], row["model"]
         b = _registrations(p, [bid])[bid]["batch"]
@@ -7570,13 +7574,12 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
             job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
                              b["budgets"], {model: row["route"]}, model)
             assert (job["slot"], job["attempt"]) == (slot, 1)
-            settle_eval(job, row["route"], f"{study}-{third}-pair-{i}-{slot}", roster=bid,
+            settle_eval(job, row["route"], f"{study}-{block}-pair-{i}-{slot}", roster=bid,
                         other_roster="unrelated", plain_refused=True)
-    if third:
-        _check_precedence_opening(p, batches[3:9], grants, operator, block=2)
-    elif study == "precedence":
-        _check_precedence_opening(p, batches[3:9], grants, operator, block=1)
-        _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, third=True)
+    if study == "precedence":
+        _check_precedence_opening(p, batches[3:9], grants, operator, block=block)
+        _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, block=block+1)
     else:
-        _check_audience_opening(p, batches[2:], grants, operator, mini_only=True)
-        _check_second_block(p, batches[2::2], grants, operator, claim_eval, settle_eval, study, third=True)
+        _check_audience_opening(p, batches[size:], grants, operator, block=block)
+        if block == 1:
+            _check_second_block(p, batches[2::2], grants, operator, claim_eval, settle_eval, study, block=2)

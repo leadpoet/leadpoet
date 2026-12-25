@@ -552,7 +552,8 @@ def test_the_vault_forwards_a_kept_request_only_when_the_gateway_approves_exactl
     assert _authorize(vault, payload=body) is False
     assert claims[0]["zero_retention"] is False
     # A gateway that never heard of the field, or answers anything else, approves nothing.
-    for answer in (_echo_ack, approve(zero_retention=True), approve(zero_retention=None), {"authorized": False}):
+    for answer in (_echo_ack, approve(zero_retention=True), approve(zero_retention=None),
+                   approve(zero_retention=0), {"authorized": False}):
         vault, claims = _vault(answer)
         with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
             _authorize(vault, payload=body)

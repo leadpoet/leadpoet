@@ -772,6 +772,8 @@ class Vault:
             expected.update(request_binding, **retention)
             if not isinstance(answer, Mapping) or any(answer.get(key) != value for key, value in expected.items()):
                 raise ValueError
+            if retention and answer["zero_retention"] is not False:  # 0 == False
+                raise ValueError
             if request_binding:
                 return {"observe_credit": answer.get("observe_credit") is True, **request_binding}
             return answer.get("observe_credit") is True

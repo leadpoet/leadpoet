@@ -265,11 +265,12 @@ def test_the_real_vault_and_gateway_agree_on_a_kept_request(tmp_path, monkeypatc
                             additionalProperties=False))
     reasoning = {"reasoning": sales.LOW_REASONING} if model in sales.LOW_REASONING_ARMS else {}
     raw = ranked.wire_bytes(dict(
-        cases=[dict(id=str(i), wave=1 + i % 3, turns=[dict(turn, user=f"Pick {i}.")]) for i in range(1000)],
+        cases=[dict(id=str(i), wave=1 + i % 3, turns=[dict(turn, user=f"Pick {i}."), dict(turn, user="Again.")])
+               for i in range(1000)],
         assignments={model: [f"{model}-{i}" for i in range(1000)]}, system="A toy game.", suite="toy"))
     plan = ranked.wire_bytes(dict(suite_sha256="toy", arms=[dict(
         model=model, revision=ranked.REVISIONS[model], policy=sales.policy(model),
-        per_turn_provider_microusd=[400000], **reasoning)]))
+        per_turn_provider_microusd=[400000, 400000], **reasoning)]))
     monkeypatch.setattr(sales, "ARMS", {model: (sha256(raw).hexdigest(), sha256(plan).hexdigest())})
     root = tmp_path / f"sales-1000-dev1-{model.split('/')[1]}"
     root.mkdir(mode=0o700)
@@ -298,7 +299,7 @@ def test_the_real_vault_and_gateway_agree_on_a_kept_request(tmp_path, monkeypatc
         vault = object.__new__(Vault)
         vault.boot_id, vault._standing_decision = "boot", decide
         scope = dict(namespace=sales.vault.EVALUATION_NAMESPACE, purpose=sales.vault.EVALUATION_PURPOSE,
-                     job="job", lease="lease", request="eval-0")
+                     job="job", lease="lease", request=f"eval-{len(body['messages']) // 2 - 1}")
         return Vault._authorize_standing(vault, scope, "POST", urlsplit("/api/v1/chat/completions"),
                                          ranked.wire_bytes(body), "sealed",
                                          SimpleNamespace(provider="openrouter", miner_hotkey="miner"))
@@ -307,6 +308,11 @@ def test_the_real_vault_and_gateway_agree_on_a_kept_request(tmp_path, monkeypatc
     body = study.next_body(key, wave=1, job=dict(study._slots[key], reward_rate_bps=13000), exchanges=[], identity=None)
     assert body["provider"]["zdr"] is False
     assert send(body) is False and spent == [model] and claims[0]["zero_retention"] is False
+    # A follow-up turn asks again and is approved again.
+    follow = [*body["messages"], dict(role="assistant", content='{"count":1}'), dict(role="user", content="Again.")]
+    assert send(sales._body(study._arms[model], follow, turn, 1))["observe_credit"] is False
+    assert claims[1]["request"] == "eval-1" and claims[1]["zero_retention"] is False
+    spent.pop()
     # Claiming zero retention, changed text and an unregistered request are all refused before any reservation.
     for wrong in ({**body, "provider": {**body["provider"], "zdr": True}},
                   {**body, "max_tokens": 4096},

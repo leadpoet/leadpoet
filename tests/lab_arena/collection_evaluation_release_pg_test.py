@@ -7203,7 +7203,8 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     for label, number, wave, model, route, cap in (
             ("Kimi", 1157, 1160, "moonshotai/kimi-k3.1-pro", "deepinfra/bf16", 99226),
             ("GLM", 1158, 1162, "z-ai/glm-5.4", "primeintellect", 45540),
-            ("Mistral", 1159, 1164, "mistralai/mistral-5-flash", "mistral/zdr", 3165)):
+            ("Mistral", 1159, 1164, "mistralai/mistral-5-flash", "mistral/zdr", 3165),
+            ("Sol", 1170, 1171, "openai/gpt-6.2-sol", "openai", 150406)):
         tag = label.lower()
         _check_sales_arm_opening(p, claim_eval, settle_eval, label, f"{number}-register-sales-{tag}-opening.sql",
                                  model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",

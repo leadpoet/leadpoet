@@ -146,7 +146,7 @@ def test_only_registered_sales_astra_batches_may_use_the_named_tier(monkeypatch)
     routes = {astra: "openai"}
     pins = LATER_ARMS[astra]
     assert prices.SALES_ASTRA_ROUTES == routes and len(pins) == 15
-    assert {b for b in BATCHES if prices.sales_astra_roster(b)} == pins.keys()
+    assert {b for b in BATCHES if prices.sales_safety_routes(b) == routes} == pins.keys()
     for roster in pins:
         assert prices.safety_retention_allowed(roster, routes, astra)
         assert not prices.safety_retention_allowed(roster, routes, astra, correction=True)
@@ -171,6 +171,43 @@ def test_only_registered_sales_astra_batches_may_use_the_named_tier(monkeypatch)
     assert collection_vault.route_prices(astra, "openai", 1, roster=roster, scorecard=True) == {"prompt": "0"}
     assert seen == [(routes, {"models": [astra], "roster": roster})]
     for args, kwargs in (((astra, "azure", 1), {}), ((SOL, "openai", 1), {}), ((astra, "openai", 1), {"standing": True})):
+        with pytest.raises(ValueError, match="invalid_route"):
+            collection_vault.route_prices(*args, roster=roster, **kwargs)
+    collection_vault.route_prices.cache_clear()
+
+
+def test_only_registered_sales_sol_batches_may_use_the_named_tier(monkeypatch):
+    """Approved December 25, separately from Astra, for the fictional Sales 1000 cases on OpenAI only."""
+    from lab_arena.collection_sales_index import BATCHES, LATER_ARMS
+
+    astra = ranked_campaign.ASTRA
+    pins = LATER_ARMS[SOL]
+    assert prices.SALES_SOL_ROUTES == OPENAI_ROUTES == {SOL: "openai"} and len(pins) == 15
+    assert {b for b in BATCHES if prices.sales_safety_routes(b) == OPENAI_ROUTES} == pins.keys()
+    # Every Sales batch outside the two named arms stays strict.
+    assert {b for b in BATCHES if prices.sales_safety_routes(b)} == pins.keys() | LATER_ARMS[astra].keys()
+    for roster in pins:
+        assert prices.safety_retention_allowed(roster, OPENAI_ROUTES, SOL)
+        assert not prices.safety_retention_allowed(roster, OPENAI_ROUTES, SOL, correction=True)
+        for other in (SOL_ROUTES, {SOL: "openai/fast"}, {**OPENAI_ROUTES, astra: "openai"}):
+            assert not prices.safety_retention_allowed(roster, other, SOL)
+        assert not prices.safety_retention_allowed(roster, {astra: "openai"}, astra)
+    roster = next(iter(pins))
+    table = endpoint_prices(OPENAI_ROUTES, models=[SOL], roster=roster, open_url=_catalog(True, models=OPENAI_ROUTES))
+    assert table["safety_retention"] == {"roster": roster, "models": [SOL]}
+    for other in (None, next(iter(LATER_ARMS[astra])), next(iter(LATER_ARMS[ranked_campaign.LUNA])), roster + "x"):
+        with pytest.raises(CatalogError, match="strict zero-retention"):
+            endpoint_prices(OPENAI_ROUTES, models=[SOL], roster=other, open_url=_catalog(True, models=OPENAI_ROUTES))
+    with pytest.raises(CatalogError, match="strict zero-retention"):
+        endpoint_prices(OPENAI_ROUTES, models=[SOL], roster=roster, open_url=_catalog(None, models=OPENAI_ROUTES))
+
+    seen = []
+    monkeypatch.setattr(collection_vault, "endpoint_prices",
+                        lambda r, **kw: seen.append((r, kw)) or {"models": {SOL: {"prompt": "0"}}})
+    collection_vault.route_prices.cache_clear()
+    assert collection_vault.route_prices(SOL, "openai", 1, roster=roster, scorecard=True) == {"prompt": "0"}
+    assert seen == [(OPENAI_ROUTES, {"models": [SOL], "roster": roster})]
+    for args, kwargs in (((SOL, "azure", 1), {}), ((astra, "openai", 1), {}), ((SOL, "openai", 1), {"standing": True})):
         with pytest.raises(ValueError, match="invalid_route"):
             collection_vault.route_prices(*args, roster=roster, **kwargs)
     collection_vault.route_prices.cache_clear()

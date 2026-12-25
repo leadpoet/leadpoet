@@ -7,6 +7,7 @@ import json
 
 from lab_arena import broker, ranked_campaign as ranked
 from lab_arena.collection_pool import job_reward_rate
+from lab_arena.collection_prices import SALES_SOL_ROUTES
 from lead_order_vault import trust, vault
 from lead_order_vault.envelope import RECEIPT_SCHEMA
 
@@ -40,10 +41,20 @@ ARMS = {
         "689fa3198602d15e91aa5816f31ecbfbd7413c382eeafdfd1aea0a123bae77bb",
         "8430e9a82dfffd1391dbdf76f265b90d3893eba6360d350124c2aaf0c7556c1e",
     ),
+    ranked.SOL: (
+        "8997edf72319e0ddd97d628c01567c3b2367def40c9b30abb529be186f175dfe",
+        "152e14cf12025e2cfbc155bf9509dee5f66b605e8625f796948e34c45282692a",
+    ),
 }
 
 
 ASTRA_REASONING = {"effort": "low", "exclude": False}
+
+
+def policy(model):
+    """The provider block an arm sends. Only Sol leaves its default route, for its Sales 1000 allowance."""
+    base = ranked.provider_policy(model)
+    return {**base, "only": [SALES_SOL_ROUTES[model]]} if model in SALES_SOL_ROUTES else base
 
 
 def _require(ok, reason):
@@ -91,12 +102,12 @@ def _continues(turn, text):
 def _body(arm, messages, turn, index):
     model = arm["model"]
     _require(
-        arm["revision"] == ranked.REVISIONS[model] and arm["policy"] == ranked.provider_policy(model),
+        arm["revision"] == ranked.REVISIONS[model] and arm["policy"] == policy(model),
         "sales endpoint drift",
     )
     body = dict(
         model=model,
-        provider=ranked.provider_policy(model),
+        provider=policy(model),
         usage={"include": True},
         max_tokens=8192,
         messages=list(messages),

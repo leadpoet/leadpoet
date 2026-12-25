@@ -2,8 +2,8 @@
 -- templates d5907caa5964495bb5ecc4d84db7e157be662f5f43fc614b291bc6e127b079c3
 -- design    c9e517345a14022fe609bbf9d5563e21ff44d62bfa0f1ef111b492721c356643
 -- Fifteen batches, 1,000 slots, 71 exact windows. Open only the five wave-1 pairs (10 slots).
--- Apply only after the vault build with EVALUATION_RETENTION_ROUTES is activated. An older vault refuses
--- these requests, and each slot has one attempt, so an early draw would close its batch for good.
+-- Apply only after both the gateway and the vault build that carry zero_retention in their claim are live.
+-- With either one older, these requests are refused, and each slot has one attempt, so an early draw would close its batch for good.
 -- This neither selects slots nor claims or dispatches jobs. Earlier Sales rows stay untouched.
 BEGIN;
 SET LOCAL search_path=pg_catalog;

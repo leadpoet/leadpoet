@@ -67,7 +67,8 @@ LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
 def policy(model):
     """The provider block an arm sends. Only Sol leaves its default route, for its Sales 1000 allowance.
 
-    Opus 5.6 and Fable 5.2 have no zero-retention provider, and the vault accepts them only when they say so.
+    Opus 5.6 and Fable 5.2 have no zero-retention provider. Their requests say so, and the vault forwards
+    them only once ``check_claim`` has approved that. Another such model needs only a gateway registration.
     """
     retained = next((routes for routes in ranked.SALES_RETAINED_ROUTES if model in routes), None)
     if retained is not None:
@@ -365,10 +366,12 @@ class SalesWorkflows:
             response_schema_sha256="sha256:" + ranked.digest(body["response_format"]),
             initial_messages_sha256="sha256:" + ranked.digest(messages[:2]),
             **prefix,
+            **({} if body["provider"]["zdr"] else {"zero_retention": False}),
         )
         _require(
             not (set(claim) - set(expected))
-            & {"previous_transcript_prefix_sha256", "previous_assistant_content_sha256", "research_responses"}
+            & {"previous_transcript_prefix_sha256", "previous_assistant_content_sha256", "research_responses",
+               "zero_retention"}
             and ranked.digest({k: claim.get(k) for k in expected}) == ranked.digest(expected),
             "sales claim differs from registered wire",
         )

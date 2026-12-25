@@ -218,13 +218,13 @@ def test_only_registered_sales_sol_batches_may_use_the_named_tier(monkeypatch):
 def test_only_registered_sales_batches_may_use_a_model_no_provider_lists_as_zero_retention(monkeypatch, model):
     """Approved December 25 for the fictional Sales 1000 cases: one exact Google route per model."""
     from lab_arena.collection_sales_index import BATCHES, LATER_ARMS
-    from lead_order_vault.vault import EVALUATION_RETENTION_ROUTES
 
     google = "google-vertex/global"
     routes = {model: google}
     other_model, = {ranked_campaign.OPUS_56, ranked_campaign.FABLE} - {model}
-    # The vault and the gateway name the same models and routes.
-    assert {m: r for one in ranked_campaign.SALES_RETAINED_ROUTES for m, r in one.items()} == EVALUATION_RETENTION_ROUTES
+    # The vault names no model, so this list is the whole approval. Extend it only with a new approval.
+    assert ranked_campaign.SALES_RETAINED_ROUTES == (
+        {ranked_campaign.OPUS_56: google}, {ranked_campaign.FABLE: google})
     pins = LATER_ARMS[model]
     assert len(pins) == 15 and {b for b in BATCHES if prices.sales_safety_routes(b) == routes} == pins.keys()
     for roster in pins:

@@ -7427,10 +7427,12 @@ def _check_precedence_opening(p, batches, grants, operator, second=False):
         migrate(release)
 
 
-def _check_audience_opening(p, batches, grants, operator):
+def _check_audience_opening(p, batches, grants, operator, *, mini_only=False):
     import re
 
-    release = (Path(__file__).resolve().parents[2] / "scripts/1138-approve-audience-paired-opening.sql").read_text()
+    filename = ("1144-approve-audience-mini-only.sql" if mini_only
+                else "1138-approve-audience-paired-opening.sql")
+    release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
 
@@ -7448,9 +7450,10 @@ def _check_audience_opening(p, batches, grants, operator):
     held = set()
     for i, batch in enumerate(batches[:2]):
         bid, first, more, signed = keys[4*i:4*i+4]
-        assert batch["prefix"] in ("ASM00", "ASN00")
+        assert batch["prefix"] in (("ASM01", "ASN01") if mini_only else ("ASM00", "ASN00"))
         a, b = batch["canary"]["scope_sha256"], batch["held"]["scope_sha256"]
-        held.add(b)
+        if not mini_only or i == 0:
+            held.add(b)
         receipts = p.sql(
             "SELECT jsonb_agg(jsonb_build_array(d.receipt::text,r.cost_microusd,j.price_microusd) ORDER BY j.slot) "
             "FROM collection_jobs j JOIN collection_vault_dispatches d USING(job_id) "
@@ -7470,23 +7473,30 @@ def _check_audience_opening(p, batches, grants, operator):
     migrate(release)
     assert p.sql(grants, owner=True) == {k: dict(v, enabled=True) if k in held else v for k, v in before.items()}
     assert _ledger_fingerprints(p) == ledger
-    for batch in batches[:2]:
+    for batch in batches[:1 if mini_only else 2]:
         assert state(p, batch["batch"], batch["model"])["eligible_slots"] == []
         assert operator((batch["prefix"], "held"))["changed_count"] == 18
         assert state(p, batch["batch"], batch["model"])["eligible_slots"] == list(range(2, 20))
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
-        operator(("ASM01", "canary"))
+        operator(("ASM02" if mini_only else "ASM01", "canary"))
+    if mini_only:
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            operator(("ASN01", "held"))
+        assert state(p, batches[1]["batch"], batches[1]["model"])["eligible_slots"] == []
     with pytest.raises(p.driver.Error, match="757 requires only the original opening"):
         migrate(release)
 
 
 
-def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, study):
+def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, study, *, third=False):
     import re
 
     size = 3 if study == "precedence" else 2
     name = ("1140-approve-second-precedence-pairs.sql" if size == 3
             else "1142-approve-second-audience-pairs.sql")
+    if third:
+        assert study == "precedence"
+        name = "1143-approve-precedence-third-pairs.sql"
     script = (Path(__file__).resolve().parents[2] / "scripts" / name).read_text()
     keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", script)
     assert len(set(keys)) == len(keys) == size * 7
@@ -7518,7 +7528,7 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
             job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
                              b["budgets"], {model: row["route"]}, model)
             assert job["slot"] == slot
-            settle_eval(job, row["route"], f"{study}-later-{i}-{slot}", roster=bid,
+            settle_eval(job, row["route"], f"{study}-{third}-later-{i}-{slot}", roster=bid,
                         other_roster="unrelated", plain_refused=True)
         records = p.sql("SELECT jsonb_agg(d.receipt::text ORDER BY j.slot) FROM collection_jobs j "
                         "JOIN collection_vault_dispatches d USING(job_id) WHERE j.batch_id=%s",
@@ -7545,14 +7555,19 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
     with pytest.raises(p.driver.Error, match="next scope or activity differs"):
         migrate(script)
 
+    if third:
+        return
+    for i, row in enumerate(batches[size:2*size]):
+        bid, model = row["batch"], row["model"]
+        b = _registrations(p, [bid])[bid]["batch"]
+        for slot in range(2):
+            job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
+                             b["budgets"], {model: row["route"]}, model)
+            assert (job["slot"], job["attempt"]) == (slot, 1)
+            settle_eval(job, row["route"], f"{study}-second-{i}-{slot}", roster=bid,
+                        other_roster="unrelated", plain_refused=True)
     if study == "precedence":
-        for i, row in enumerate(batches[3:6]):
-            bid, model = row["batch"], row["model"]
-            b = _registrations(p, [bid])[bid]["batch"]
-            for slot in range(2):
-                job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
-                                 b["budgets"], {model: row["route"]}, model)
-                assert (job["slot"], job["attempt"]) == (slot, 1)
-                settle_eval(job, row["route"], f"precedence-second-{i}-{slot}", roster=bid,
-                            other_roster="unrelated", plain_refused=True)
         _check_precedence_opening(p, batches[3:9], grants, operator, second=True)
+        _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, third=True)
+    else:
+        _check_audience_opening(p, batches[2:], grants, operator, mini_only=True)

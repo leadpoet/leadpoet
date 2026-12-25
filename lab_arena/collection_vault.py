@@ -377,6 +377,7 @@ def consume(database, document, caller):
             "response_schema_sha256",
             "initial_messages_sha256",
             "assistant_history",
+            "zero_retention",
             "previous_transcript_prefix_sha256",
             "previous_assistant_content_sha256",
         }
@@ -450,6 +451,10 @@ def consume(database, document, caller):
             scorecard = base_skill[0]
         from lab_arena.collection_sales_workflows import gateway_claim
         sales = gateway_claim(document)
+        # The vault asks before it lets a provider keep a request. Only a registered request whose own
+        # frozen provider block says so is approved; gateway_claim has just rebuilt and compared it.
+        if "zero_retention" in document and (document["zero_retention"] is not False or sales is None):
+            raise ValueError("standing_vault_retention_not_approved")
         if sales is not None:
             if research_responses or base_skill:
                 raise ValueError("standing_vault_invalid_evaluation_policy")
@@ -834,6 +839,7 @@ def consume(database, document, caller):
                     "namespace", "purpose", "job", "lease", "request", "model", "route", "limits",
                     "tokens", "response_schema_sha256", "initial_messages_sha256",
                     "previous_transcript_prefix_sha256", "previous_assistant_content_sha256",
+                    "zero_retention",
                 )
                 if field in document
             },

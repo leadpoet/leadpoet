@@ -34,8 +34,8 @@ ARMS = {
         "1560a22fa451863f95961d7e2aa25ce55cec76665b2ef8613316c4f4cf6e1b13",
     ),
     ranked.GLM_54: (
-        "c7a41561816ba6f4a657459ae9a271ccebd0b35e17cf50c5f991673a01b4b53a",
-        "12b187cc53b2f829a914359e5153eeb29e35d8c8ff73385e9047f2fe5bc7d59d",
+        "b1ac7dfbf69f3458eab34b417a3376af3beaf020680122d473e06476dd58d562",
+        "49364a7eeddebd96a51bb8c142d10e00053d7b623cf157a9f23ec262b8ec2cfa",
     ),
     ranked.MISTRAL_5_FLASH: (
         "689fa3198602d15e91aa5816f31ecbfbd7413c382eeafdfd1aea0a123bae77bb",
@@ -55,6 +55,10 @@ ARMS = {
     ),
 }
 
+# GLM 5.4's first registration stopped at its opening pairs: the gateway could not price its route and refused all
+# ten before sending. Its second registration has new assignments and batches, so it reads its own folder.
+ATTEMPTS = {ranked.GLM_54: "-2"}
+
 
 LOW_REASONING = {"effort": "low", "exclude": False}
 LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
@@ -63,7 +67,8 @@ LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
 def policy(model):
     """The provider block an arm sends. Only Sol leaves its default route, for its Sales 1000 allowance.
 
-    Opus 5.6 and Fable 5.2 have no zero-retention provider, and the vault accepts them only when they say so.
+    Opus 5.6 and Fable 5.2 have no zero-retention provider. Their requests say so, and the vault forwards
+    them only once ``check_claim`` has approved that. Another such model needs only a gateway registration.
     """
     retained = next((routes for routes in ranked.SALES_RETAINED_ROUTES if model in routes), None)
     if retained is not None:
@@ -361,10 +366,12 @@ class SalesWorkflows:
             response_schema_sha256="sha256:" + ranked.digest(body["response_format"]),
             initial_messages_sha256="sha256:" + ranked.digest(messages[:2]),
             **prefix,
+            **({} if body["provider"]["zdr"] else {"zero_retention": False}),
         )
         _require(
             not (set(claim) - set(expected))
-            & {"previous_transcript_prefix_sha256", "previous_assistant_content_sha256", "research_responses"}
+            & {"previous_transcript_prefix_sha256", "previous_assistant_content_sha256", "research_responses",
+               "zero_retention"}
             and ranked.digest({k: claim.get(k) for k in expected}) == ranked.digest(expected),
             "sales claim differs from registered wire",
         )
@@ -411,7 +418,7 @@ def arm_of(batches):
 def _arm_folder(inputs, model):
     from pathlib import Path
 
-    return Path(inputs) / f"{SCHEMA}-{model.split('/')[1]}"
+    return Path(inputs) / f"{SCHEMA}-{model.split('/')[1]}{ATTEMPTS.get(model, '')}"
 
 
 def installed(inputs, arm=None):

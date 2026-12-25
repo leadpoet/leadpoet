@@ -223,7 +223,7 @@ P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
 SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES,
                     INKLING_SMALL: ALL_ROUTES[INKLING_SMALL], INTELLECT_4: "primeintellect/mxfp8",
                     MUSE_GLIMMER: "deepinfra/fp4", MISTRAL_5_FLASH: "mistral/zdr",
-                    MISTRAL_5_NANO: "mistral/zdr", ASTRA: "openai"}
+                    MISTRAL_5_NANO: "mistral/zdr", ASTRA: "openai", **P_PANEL_GLM_ROUTES}
 SALES_WRITING_QWEN_ROUTE = "coreweave/fp8"
 SALES_BASETEN_ROUTES = {KIMI_K31_PRO: "baseten/fp8"}
 EVALUATION_ROUTE_SETS = (

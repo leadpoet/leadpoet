@@ -7216,6 +7216,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     for label, number, wave, model, route, cap in (
             ("Kimi", 1157, 1160, "moonshotai/kimi-k3.1-pro", "deepinfra/bf16", 99226),
             ("GLM", 1158, 1162, "z-ai/glm-5.4", "primeintellect", 45540),
+            ("GLM2", 1179, 1180, "z-ai/glm-5.4", "primeintellect", 45540),
             ("Mistral", 1159, 1164, "mistralai/mistral-5-flash", "mistral/zdr", 3165),
             ("Sol", 1170, 1171, "openai/gpt-6.2-sol", "openai", 150406),
             ("Opus", 1173, 1174, "anthropic/claude-opus-5.6", "google-vertex/global", 192185),
@@ -7405,7 +7406,7 @@ def _check_facility_opening(p, claim_eval, settle_eval):
 def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model, route, cap, releases):
     import re
 
-    from lab_arena.collection_sales_index import LATER_ARMS
+    from lab_arena.collection_sales_index import LATER_ARMS, STOPPED_GLM
     from scripts.collection_queue_receipts import prepare
     from scripts.collection_scorecard import windows
     from tests.lab_arena.collection_standing_pool_pg_test import digest
@@ -7413,7 +7414,7 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     script = (Path(__file__).resolve().parents[2] / "scripts" / migration).read_text()
     rows = _read_rows(script, "$pins$")
     tag = label.lower()
-    assert {r["bid"]: r["slots"] for r in rows} == LATER_ARMS[model]
+    assert {r["bid"]: r["slots"] for r in rows} == (STOPPED_GLM if label == "GLM" else LATER_ARMS[model])
     receipts, opening = {}, set()
     for r in rows:
         for part, (start, stop) in enumerate(windows(r["slots"])):

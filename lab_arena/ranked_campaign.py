@@ -35,7 +35,7 @@ MINIMAX_M3 = "minimax/minimax-m3"
 GLM_53_FLASH = "z-ai/glm-5.3-flash"
 LUNA = "openai/gpt-6-luna"
 # No provider lists zero retention for these two. They run only in their own Sales 1000 batches
-# (collection_prices.SALES_RETAINED_ROUTES), so provider_policy, which always demands it, has no route for them.
+# (SALES_RETAINED_ROUTES), so provider_policy, which always demands it, has no route for them.
 OPUS_56 = "anthropic/claude-opus-5.6"
 FABLE = "anthropic/claude-fable-5.2"
 SALES_RETAINED_ROUTES = ({OPUS_56: "google-vertex/global"}, {FABLE: "google-vertex/global"})

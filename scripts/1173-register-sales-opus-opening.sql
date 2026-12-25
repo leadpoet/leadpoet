@@ -2,6 +2,8 @@
 -- templates 3beb1424cdb35df1f5bb7527cb2dd4be86dcf768169bc2207ce0001d4be832fe
 -- design    e7fbf4280094ee583a053f225170ebf64c6eb41ab917c092eb057259422e1767
 -- Fifteen batches, 1,000 slots, 71 exact windows. Open only the five wave-1 pairs (10 slots).
+-- Apply only after the vault build with EVALUATION_RETENTION_ROUTES is activated. An older vault refuses
+-- these requests, and each slot has one attempt, so an early draw would close its batch for good.
 -- This neither selects slots nor claims or dispatches jobs. Earlier Sales rows stay untouched.
 BEGIN;
 SET LOCAL search_path=pg_catalog;

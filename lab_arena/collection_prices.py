@@ -237,7 +237,8 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
         if not ranked_eval_routes and (correction or model in CORRECTION_TEACHERS):
             _teacher_permission(model, route, revisions[model], endpoint, open_url)
         if ranked_eval_routes:
-            # _pinned_endpoint joined this exact endpoint to the separate strict ZDR inventory.
+            # _pinned_endpoint joined this exact endpoint to the separate strict ZDR inventory, except for the
+            # SALES_RETAINED_ROUTES pairs, which no provider lists there.
             try:
                 ranked_campaign.validate_catalog(model, endpoint, route)
             except ValueError as exc:

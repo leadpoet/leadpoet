@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
 
 from cryptography.hazmat.primitives import hashes
@@ -158,6 +159,31 @@ class Store:
 
     def get_optional_bounded(self, ref, limit):
         return self.kept.get(ref)
+
+
+def test_one_selection_may_hold_both_studies(study, tmp_path, monkeypatch):
+    """The readiness probe checks each batch against its own study, and still refuses any other mix."""
+    first, other = study[1], "fresh-other-832"
+    templates, design = bundle(waves=(20, 4), limit=10240)
+    design = design.replace(b"SalesFreshToy", b"SalesFreshOther")
+    entry, _, _ = prepare.pin(other, SOURCE, templates, design)
+    monkeypatch.setitem(sales.STUDIES, other, entry)
+    monkeypatch.setattr(index, "BATCHES", index.BATCHES | entry["batches"])
+    root = tmp_path / other
+    root.mkdir(mode=0o700)
+    for name, data in (("templates.json", templates), ("design.json", design)):
+        (root / name).write_bytes(data)
+        (root / name).chmod(0o600)
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "lab_arena").symlink_to(Path(sales.__file__).parent)
+    monkeypatch.setattr(ready, "_live_release", lambda: (release, "a" * 40))
+    monkeypatch.setattr(ready, "_check_export_reader", lambda *a: None)
+    ids = [next(iter(first["batches"])), *entry["batches"]]
+    proof = ready.probe_local(ids, staged=False)
+    assert proof["reservations_checked"] == sum((first["batches"] | entry["batches"])[b] for b in ids)
+    with pytest.raises(ValueError, match="separately"):
+        ready.probe_local([*ids, next(iter(index.PILOT))], staged=False)
 
 
 def test_the_export_checks_every_signature_and_keeps_failed_jobs(study):

@@ -11,12 +11,12 @@ SELECT pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0));
 SELECT pg_advisory_xact_lock(hashtextextended('collection_refill:finney:71',0));
 SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
 
-CREATE TEMP TABLE eval_1148_acl ON COMMIT DROP AS
+CREATE TEMP TABLE eval_1150_acl ON COMMIT DROP AS
  SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
  FROM pg_namespace WHERE nspname='public';
 GRANT CREATE ON SCHEMA public TO lab_arena_owner;
 
-CREATE TEMP TABLE eval_1148_windows (
+CREATE TEMP TABLE eval_1150_windows (
   scope_sha256 text PRIMARY KEY CHECK(scope_sha256 ~ '^[0-9a-f]{64}$'),
   batch_id text NOT NULL, purpose text NOT NULL, slot_count integer NOT NULL,
   max_spend_microusd bigint NOT NULL, opening boolean NOT NULL
@@ -75,7 +75,7 @@ BEGIN
     caps:=jsonb_build_object(model_id,r.cap);
     SELECT jsonb_agg(prefix||i::text ORDER BY i),jsonb_agg(model_id ORDER BY i)
       INTO scenarios,models_list FROM generate_series(1,r.slots) slots(i);
-    INSERT INTO pg_temp.eval_1148_windows
+    INSERT INTO pg_temp.eval_1150_windows
       SELECT id,r.bid,format('Sales 1000 Astra (sales-1000-astra-2026-12-25) wave %s depth %s part %s',r.wave,r.depth,i),
              w.n,r.cap*w.n,r.wave=1 AND i=1
         FROM unnest(r.scopes) WITH ORDINALITY AS a(id,i)
@@ -105,21 +105,21 @@ BEGIN
   END LOOP;
   IF (SELECT count(DISTINCT v) FROM unnest(names) v)<>15 OR slots_total<>1000
      OR calls_total<>1846 OR budget<>790162546
-     OR (SELECT (count(*),sum(slot_count),sum(max_spend_microusd)) FROM pg_temp.eval_1148_windows)
+     OR (SELECT (count(*),sum(slot_count),sum(max_spend_microusd)) FROM pg_temp.eval_1150_windows)
         IS DISTINCT FROM (71::bigint,1000::bigint,790162546::numeric)
-     OR (SELECT (count(*),sum(slot_count)) FROM pg_temp.eval_1148_windows WHERE opening)
+     OR (SELECT (count(*),sum(slot_count)) FROM pg_temp.eval_1150_windows WHERE opening)
         IS DISTINCT FROM (5::bigint,10::bigint)
      OR EXISTS (SELECT FROM public.collection_selected_slots WHERE batch_id=ANY(names))
      OR EXISTS (SELECT FROM public.collection_jobs WHERE batch_id=ANY(names))
      OR EXISTS (SELECT FROM public.collection_standing_route_slots
                  WHERE source_batch=ANY(names) OR successor_batch=ANY(names))
-     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1148_windows USING(scope_sha256))
+     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1150_windows USING(scope_sha256))
   THEN RAISE EXCEPTION 'Sales Astra totals differ or prior activity exists'; END IF;
 
   INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled)
-    SELECT scope_sha256,purpose,slot_count,max_spend_microusd,false FROM pg_temp.eval_1148_windows
+    SELECT scope_sha256,purpose,slot_count,max_spend_microusd,false FROM pg_temp.eval_1150_windows
     ON CONFLICT (scope_sha256) DO NOTHING;
-  IF EXISTS (SELECT FROM pg_temp.eval_1148_windows w LEFT JOIN arena_ops.approved_scopes a USING(scope_sha256)
+  IF EXISTS (SELECT FROM pg_temp.eval_1150_windows w LEFT JOIN arena_ops.approved_scopes a USING(scope_sha256)
               WHERE (a.purpose,a.slot_count,a.max_spend_microusd)
                     IS DISTINCT FROM (w.purpose,w.slot_count,w.max_spend_microusd)
                  OR (a.enabled AND NOT w.opening))
@@ -179,7 +179,7 @@ END $register$;
 DO $restore_acl$
 DECLARE state record;
 BEGIN
- SELECT * INTO STRICT state FROM eval_1148_acl;
+ SELECT * INTO STRICT state FROM eval_1150_acl;
  IF NOT state.had_create THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
  IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM state.nspacl THEN
    RAISE EXCEPTION 'public schema privileges changed';
@@ -204,17 +204,17 @@ DO $open$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.collection_jobs'::regclass
                   AND conname='collection_synthetic_key_scope' AND contype='c' AND convalidated)
-     OR EXISTS (SELECT FROM public.collection_selected_slots JOIN pg_temp.eval_1148_windows USING(batch_id))
-     OR EXISTS (SELECT FROM public.collection_jobs JOIN pg_temp.eval_1148_windows USING(batch_id))
-     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1148_windows USING(scope_sha256))
+     OR EXISTS (SELECT FROM public.collection_selected_slots JOIN pg_temp.eval_1150_windows USING(batch_id))
+     OR EXISTS (SELECT FROM public.collection_jobs JOIN pg_temp.eval_1150_windows USING(batch_id))
+     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1150_windows USING(scope_sha256))
   THEN RAISE EXCEPTION 'Sales Astra opening drift or prior activity'; END IF;
-  UPDATE arena_ops.approved_scopes a SET enabled=true FROM pg_temp.eval_1148_windows w
+  UPDATE arena_ops.approved_scopes a SET enabled=true FROM pg_temp.eval_1150_windows w
    WHERE a.scope_sha256=w.scope_sha256 AND w.opening AND NOT a.enabled;
-  IF (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1148_windows w USING(scope_sha256)
+  IF (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1150_windows w USING(scope_sha256)
        WHERE a.enabled AND w.opening)<>5
-     OR EXISTS (SELECT FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1148_windows w USING(scope_sha256)
+     OR EXISTS (SELECT FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1150_windows w USING(scope_sha256)
                  WHERE a.enabled AND NOT w.opening)
   THEN RAISE EXCEPTION 'Sales Astra must open exactly five pairs'; END IF;
 END $open$;
-DROP TABLE pg_temp.eval_1148_windows;
+DROP TABLE pg_temp.eval_1150_windows;
 COMMIT;

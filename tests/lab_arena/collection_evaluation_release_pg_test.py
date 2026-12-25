@@ -7196,7 +7196,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     _check_facility_opening(p, claim_eval, settle_eval)
     _check_sales_arm_opening(p, claim_eval, settle_eval, "Luna", "1147-register-sales-luna-opening.sql",
                              "openai/gpt-6-luna", "azure", 7521)
-    _check_sales_arm_opening(p, claim_eval, settle_eval, "Astra", "1148-register-sales-astra-opening.sql",
+    _check_sales_arm_opening(p, claim_eval, settle_eval, "Astra", "1150-register-sales-astra-opening.sql",
                              "openai/gpt-6.3-astra", "openai", 384369)
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history

@@ -29,6 +29,8 @@ USER = "arena_migrator"
 CONTACT_PILOT = "1046-independent-contact-pilot.sql"
 EMAIL_REVISION = "1129-register-email-revision-opening.sql"
 EMAIL_REVISION_REVIEW = "6fb75cfa6679e8e44d43ddf874a004040cce42bc0d9c764fa39923a2acc13e14"
+PARTNER_BINDING = "1133-register-partner-binding-opening.sql"
+PARTNER_BINDING_REVIEW = "d14fc95f72b174aef096091634780ed49212658b5709b341d2f8f28964a09d98"
 WORDING = "1123-register-factory-wording.sql"
 SALES_SOURCE = "1128-register-sales-source-opening.sql"
 SALES_SOURCE_REVIEW = "d54ec22249b7c720849b44d2a40cff67af7eef297f561239c4e99d9fe7ef7afb"
@@ -191,6 +193,7 @@ def main(argv=None):
     parser.add_argument("--contact-pilot-dir", type=Path,
                         help="Original private candidate for the disabled independent contact registration only")
     parser.add_argument("--email-revision-review", type=Path, help="Exact private scope summary for 750 only")
+    parser.add_argument("--partner-binding-review", type=Path, help="Exact private partner binding summary only")
     parser.add_argument("--wording-review", type=Path, help="Verified private scope summary for 633 only")
     parser.add_argument("--sales-source-review", type=Path, help="Verified private source registration for 746 only")
     parser.add_argument("--withheld-review", type=Path, help="Verified private ten-slot scope for card 135 only")
@@ -207,6 +210,7 @@ def main(argv=None):
         require(not (args.apply and contact) or args.contact_pilot_dir, "contact registration requires receipts")
         reviews = {
             EMAIL_REVISION: (args.email_revision_review, EMAIL_REVISION_REVIEW),
+            PARTNER_BINDING: (args.partner_binding_review, PARTNER_BINDING_REVIEW),
             WORDING: (args.wording_review, WORDING_REVIEW),
             ADVOCACY: (args.advocacy_review, ADVOCACY_REVIEW),
             SALES_POLICY: (args.sales_policy_review, SALES_POLICY_REVIEW),

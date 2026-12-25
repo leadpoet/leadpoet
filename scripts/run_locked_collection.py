@@ -2250,7 +2250,9 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         agent = builder = collection_email_rl.SOURCE
     elif sales:
         from lab_arena import collection_sales_workflows, collection_sales_worker
-        study = collection_sales_workflows.installed(args.experiment_inputs)
+        study = collection_sales_workflows.installed(
+            args.experiment_inputs, collection_sales_workflows.arm_of([experiment.batch_id])
+        )
         agent = builder = study.offer(raw).raw["source"]
     elif sales_recovery:
         from lab_arena import collection_sales_recovery_runtime, collection_sales_workflows

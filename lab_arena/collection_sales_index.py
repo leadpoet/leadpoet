@@ -159,4 +159,27 @@ CORRECTED_LATER = {
     "pool-13dbd0018c18c18eb4e8c0077aba2e82012ae3d4f678817083f88e0cd261a165": 3,
 }
 
+# Single-model arms added after the six matched models. See collection_sales_workflows.ARMS.
+LATER_ARMS = {
+    "openai/gpt-6-luna": {
+        "pool-5b5d1635e6fe06eaa8d73b2e83e7755345170582163a0b349c1c25123bf251e1": 40,
+        "pool-b787c427b27a8e6bb8362d73c52be67b56300836f860a44e3fa813660c9616d0": 47,
+        "pool-d74b0425378133ad2cdbf152e15b019243febc4d7066555bb5eff7aa627811c8": 3,
+        "pool-368b2b1f37707820001dbece7f4265ecf36c5a7c3bf096c10455891934c55af2": 8,
+        "pool-c2f3658f58dc1999bfd6f7dbd10031fc4056f70da97be020583034ea1b4d2a33": 2,
+        "pool-fd7e639209e2669e8f3db01b3ddd182eab59dcbcb468464c5807bbc2fd21ff00": 157,
+        "pool-89a9b76ac20ffe00f18f6ae7797a02f8e0d8eb2356e815561a1fd39315f54058": 191,
+        "pool-76a1b4fce83c468ec3ea17d9c6e2c84d5d83d80cf6aee76f1a0ea0f2b1f8dd7b": 12,
+        "pool-3ca48054d15de8d898b8a3a8883c67b01df0c608065f54539c4743244688c219": 35,
+        "pool-bf89e50cbe7d93774c5ade42cbedde9730284319b26f681e577eb8ca0afa7314": 5,
+        "pool-b1b6a3c5db7719cc1183da0bfb540ceeaefe4a02a31d2be93c2413d035b5d55a": 197,
+        "pool-968e592c1caf4b398f16045e7e218111335ef24da23e1f1a727a12fb272cf9f9": 238,
+        "pool-f71255292a86524af74d7aff97e0362d3590191f47cf78973408fedd8749b370": 15,
+        "pool-851c552862ab490731c93fb2d3b09f5f1ab49029105cbaf9e10df5d32e61db67": 47,
+        "pool-b48866feeff1cd19469b53b3f43fbb69dc89847cd8810125bc98313dfaf199c8": 3,
+    },
+}
+
 BATCHES = PILOT | ORIGINAL_LATER | CORRECTED_LATER
+for _pins in LATER_ARMS.values():
+    BATCHES |= _pins

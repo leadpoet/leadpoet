@@ -194,6 +194,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool, stop_561):
     p = roster_pool
     stack(p)
     production_shape(p)
+    if stop_561:
+        # The later stopped-study history includes paid, length-limited calls.
+        for migration in (785, 825, 851, 866, 907, 960):
+            install(p, migration)
     for migration in (880, 882, 885, 888, 888):
         install(p, migration)
     token = "sha256:" + "9" * 64
@@ -216,7 +220,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool, stop_561):
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
     def settle_eval(job, route, label, *, extra_turn_blocked=False, extra_turn_allowed=False, roster=None,
-                    other_roster=None, plain_refused=False, refused=(), probe_then_accept=False):
+                    other_roster=None, plain_refused=False, refused=(), probe_then_accept=False, length_stop=False):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -243,6 +247,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool, stop_561):
                "transcript_prefix_sha256": "sha256:" + "1" * 64, "assistant_content_sha256": "sha256:" + "2" * 64}
         assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, gen, 40, 200,
                      Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
+        if length_stop:
+            artifact = "sha256:" + digest("length-" + label)
+            assert p.rpc("finish", job["job_id"], token, "failed", Json({}), artifact, 205)["status"] == "failed"
+            return receipt
         if extra_turn_blocked:
             assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter",
                          digest("req2-" + label), 80)["status"] == "reserved"
@@ -7120,35 +7128,29 @@ def _check_withheld_remainder(p, batch, model, receipt, operator):
         migrate(local)
 
 
-def _partner_binding_fixture():
+def _paired_fixture(card, waves, stem, name, models, review_pin):
     from lab_arena import collection_base_skills as skills
-    from scripts import arena_rds_migration as runner
     from scripts.collection_queue_receipts import prepare
 
     batches, receipts = [], {}
-    for wave in range(5):
-        for label in "ABCDG":
-            model, route, cap = (("meta/muse-glimmer-1.5", "deepinfra/fp4", 13250) if label == "G" else
-                                 ("thinkingmachines/inkling-2-mini", "primeintellect/flex", 1750))
-            prefix = f"Z{label}{wave:02d}"
+    for wave in range(waves):
+        for label, (model, route, cap) in models.items():
+            prefix = f"{stem}{label}{wave:02d}"
             bid = "pool-" + sha256(("fixture-" + prefix).encode()).hexdigest()
             row = dict(batch=bid, prefix=prefix, model=model, route=route, repeat=1)
             for part, start, stop in (("canary", 0, 2), ("held", 2, 20)):
-                doc, meta = prepare(f"base-skills-partner-{prefix.lower()}-{start}-{stop}",
+                doc, meta = prepare(f"base-skills-{name}-{prefix.lower()}-{start}-{stop}",
                                     [[bid, i, f"{prefix}-s{i+1}", model, 1, cap] for i in range(start, stop)])
                 receipts[prefix, part] = json.dumps(doc, sort_keys=True, indent=2) + "\n"
                 row[part] = dict(meta, start=start, stop=stop)
             batches.append(row)
-    raw = skills.ranked.wire_bytes(dict(card="partner-binding-2026-12-25", status="review_only", batches=batches))
-    assert sha256(raw).hexdigest() != runner.PARTNER_BINDING_REVIEW
+    raw = skills.ranked.wire_bytes(dict(card=card, status="review_only", batches=batches))
+    assert sha256(raw).hexdigest() != review_pin
     return raw, receipts
 
 
 def _check_partner_binding_registration(p, claim_eval, settle_eval):
     """Apply 1133 over paid history and exercise the ten original slots through native roles."""
-    from lab_arena import collection_base_skills as skills
-    from scripts import arena_rds_migration as runner
-
     # Finish the 1131 and 1132 fixture selections before fingerprinting prior ledgers.
     previous = p.sql("SELECT jsonb_agg(batch_id) FROM collection_batches "
                      "WHERE scenario_ids->>0 IN ('WF135-s1','EG00-s1','EM00-s1')", owner=True)
@@ -7166,12 +7168,57 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s) AND status='accepted'",
                  (previous,), owner=True) == 50
 
-    script = (Path(__file__).resolve().parents[2] / "scripts" / runner.PARTNER_BINDING).read_text()
-    assert script.count(runner.PARTNER_BINDING_REVIEW) == 1
-    raw, receipts = _partner_binding_fixture()
+    partner_ids = _check_paired_opening(p, claim_eval, settle_eval, precedence=False)
+    assert _registrations(p, previous) == prior
+    native = _registrations(p, partner_ids)
+
+    def stopped_history():
+        return p.sql(
+            "SELECT jsonb_agg(jsonb_build_array(j.scenario_id,j.status,j.price_microusd,r.cost_microusd,"
+            "to_jsonb(c)) ORDER BY j.scenario_id) FROM collection_jobs j "
+            "JOIN collection_call_receipts r USING(job_id) "
+            "LEFT JOIN collection_settled_usage_credits c USING(job_id,request_id) WHERE j.batch_id=ANY(%s)",
+            (partner_ids,), owner=True)
+
+    history = stopped_history()
+    assert len(history) == 10
+    assert {s for s, status, *_ in history if status == "failed"} == {"ZA00-s2", "ZB00-s2", "ZD00-s2"}
+    for scenario, status, price, cost, credit in history:
+        assert cost == 40
+        if status == "failed":
+            assert price == 0 and credit["cost_microusd"] == 40 and credit["reward_microusd"] == 52
+        else:
+            assert status == "accepted" and price == 52 and credit is None
+
+    _check_paired_opening(p, claim_eval, settle_eval, precedence=True)
+    assert _registrations(p, partner_ids) == native and stopped_history() == history
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (partner_ids,), owner=True) == 10
+
+
+def _check_paired_opening(p, claim_eval, settle_eval, *, precedence):
+    from lab_arena import collection_base_skills as skills
+    from scripts import arena_rds_migration as runner
+
+    mini = "thinkingmachines/inkling-2-mini", "primeintellect/flex"
+    glimmer = "meta/muse-glimmer-1.5", "deepinfra/fp4"
+    if precedence:
+        filename, review_pin, source = runner.PRECEDENCE_PAIR, runner.PRECEDENCE_PAIR_REVIEW, skills.PRECEDENCE_PAIR_SOURCE
+        title, card = "Precedence pair", "precedence-pairs-2026-12-25"
+        waves, stem, name, opening_cap = 6, "VP", "rule", 57200
+        models = {"M": (*mini, 3000), "G": (*glimmer, 22500), "N": ("mistralai/mistral-5-nano", "mistral/zdr", 3100)}
+    else:
+        filename, review_pin, source = runner.PARTNER_BINDING, runner.PARTNER_BINDING_REVIEW, skills.PARTNER_BINDING_SOURCE
+        title, card = "Partner binding", "partner-binding-2026-12-25"
+        waves, stem, name, opening_cap = 5, "Z", "partner", 40500
+        models = {**dict.fromkeys("ABCD", (*mini, 1750)), "G": (*glimmer, 13250)}
+    script = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
+    assert script.count(review_pin) == 1
+    raw, receipts = _paired_fixture(card, waves, stem, name, models, review_pin)
     batches = json.loads(raw)["batches"]
-    assert len(raw) <= 16384
-    candidate = script.replace(runner.PARTNER_BINDING_REVIEW, sha256(raw).hexdigest())
+    opening = len(models)
+    assert len(raw) <= 16384 and len(batches) == opening * waves
+    candidate = script.replace(review_pin, sha256(raw).hexdigest())
 
     def apply(data, migration=candidate):
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
@@ -7188,28 +7235,29 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
     before, ledger = p.sql(grants, owner=True), _ledger_fingerprints(p)
     ids = [r["batch"] for r in batches]
-    with pytest.raises(p.driver.Error, match="partner binding review digest mismatch"):
+    with pytest.raises(p.driver.Error, match=title.lower() + " review digest mismatch"):
         apply(raw + b" ")
     assert not _registrations(p, ids) and p.sql(grants, owner=True) == before
     drift = ("UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256="
              f"'{batches[-1]['held']['scope_sha256']}';\nDO $release$")
-    with pytest.raises(p.driver.Error, match="partner binding opening drift"):
+    with pytest.raises(p.driver.Error, match=title.lower() + " opening drift"):
         apply(raw, candidate.replace("DO $release$", drift))
     disabled = p.sql(grants, owner=True)
-    assert len(disabled) == len(before) + 50 and not any(disabled[k]["enabled"] for k in disabled.keys() - before)
+    assert len(disabled) == len(before) + 2 * len(batches)
+    assert not any(disabled[k]["enabled"] for k in disabled.keys() - before)
     apply(raw)
     granted = p.sql(grants, owner=True)
     apply(raw)
     assert p.sql(grants, owner=True) == granted and all(granted[k] == v for k, v in before.items())
-    assert _ledger_fingerprints(p) == ledger and _registrations(p, previous) == prior
+    assert _ledger_fingerprints(p) == ledger
     actual = _registrations(p, ids)
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
-        operator(receipts["ZA00", "canary"] + " ")
+        operator(receipts[batches[0]["prefix"], "canary"] + " ")
     for i, row in enumerate(batches):
         bid, prefix, model = row["batch"], row["prefix"], row["model"]
         batch, roster = actual[bid]["batch"], actual[bid]["roster"]
-        cap = 13250 if prefix[1] == "G" else 1750
-        assert batch["harness_commit"] == skills.PARTNER_BINDING_SOURCE
+        expected_model, route, cap = models[prefix[len(stem)]]
+        assert (model, row["route"], batch["harness_commit"]) == (expected_model, route, source)
         assert batch["scenario_ids"] == [f"{prefix}-s{n+1}" for n in range(20)]
         assert batch["models"] == [model] * 20 and batch["prices"] == {model: 0}
         assert batch["budgets"] == roster["slot_caps"] == {model: cap}
@@ -7217,12 +7265,12 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
         assert state(p, bid, model)["eligible_slots"] == []
         for part in ("canary", "held"):
             scope = granted[row[part]["scope_sha256"]]
-            assert scope["purpose"] == f"Partner binding (partner-binding-2026-12-25) {prefix} {part}"
-            assert scope["enabled"] is (i < 5 and part == "canary")
+            assert scope["purpose"] == f"{title} ({card}) {prefix} {part}"
+            assert scope["enabled"] is (i < opening and part == "canary")
             if not scope["enabled"]:
                 with pytest.raises(p.driver.Error, match="receipt is not approved"):
                     operator(receipts[prefix, part])
-        if i < 5:
+        if i < opening:
             assert operator(receipts[prefix, "canary"])["changed_count"] == 2
             assert state(p, bid, model)["eligible_slots"] == [0, 1]
             for slot in range(2):
@@ -7230,13 +7278,15 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
                                  batch["budgets"], roster["route_map"], model)
                 assert (job["slot"], job["attempt"], job["budget_microusd"], job["reward_rate_bps"]) == (
                     slot, 1, cap, 13000)
-                settle_eval(job, row["route"], f"partner-{prefix}-{slot}", roster=bid,
-                            other_roster=ids[(i+1) % 5], plain_refused=True)
+                settle_eval(job, row["route"], f"{name}-{prefix}-{slot}", roster=bid,
+                            other_roster=ids[(i+1) % opening], plain_refused=True,
+                            length_stop=prefix in {"ZA00", "ZB00", "ZD00"} and slot == 1)
             with pytest.raises(p.driver.Error, match="receipt is not approved"):
                 operator(receipts[prefix, "held"])
         assert state(p, bid, model)["eligible_slots"] == []
     assert p.sql("SELECT jsonb_build_array(count(*),sum(draw_cap),bool_and(work_rank=0 AND slot IN (0,1))) "
-                 "FROM collection_selected_slots WHERE batch_id=ANY(%s)", (ids,), owner=True) == [10, 40500, True]
+                 "FROM collection_selected_slots WHERE batch_id=ANY(%s)", (ids,), owner=True) == [2 * opening, opening_cap, True]
     with pytest.raises(p.driver.Error, match="inventory or prior activity differs"):
         apply(raw)
     assert p.sql(grants, owner=True) == granted
+    return ids

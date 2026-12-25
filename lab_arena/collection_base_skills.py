@@ -257,6 +257,14 @@ class Roster:
             raise ValueError("unassigned partner response")
         return self.parse(reply)
 
+    def parse_precedence(self, reply, body, slot):
+        """Bind every reply to its assigned wire. The private grader handles blank fields."""
+        self.scenario_for(slot)
+        if (self.lane != "precedence_pair" or ranked.digest(body) != self.hashes[slot]
+                or ranked.digest(body["response_format"]) != PRECEDENCE_PAIR_SCHEMA):
+            raise ValueError("unassigned precedence response")
+        return self.parse(reply)
+
     def parse_state(self, reply, body, slot):
         """Keep the direct and repair formats bound to their own slots."""
         self.scenario_for(slot)
@@ -341,6 +349,7 @@ WORKFLOW = Roster(
 _DOMAIN_TYPES = {
     "email_revision": dict(recipient=str, service=str, subject=str, body=str),
     "partner_binding": dict(left_action=str, left_source=str, right_action=str, right_source=str),
+    "precedence_pair": dict(command=str, destination=str, proof=str, issuer=str),
     "sales-policy": dict(buyer=str, history=list),
     "withheld": dict(lookup=str, decision=str),
     "escalation": dict(first=str, second=str, third=str, fourth=str),
@@ -888,9 +897,8 @@ PARTNER_BINDING_SOURCE = "f3ad60ffe6488da42748ca80fc784cd3cb4cffd0"
 PARTNER_BINDING_SCHEMA = "f9b56e7ef3328cf28204a91a7fb2fa24a33d38d9e58ad336db9b1d60e0a40a20"
 
 
-def partner_binding_rosters(path, existing):
-    pins = _private_roster(path, PARTNER_BINDING_PIN, 81920)
-    if not isinstance(pins, list) or len(pins) != 25:
+def _paired_rosters(pins, existing, *, waves, arms, stem, study, lane, tokens, schema, source):
+    if not isinstance(pins, list) or len(pins) != waves * len(arms):
         return ()
     seen = {h for r in existing for h in r.hashes}
     blocks = {r.BLOCK_SHA for r in existing}
@@ -898,28 +906,56 @@ def partner_binding_rosters(path, existing):
     prefixes = {r.prefix for r in existing}
     result = []
     for i, pin in enumerate(pins):
-        wave, arm = divmod(i, 5)
-        label = "ABCDG"[arm]
-        model, cap = (ranked.MUSE_GLIMMER, 13250) if label == "G" else (ranked.MINI, 1750)
-        prefix = f"Z{label}{wave:02d}"
-        name = "base-skills-partner-" + prefix.lower()
+        wave, arm = divmod(i, len(arms))
+        label, model, cap = arms[arm]
+        prefix = f"{stem}{label}{wave:02d}"
+        name = f"base-skills-{study}-{prefix.lower()}"
         hashes = tuple(pin["hashes"])
         if (pin["ID"] != name or pin["prefix"] != prefix or name in names or prefix in prefixes
                 or pin["block"] in blocks or pin["model"] != model or pin["cap"] != cap
-                or pin["tokens"] != 8192 or pin["arm"] != "ED" or pin["lane"] != "partner_binding"
-                or pin["schemas"] != [PARTNER_BINDING_SCHEMA] * 20 or len(hashes) != 20
+                or pin["tokens"] != tokens or pin["arm"] != "ED" or pin["lane"] != lane
+                or pin["schemas"] != [schema] * 20 or len(hashes) != 20
                 or len(set(hashes)) != 20 or not seen.isdisjoint(hashes)):
             return ()
         seen.update(hashes)
         blocks.add(pin["block"])
-        result.append(Roster(name, prefix, pin["block"], PARTNER_BINDING_SCHEMA, hashes,
-                             SOURCE=PARTNER_BINDING_SOURCE, MODEL=model, COUNT=20,
-                             MAX_TOKENS=8192, CAP_MICROUSD=cap, lane="partner_binding", arm="ED"))
+        result.append(Roster(name, prefix, pin["block"], schema, hashes,
+                             SOURCE=source, MODEL=model, COUNT=20,
+                             MAX_TOKENS=tokens, CAP_MICROUSD=cap, lane=lane, arm="ED"))
     return tuple(result)
+
+
+def partner_binding_rosters(path, existing):
+    return _paired_rosters(
+        _private_roster(path, PARTNER_BINDING_PIN, 81920), existing,
+        waves=5, arms=tuple((label, ranked.MINI, 1750) for label in "ABCD") + (("G", ranked.MUSE_GLIMMER, 13250),),
+        stem="Z", study="partner", lane="partner_binding", tokens=8192,
+        schema=PARTNER_BINDING_SCHEMA, source=PARTNER_BINDING_SOURCE,
+    )
 
 
 PARTNER_BINDING_ROSTERS = partner_binding_rosters(PARTNER_BINDING_FILE, ROSTERS)
 ROSTERS += PARTNER_BINDING_ROSTERS
+
+# Poet 756. Precedence pairs are separate from the stopped partner-binding requests.
+PRECEDENCE_PAIR_FILE = FACILITY_FILE.with_name("precedence-pair-rosters.json")
+PRECEDENCE_PAIR_PIN = "2a620c2fe82b573dba521589dcc3dfd9c4d7d972ea0bfce861206cc8ecc7d3c9"
+PRECEDENCE_PAIR_SOURCE = "52e296ecb331fcdc5e8918bb8eed6ebf5257ea55"
+PRECEDENCE_PAIR_SCHEMA = "700cfe8ac3f2e2dd001cb9f8a71705710827e4da034d0d1a8dd1be44bd64a6a0"
+
+
+def precedence_pair_rosters(path, existing):
+    return _paired_rosters(
+        _private_roster(path, PRECEDENCE_PAIR_PIN, 65536), existing,
+        waves=6, arms=(("M", ranked.MINI, 3000), ("G", ranked.MUSE_GLIMMER, 22500),
+                       ("N", ranked.MISTRAL_5_NANO, 3100)),
+        stem="VP", study="rule", lane="precedence_pair", tokens=16384,
+        schema=PRECEDENCE_PAIR_SCHEMA, source=PRECEDENCE_PAIR_SOURCE,
+    )
+
+
+PRECEDENCE_PAIR_ROSTERS = precedence_pair_rosters(PRECEDENCE_PAIR_FILE, ROSTERS)
+ROSTERS += PRECEDENCE_PAIR_ROSTERS
 
 # Poet 700. Bind only the ten reviewed source requests.
 SALES_POLICY_HASHES = (

@@ -198,6 +198,10 @@ authorizes an experiment or increases a miner's budget.
    On the gateway, run the following under the normal collection release lock
    from the staged collection runner in an attached operator session. Supply the
    hash from step 2 and the Safe address independently verified in step 3.
+   Phala holds the restart for finality on Base. On December 25 that took about
+   20 minutes from a commit made 4 minutes after the approval, out of the
+   30 minutes `collection-update` allows. Leave Phala's Encrypted Env panel
+   empty: an image-only update keeps the stored caller token.
 
        /usr/bin/flock --exclusive /home/ec2-user/.config/leadpoet/gateway-restart.lock \
          /home/ec2-user/venv311/bin/python3 -m scripts.deploy_lead_order_vault collection-update \

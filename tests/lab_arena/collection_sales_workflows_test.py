@@ -104,8 +104,12 @@ def test_sales_readiness_cannot_be_bypassed_by_renaming_the_scope(monkeypatch):
     from scripts import collection_evaluation_readiness as ready, queue_priority
     from lab_arena.collection_sales_index import BATCHES
 
-    from lab_arena.collection_sales_index import PILOT, ORIGINAL_LATER, CORRECTED_LATER, LATER_ARMS
-    assert len(BATCHES) == 150 + 15 * len(LATER_ARMS)
+    from lab_arena.collection_sales_index import PILOT, ORIGINAL_LATER, CORRECTED_LATER, LATER_ARMS, STOPPED_GLM
+    assert len(BATCHES) == 150 + 15 * (len(LATER_ARMS) + 1)
+    # The stopped registration still loads, but no study owns it, so readiness can never select it.
+    assert len(STOPPED_GLM) == 15 and sum(STOPPED_GLM.values()) == 1000
+    assert all(set(STOPPED_GLM).isdisjoint(pins) for pins in (PILOT, ORIGINAL_LATER, CORRECTED_LATER, *LATER_ARMS.values()))
+    assert sales.arm_of(STOPPED_GLM) is None
     assert LATER_ARMS.keys() == sales.ARMS.keys()
     for model, pins in LATER_ARMS.items():
         assert len(pins) == 15 and sum(pins.values()) == 1000
@@ -293,3 +297,38 @@ def test_worker_names_the_retention_roster_only_for_the_approved_arms(monkeypatc
     assert worker.execute(spec, study, intake, None, None, None, lambda m, **kw: seen.append((m, kw)),
                           None, None, None, None) == 0
     assert seen == [(model, {"roster": "pool-registered"} if named else {})]
+
+
+@pytest.mark.parametrize("model", list(sales.ARMS))
+def test_gateway_prices_the_exact_route_every_later_arm_sends(monkeypatch, model):
+    """GLM 5.4's first ten jobs were refused before sending because this lookup had no entry for its route."""
+    from types import SimpleNamespace
+    from lab_arena import broker, collection_broker, collection_sales_index as index, collection_vault as gateway
+
+    policy, batch, digest = sales.policy(model), next(iter(index.LATER_ARMS[model])), "sha256:" + "a" * 64
+    route, = policy["only"]
+    monkeypatch.setattr(sales, "gateway_claim", lambda _: dict(scenario_id="Sales1000w1d1-s1", batch_id=batch))
+    monkeypatch.setattr(gateway, "enabled", lambda: True)
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", "t" * 32)
+
+    def quote(routes, models=None, roster=None, **_):
+        assert routes[model] == route and models in (None, [model])
+        assert collection_broker.batch_versions(routes)[model] == ranked.REVISIONS[model]
+        return {"models": {model: dict.fromkeys(broker.PRICED_COMPONENTS, "0")}}
+
+    monkeypatch.setattr(gateway, "endpoint_prices", quote)
+    gateway.route_prices.cache_clear()
+    sent = []
+
+    def rpc(name, args):
+        sent.append((name, args["p_batch"], args["p_model"], args["p_route"]))
+        return dict(authorized=True, request_hash=digest, boot="boot")
+
+    claim = dict(job="job", lease="lease", request="eval-0", boot="boot", envelope_hash=digest, hotkey="miner",
+                 request_hash=digest, model=model, route=route, limits=policy["max_price"], tokens=8192, wire_bytes=2000,
+                 namespace=sales.vault.EVALUATION_NAMESPACE, purpose=sales.vault.EVALUATION_PURPOSE,
+                 response_schema_sha256=digest, initial_messages_sha256=digest, assistant_history=[])
+    mac = gateway.envelope.reservation_mac(b"t" * 32, claim)
+    assert gateway.consume(SimpleNamespace(rpc=rpc), claim, mac)["authorized"] is True
+    assert sent == [("collection_consume_evaluation_request_v1", batch, model, route)]
+    gateway.route_prices.cache_clear()

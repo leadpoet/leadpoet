@@ -212,23 +212,6 @@ LATER_ARMS = {
         "pool-12ea18b13f34d6da7c72b2b56fe87242279d359dcf27dccf357455b54703816c": 47,
         "pool-6285f87e0f92e4bea8b41a66f9700d95788701b5615e0c9f62c677e311d9ee40": 3,
     },
-    "z-ai/glm-5.4": {
-        "pool-dd0c13facc5cb3de23c9379b4c0e4f9da2a940df0d145641900a7e7015fbb127": 40,
-        "pool-2f21af7fcec081ae72d773d0b80f28ddd34c74c12b0a84261343d1d4603966d5": 47,
-        "pool-08c15459266d4bdc713490d15d919d877584d33902160ecd1033cd975dbb885c": 3,
-        "pool-40ba8eade20e63662ee21e0d404c885b8fe2f755de08f3b0068c6d6b7fa7111c": 8,
-        "pool-7d944b410bda871be35ee8624eac50640d51b21119ab879f7b5d198d75f5899c": 2,
-        "pool-5e40a2330be625c8c2c3f8775cfa840e84de2f724d84e9c071d31eb54430ee2d": 157,
-        "pool-c5a91c9d501e2d1df3d300538219faa0820be30bb0f6ef3b5e2254f8fd943d08": 191,
-        "pool-1c5fd7b8c0c722ec95eba4b0128e663faa41bf2886f6f1e8969bd570001c3ef5": 12,
-        "pool-a50010642ce8c7a79f90e7f30b75b6c76de764f8de799afaf010cbb7baf5c034": 35,
-        "pool-a72a292109233a38e2173c4522a828b08c4b672ff9c64df1f7a9015018285e5c": 5,
-        "pool-dcb199b04672cafd49ee74bc422a7896643d0fb3173c210748f80ed612dc75e6": 197,
-        "pool-3c77805adb0033b117da08463587026a79364e0202c265b3d70f54a42808143b": 238,
-        "pool-b749719f58f6a74adc46f305625d9a33d7a411df36bef9f83441b6d9bbc61165": 15,
-        "pool-a4ecb6b657cd2ef48cf2e734dc16eefecd344f82e86fb439461294c9b5ec4002": 47,
-        "pool-a91fcf28d9bb16ad52915be4950f0602f0a0b667bfbfb7b0adb9eef99880a91f": 3,
-    },
     "mistralai/mistral-5-flash": {
         "pool-4330c009b8f0d1ca2d15a0f0725bdbfa820c3b150483fd59ef81ab3ab27f3644": 40,
         "pool-5225aab8b1ea120d2277de1ef0f10b90b963964b10c07cd65f3d16b09eabbc19": 47,
@@ -297,8 +280,45 @@ LATER_ARMS = {
         "pool-14d588b5af7257b78cb5bd89525a300019dcc458478ac8d766b3beadf0d10045": 47,
         "pool-ac663382df6adf3cd82cf4c79dcca3cbe79b2a770a55aa7ae0222985ba23a7a8": 3,
     },
+    "z-ai/glm-5.4": {
+        "pool-ab6a6d7c6759b0b72e1796754e53b4eb4bf677c185cd475e794924ae03f7c7be": 40,
+        "pool-2ae858d5724d4c0a8d84a137fec00d73b75930a7bec21b32af34344d675a2437": 47,
+        "pool-ed979869d6981a2b38b8686d42f390e8e6aaf4837523906709ebfe3a588acca4": 3,
+        "pool-aec61e9bf8bcb3428e73c1c11f790007c967eb449e87323ae4e38333500f763c": 8,
+        "pool-39d04749b4d94040fca8f1c488aa87a9a7546ae4d13c93fa57ec84c3973b54bf": 2,
+        "pool-7f7835c190de56f9b629bb18b0bb79d882eb3c9675225d60e9bd40f30435db9f": 157,
+        "pool-695e18b2ac4154d8783be54059acf3e449e65087dad961bc0594c5fc8ff7fe2e": 191,
+        "pool-bcbaf2c2dbe7bae1adc3b533b55acde1192539209b03363a9d80568586c697ce": 12,
+        "pool-847984605d81d0f04931c92f7cca535409fca99ad776469a5167e02f453a86ab": 35,
+        "pool-a6c88d388541b67b8b03a06edc785bb710a1207cca034325ba3cfe5b37a439f5": 5,
+        "pool-ca9f94b48ee2dc0c6bd7ac5c1c20d10c4332281cc782a4c6a7225de66b671e6c": 197,
+        "pool-fb5e87a0488369c3b92ad9e3b0356ecb4cb41c4c345674b35cea6f8567fca11d": 238,
+        "pool-c02674eb818e28e89091c8ddab553e168d0a8678b60df5334d87ad5ef8cfc3ca": 15,
+        "pool-f6ce8e0c68e0890d302fbe2e684ea934af247fa9fdf56a19a8ea318a542ddd12": 47,
+        "pool-f212520a80849d10bdb2b0ea9c2a95cae10686731adf9cecf055d2e0e2b4a537": 3,
+    },
 }
 
-BATCHES = PILOT | ORIGINAL_LATER | CORRECTED_LATER
+# GLM 5.4's first registration. All ten opening jobs were refused before sending, and nothing else in it may open.
+# It stays listed so its records still load. No study owns it, so no readiness check can select it.
+STOPPED_GLM = {
+    "pool-dd0c13facc5cb3de23c9379b4c0e4f9da2a940df0d145641900a7e7015fbb127": 40,
+    "pool-2f21af7fcec081ae72d773d0b80f28ddd34c74c12b0a84261343d1d4603966d5": 47,
+    "pool-08c15459266d4bdc713490d15d919d877584d33902160ecd1033cd975dbb885c": 3,
+    "pool-40ba8eade20e63662ee21e0d404c885b8fe2f755de08f3b0068c6d6b7fa7111c": 8,
+    "pool-7d944b410bda871be35ee8624eac50640d51b21119ab879f7b5d198d75f5899c": 2,
+    "pool-5e40a2330be625c8c2c3f8775cfa840e84de2f724d84e9c071d31eb54430ee2d": 157,
+    "pool-c5a91c9d501e2d1df3d300538219faa0820be30bb0f6ef3b5e2254f8fd943d08": 191,
+    "pool-1c5fd7b8c0c722ec95eba4b0128e663faa41bf2886f6f1e8969bd570001c3ef5": 12,
+    "pool-a50010642ce8c7a79f90e7f30b75b6c76de764f8de799afaf010cbb7baf5c034": 35,
+    "pool-a72a292109233a38e2173c4522a828b08c4b672ff9c64df1f7a9015018285e5c": 5,
+    "pool-dcb199b04672cafd49ee74bc422a7896643d0fb3173c210748f80ed612dc75e6": 197,
+    "pool-3c77805adb0033b117da08463587026a79364e0202c265b3d70f54a42808143b": 238,
+    "pool-b749719f58f6a74adc46f305625d9a33d7a411df36bef9f83441b6d9bbc61165": 15,
+    "pool-a4ecb6b657cd2ef48cf2e734dc16eefecd344f82e86fb439461294c9b5ec4002": 47,
+    "pool-a91fcf28d9bb16ad52915be4950f0602f0a0b667bfbfb7b0adb9eef99880a91f": 3,
+}
+
+BATCHES = PILOT | ORIGINAL_LATER | CORRECTED_LATER | STOPPED_GLM
 for _pins in LATER_ARMS.values():
     BATCHES |= _pins

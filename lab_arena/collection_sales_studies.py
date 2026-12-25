@@ -14,4 +14,25 @@ cases. Adding a study changes no earlier batch.
     }
 """
 
-STUDIES = {}
+STUDIES = {'fresh-code-832': {'prefix': 'SalesFreshCode',
+                    'source': 'd0dbfe6f8d88a25ff7e567dc8a0f666d041a5007',
+                    'templates': 'f3ff004f8c5cbe0a150c36177363ba3afe28e9811d99453974de38ffa493d025',
+                    'design': '1d4e744d59136826bceb9cbf98ad5e0b5c4bcfea49e2422db1f36e150967a124',
+                    'models': ['meta/muse-glimmer-1.5', 'mistralai/mistral-5-flash'],
+                    'batches': {'pool-d9b69df6f03e9720b06195508fbc645c392213519d2ee2453b46400fca2be941': 70,
+                                'pool-9e20223c8a304699398cf69241b478902af5f64e776f1f5370ce2fc7faedbe7f': 70,
+                                'pool-5c6fdf73579cf58f6ce61ad7d9d8a6bad10b8abc0d3bf1a2ca3bfd5886dc772b': 30,
+                                'pool-60dd03728e98d72268cd96d39a5ff9c1254489eb3ad4a3e967c9ec093c53e3a4': 30,
+                                'pool-678d15110adebf1aa81370e45eb8c0b015fe132cef98c1d556b48e17dbc2b510': 762,
+                                'pool-41a2578dc5f72f2f025b7de8812816de663b8718ea3fe2539e5acbdc7068cdad': 762,
+                                'pool-d96680f40cf14d630c8825899d3aed9f684925dfa9bd7040aa5c462149a70799': 418,
+                                'pool-b1b5b1e24815f7da33a386c811c6f21e99c8907f5e5933e9845aa479bfb6d3cb': 418}},
+ 'fresh-writing-832': {'prefix': 'SalesFreshWriting',
+                       'source': 'd0dbfe6f8d88a25ff7e567dc8a0f666d041a5007',
+                       'templates': '9e322ba8b89937e91b113e95298f2de0ef8ebf7de44e0e2a6afeb50ee1596a46',
+                       'design': '6d7372283f096910939ece870810474ea6acd52c8d9db4f0ea781c09d3d1a93f',
+                       'models': ['meta/muse-glimmer-1.5', 'mistralai/mistral-5-flash'],
+                       'batches': {'pool-75197f05d0aca2323758512c20417e7e59b647d53222880eb44870aa93a549e3': 100,
+                                   'pool-42b30e5c27a51d556c0baf4f9054c3b3882f76ee2a1a78e28aecfcc01d9aff5a': 100,
+                                   'pool-3b67bf7835770974bb76b0b7979d2d61b22589c76f2e47e3e56fe7b3910b0406': 860,
+                                   'pool-d656826a9d7f44e71a0dc33dc70b6ce82783fb0e035c351908e9438d53e3995f': 860}}}

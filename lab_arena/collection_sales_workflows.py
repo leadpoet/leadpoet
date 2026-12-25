@@ -34,8 +34,8 @@ ARMS = {
         "1560a22fa451863f95961d7e2aa25ce55cec76665b2ef8613316c4f4cf6e1b13",
     ),
     ranked.GLM_54: (
-        "c7a41561816ba6f4a657459ae9a271ccebd0b35e17cf50c5f991673a01b4b53a",
-        "12b187cc53b2f829a914359e5153eeb29e35d8c8ff73385e9047f2fe5bc7d59d",
+        "b1ac7dfbf69f3458eab34b417a3376af3beaf020680122d473e06476dd58d562",
+        "49364a7eeddebd96a51bb8c142d10e00053d7b623cf157a9f23ec262b8ec2cfa",
     ),
     ranked.MISTRAL_5_FLASH: (
         "689fa3198602d15e91aa5816f31ecbfbd7413c382eeafdfd1aea0a123bae77bb",
@@ -54,6 +54,10 @@ ARMS = {
         "c9e517345a14022fe609bbf9d5563e21ff44d62bfa0f1ef111b492721c356643",
     ),
 }
+
+# GLM 5.4's first registration stopped at its opening pairs: the gateway could not price its route and refused all
+# ten before sending. Its second registration has new assignments and batches, so it reads its own folder.
+ATTEMPTS = {ranked.GLM_54: "-2"}
 
 
 LOW_REASONING = {"effort": "low", "exclude": False}
@@ -411,7 +415,7 @@ def arm_of(batches):
 def _arm_folder(inputs, model):
     from pathlib import Path
 
-    return Path(inputs) / f"{SCHEMA}-{model.split('/')[1]}"
+    return Path(inputs) / f"{SCHEMA}-{model.split('/')[1]}{ATTEMPTS.get(model, '')}"
 
 
 def installed(inputs, arm=None):

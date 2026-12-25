@@ -495,7 +495,7 @@ def _installed_private_inventory():
              (skills.CONFLICT_ROSTERS, 91, 20), (skills.AUTHORITY_ROSTERS, 39, 20),
              (skills.WORDING_ROSTERS, 4, 10), (skills.PROMISE_ROSTERS, 39, 20),
              (skills.ADVOCACY_ROSTERS, 4, 10), (skills.EMAIL_REVISION_ROSTERS, 20, 20),
-             (skills.WITHHELD_ROSTERS, 1, 10))
+             (skills.WITHHELD_ROSTERS, 1, 10), (skills.PARTNER_BINDING_ROSTERS, 25, 20))
     suffix = ()
     for group, count, size in sizes:
         assert len(group) in (0, count)
@@ -1410,3 +1410,105 @@ def test_withheld_audit_only(tmp_path):
                 '{"lookup":"a","lookup":"b","decision":""}', '{"lookup":"","decision":1}', '{}'):
         with pytest.raises(ValueError):
             parse(bad)
+
+
+def test_partner_binding_exact_private_wires_and_windows(tmp_path, monkeypatch):
+    from lab_arena import ranked_campaign as ranked
+    from lead_order_vault.vault import VaultError
+    from scripts.collection_evaluation_readiness import _check_reservations
+    from tests.lab_arena.collection_scorecard_wiring_test import _authorize
+
+    fields = ["left_action", "left_source", "right_action", "right_source"]
+    contract = {"type": "json_schema", "json_schema": {
+        "name": "partner_binding", "strict": True, "schema": {
+            "type": "object", "additionalProperties": False, "required": fields,
+            "properties": {name: {"type": "string"} for name in fields}}}}
+    assert digest(contract) == skills.PARTNER_BINDING_SCHEMA
+    pins = []
+    for wave in range(5):
+        for label in "ABCDG":
+            model, cap = (ranked.MUSE_GLIMMER, 13250) if label == "G" else (MINI, 1750)
+            prefix = f"Z{label}{wave:02d}"
+            rows = [dict(id=f"s{n:02d}", request=dict(
+                model=model, provider=ranked.provider_policy(model), response_format=contract,
+                usage={"include": True}, max_tokens=8192, messages=[
+                    dict(role="system", content="Invented test only."),
+                    dict(role="user", content=f"Item {prefix} {n}")])) for n in range(20)]
+            data = b"".join(wire_bytes(row) + b"\n" for row in rows)
+            block = sha256(data).hexdigest()
+            folder = tmp_path / "scorecard" / block
+            folder.mkdir(parents=True)
+            (folder / "requests.jsonl").write_bytes(data)
+            pins.append(dict(ID="base-skills-partner-" + prefix.lower(), block=block, prefix=prefix,
+                             schemas=[digest(contract)] * 20, hashes=[digest(r["request"]) for r in rows],
+                             model=model, cap=cap, tokens=8192, arm="ED", lane="partner_binding"))
+    private = tmp_path / "partner-binding-rosters.json"
+    load = skills.partner_binding_rosters
+    assert not load(private, ())
+    private.write_bytes(wire_bytes(pins))
+    private.chmod(0o600)
+    assert not load(private, ())
+    monkeypatch.setattr(skills, "PARTNER_BINDING_PIN", digest(pins))
+    private.chmod(0o644)
+    assert not load(private, ())
+    private.chmod(0o600)
+    # An installed operator reader already has the original 25 identifiers.
+    # Give only this test the invented wires under those same identifiers.
+    existing = tuple(r for r in skills.ROSTERS if r.lane != "partner_binding")
+    rosters = load(private, existing)
+    assert len(rosters) == 25 and not load(private, rosters[-1:])
+    assert len({r.batch_id() for r in rosters}) == 25
+    monkeypatch.setattr(skills, "ROSTERS", existing + rosters)
+    paths = []
+    for roster in rosters:
+        rows = roster.installed(tmp_path)
+        _check_reservations(roster, rows)
+        spec = load_experiment(json.loads(wire_bytes(roster.manifest())), "")
+        assert cards.roster_for(spec.batch_id) is roster
+        assert roster.manifest()["arms"][0]["reasoning"] == "default"
+        calls = []
+        for i, row in enumerate(rows):
+            with monkeypatch.context() as patch:
+                _authorize(patch, row["request"], {}, calls)
+            assert calls[-1] == ("collection_consume_evaluation_request_v1", roster.batch_id(),
+                                  roster.scenario_for(i), roster.ROUTES[roster.MODEL])
+        for start, stop in ((0, 2), (2, 20)):
+            path = tmp_path / f"{roster.ID}-{start}-{stop}.json"
+            assert planner.plan(spec, start, path)["selected_slots"] == stop - start
+            paths.append(path)
+    inventory, opening = review(paths), review(paths[:10:2])
+    assert (inventory["slot_count"], inventory["max_spend_microusd"]) == (500, 2025000)
+    assert (opening["slot_count"], opening["max_spend_microusd"]) == (10, 40500)
+    changes = (dict(cap=1751), dict(tokens=4096), dict(model=ranked.MUSE_GLIMMER), dict(arm="EQ"),
+               dict(lane="email_revision"), dict(block=pins[1]["block"]), dict(hashes=pins[1]["hashes"]),
+               dict(schemas=[skills.EMAIL_REVISION_SCHEMA] * 20))
+    invalid = [pins[:-1], [pins[1], pins[0], *pins[2:]]]
+    invalid.extend([dict(pins[0], **change), *pins[1:]] for change in changes)
+    for bad in invalid:
+        private.write_bytes(wire_bytes(bad))
+        monkeypatch.setattr(skills, "PARTNER_BINDING_PIN", digest(bad))
+        assert not load(private, ())
+
+    roster = rosters[-1]
+    body = roster.installed(tmp_path)[19]["request"]
+    calls = []
+    with pytest.raises(VaultError):
+        _authorize(monkeypatch, dict(body, max_tokens=4096), {}, calls)
+    assert not calls
+
+    def parse(raw, slot=19, request=body):
+        return roster.parse_partner({"choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": raw}}]}, request, slot)
+
+    blank = dict.fromkeys(fields, "")
+    mixed = dict(blank, left_source=" ", right_action="any\ntext", right_source="R2")
+    for valid in (blank, mixed):
+        assert parse(json.dumps(valid)) == valid
+    for raw in ("{}", json.dumps(dict(blank, left_action=True)), json.dumps(dict(blank, extra="")),
+                json.dumps(blank)[:-1] + ', "right_source":"other"}'):
+        with pytest.raises(ValueError):
+            parse(raw)
+    with pytest.raises(ValueError):
+        parse(json.dumps(mixed), slot=18)
+    with pytest.raises(ValueError):
+        parse(json.dumps(mixed), request=dict(body, reasoning={"enabled": False}))

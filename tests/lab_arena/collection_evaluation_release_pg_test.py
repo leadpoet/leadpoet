@@ -6104,6 +6104,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     _check_sales_policy_registration(p, claim_eval, settle_eval, source_check=True)
     _check_email_revision_registration(p, claim_eval, settle_eval)
     _check_sales_policy_registration(p, claim_eval, settle_eval, withheld=True)
+    _check_partner_binding_registration(p, claim_eval, settle_eval)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -7117,3 +7118,125 @@ def _check_withheld_remainder(p, batch, model, receipt, operator):
     assert state(p, batch, model)["eligible_slots"] == list(range(2, 10))
     with pytest.raises(p.driver.Error, match="135 requires only the original opening"):
         migrate(local)
+
+
+def _partner_binding_fixture():
+    from lab_arena import collection_base_skills as skills
+    from scripts import arena_rds_migration as runner
+    from scripts.collection_queue_receipts import prepare
+
+    batches, receipts = [], {}
+    for wave in range(5):
+        for label in "ABCDG":
+            model, route, cap = (("meta/muse-glimmer-1.5", "deepinfra/fp4", 13250) if label == "G" else
+                                 ("thinkingmachines/inkling-2-mini", "primeintellect/flex", 1750))
+            prefix = f"Z{label}{wave:02d}"
+            bid = "pool-" + sha256(("fixture-" + prefix).encode()).hexdigest()
+            row = dict(batch=bid, prefix=prefix, model=model, route=route, repeat=1)
+            for part, start, stop in (("canary", 0, 2), ("held", 2, 20)):
+                doc, meta = prepare(f"base-skills-partner-{prefix.lower()}-{start}-{stop}",
+                                    [[bid, i, f"{prefix}-s{i+1}", model, 1, cap] for i in range(start, stop)])
+                receipts[prefix, part] = json.dumps(doc, sort_keys=True, indent=2) + "\n"
+                row[part] = dict(meta, start=start, stop=stop)
+            batches.append(row)
+    raw = skills.ranked.wire_bytes(dict(card="partner-binding-2026-12-25", status="review_only", batches=batches))
+    assert sha256(raw).hexdigest() != runner.PARTNER_BINDING_REVIEW
+    return raw, receipts
+
+
+def _check_partner_binding_registration(p, claim_eval, settle_eval):
+    """Apply 1133 over paid history and exercise the ten original slots through native roles."""
+    from lab_arena import collection_base_skills as skills
+    from scripts import arena_rds_migration as runner
+
+    # Finish the 1131 and 1132 fixture selections before fingerprinting prior ledgers.
+    previous = p.sql("SELECT jsonb_agg(batch_id) FROM collection_batches "
+                     "WHERE scenario_ids->>0 IN ('WF135-s1','EG00-s1','EM00-s1')", owner=True)
+    assert len(previous) == 3
+    prior = _registrations(p, previous)
+    for bid, record in prior.items():
+        batch, routes = record["batch"], record["roster"]["route_map"]
+        model, = routes
+        for slot in range(2, len(batch["scenario_ids"])):
+            job = claim_eval(bid, batch["harness_commit"], batch["scenario_ids"], batch["models"],
+                             batch["budgets"], routes, model)
+            assert job["slot"] == slot
+            settle_eval(job, routes[model], "prior-" + job["scenario_id"], roster=bid,
+                        other_roster="unrelated", plain_refused=True)
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s) AND status='accepted'",
+                 (previous,), owner=True) == 50
+
+    script = (Path(__file__).resolve().parents[2] / "scripts" / runner.PARTNER_BINDING).read_text()
+    assert script.count(runner.PARTNER_BINDING_REVIEW) == 1
+    raw, receipts = _partner_binding_fixture()
+    batches = json.loads(raw)["batches"]
+    assert len(raw) <= 16384
+    candidate = script.replace(runner.PARTNER_BINDING_REVIEW, sha256(raw).hexdigest())
+
+    def apply(data, migration=candidate):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            runner._stage_receipts(cur, (data,), wording=True)
+            cur.execute(migration)
+
+    def operator(receipt):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)", (receipt,))
+            return cur.fetchone()[0]
+
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    before, ledger = p.sql(grants, owner=True), _ledger_fingerprints(p)
+    ids = [r["batch"] for r in batches]
+    with pytest.raises(p.driver.Error, match="partner binding review digest mismatch"):
+        apply(raw + b" ")
+    assert not _registrations(p, ids) and p.sql(grants, owner=True) == before
+    drift = ("UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256="
+             f"'{batches[-1]['held']['scope_sha256']}';\nDO $release$")
+    with pytest.raises(p.driver.Error, match="partner binding opening drift"):
+        apply(raw, candidate.replace("DO $release$", drift))
+    disabled = p.sql(grants, owner=True)
+    assert len(disabled) == len(before) + 50 and not any(disabled[k]["enabled"] for k in disabled.keys() - before)
+    apply(raw)
+    granted = p.sql(grants, owner=True)
+    apply(raw)
+    assert p.sql(grants, owner=True) == granted and all(granted[k] == v for k, v in before.items())
+    assert _ledger_fingerprints(p) == ledger and _registrations(p, previous) == prior
+    actual = _registrations(p, ids)
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        operator(receipts["ZA00", "canary"] + " ")
+    for i, row in enumerate(batches):
+        bid, prefix, model = row["batch"], row["prefix"], row["model"]
+        batch, roster = actual[bid]["batch"], actual[bid]["roster"]
+        cap = 13250 if prefix[1] == "G" else 1750
+        assert batch["harness_commit"] == skills.PARTNER_BINDING_SOURCE
+        assert batch["scenario_ids"] == [f"{prefix}-s{n+1}" for n in range(20)]
+        assert batch["models"] == [model] * 20 and batch["prices"] == {model: 0}
+        assert batch["budgets"] == roster["slot_caps"] == {model: cap}
+        assert roster["route_map"] == {model: row["route"]} and roster["canary_slots"] == [0, 1]
+        assert state(p, bid, model)["eligible_slots"] == []
+        for part in ("canary", "held"):
+            scope = granted[row[part]["scope_sha256"]]
+            assert scope["purpose"] == f"Partner binding (partner-binding-2026-12-25) {prefix} {part}"
+            assert scope["enabled"] is (i < 5 and part == "canary")
+            if not scope["enabled"]:
+                with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                    operator(receipts[prefix, part])
+        if i < 5:
+            assert operator(receipts[prefix, "canary"])["changed_count"] == 2
+            assert state(p, bid, model)["eligible_slots"] == [0, 1]
+            for slot in range(2):
+                job = claim_eval(bid, batch["harness_commit"], batch["scenario_ids"], batch["models"],
+                                 batch["budgets"], roster["route_map"], model)
+                assert (job["slot"], job["attempt"], job["budget_microusd"], job["reward_rate_bps"]) == (
+                    slot, 1, cap, 13000)
+                settle_eval(job, row["route"], f"partner-{prefix}-{slot}", roster=bid,
+                            other_roster=ids[(i+1) % 5], plain_refused=True)
+            with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                operator(receipts[prefix, "held"])
+        assert state(p, bid, model)["eligible_slots"] == []
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(draw_cap),bool_and(work_rank=0 AND slot IN (0,1))) "
+                 "FROM collection_selected_slots WHERE batch_id=ANY(%s)", (ids,), owner=True) == [10, 40500, True]
+    with pytest.raises(p.driver.Error, match="inventory or prior activity differs"):
+        apply(raw)
+    assert p.sql(grants, owner=True) == granted

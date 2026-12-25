@@ -249,6 +249,14 @@ class Roster:
             raise ValueError("unassigned email response")
         return self.parse(reply)
 
+    def parse_partner(self, reply, body, slot):
+        """Bind every reply to its assigned wire. The private grader handles blank fields."""
+        self.scenario_for(slot)
+        if (self.lane != "partner_binding" or ranked.digest(body) != self.hashes[slot]
+                or ranked.digest(body["response_format"]) != PARTNER_BINDING_SCHEMA):
+            raise ValueError("unassigned partner response")
+        return self.parse(reply)
+
     def parse_state(self, reply, body, slot):
         """Keep the direct and repair formats bound to their own slots."""
         self.scenario_for(slot)
@@ -332,6 +340,7 @@ WORKFLOW = Roster(
 )
 _DOMAIN_TYPES = {
     "email_revision": dict(recipient=str, service=str, subject=str, body=str),
+    "partner_binding": dict(left_action=str, left_source=str, right_action=str, right_source=str),
     "sales-policy": dict(buyer=str, history=list),
     "withheld": dict(lookup=str, decision=str),
     "escalation": dict(first=str, second=str, third=str, fourth=str),
@@ -871,6 +880,46 @@ WITHHELD_ROSTERS = _mini_rosters(
     "b6b76836ad8fc3e73d6c3f1c17fa278b80c79c18", "A134", 32768,
 )
 ROSTERS += WITHHELD_ROSTERS
+
+# Poet 754. Five waves of four Mini arms and one Glimmer control. Selection is separate.
+PARTNER_BINDING_FILE = FACILITY_FILE.with_name("partner-binding-rosters.json")
+PARTNER_BINDING_PIN = "ce13ff0a936bc408eb19d78cd4b4bfe751ff38472f4a982d37392e03f6a02917"
+PARTNER_BINDING_SOURCE = "f3ad60ffe6488da42748ca80fc784cd3cb4cffd0"
+PARTNER_BINDING_SCHEMA = "f9b56e7ef3328cf28204a91a7fb2fa24a33d38d9e58ad336db9b1d60e0a40a20"
+
+
+def partner_binding_rosters(path, existing):
+    pins = _private_roster(path, PARTNER_BINDING_PIN, 81920)
+    if not isinstance(pins, list) or len(pins) != 25:
+        return ()
+    seen = {h for r in existing for h in r.hashes}
+    blocks = {r.BLOCK_SHA for r in existing}
+    names = {r.ID for r in existing}
+    prefixes = {r.prefix for r in existing}
+    result = []
+    for i, pin in enumerate(pins):
+        wave, arm = divmod(i, 5)
+        label = "ABCDG"[arm]
+        model, cap = (ranked.MUSE_GLIMMER, 13250) if label == "G" else (ranked.MINI, 1750)
+        prefix = f"Z{label}{wave:02d}"
+        name = "base-skills-partner-" + prefix.lower()
+        hashes = tuple(pin["hashes"])
+        if (pin["ID"] != name or pin["prefix"] != prefix or name in names or prefix in prefixes
+                or pin["block"] in blocks or pin["model"] != model or pin["cap"] != cap
+                or pin["tokens"] != 8192 or pin["arm"] != "ED" or pin["lane"] != "partner_binding"
+                or pin["schemas"] != [PARTNER_BINDING_SCHEMA] * 20 or len(hashes) != 20
+                or len(set(hashes)) != 20 or not seen.isdisjoint(hashes)):
+            return ()
+        seen.update(hashes)
+        blocks.add(pin["block"])
+        result.append(Roster(name, prefix, pin["block"], PARTNER_BINDING_SCHEMA, hashes,
+                             SOURCE=PARTNER_BINDING_SOURCE, MODEL=model, COUNT=20,
+                             MAX_TOKENS=8192, CAP_MICROUSD=cap, lane="partner_binding", arm="ED"))
+    return tuple(result)
+
+
+PARTNER_BINDING_ROSTERS = partner_binding_rosters(PARTNER_BINDING_FILE, ROSTERS)
+ROSTERS += PARTNER_BINDING_ROSTERS
 
 # Poet 700. Bind only the ten reviewed source requests.
 SALES_POLICY_HASHES = (

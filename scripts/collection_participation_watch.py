@@ -36,8 +36,9 @@ RESERVE_ALERT = "approved queue windows cover under 24 hours of starts; " + NO_P
 # like a long runway. These ask an owner to act; they never approve windows or change spend.
 RUNWAY_HISTORY_HOURS = 6
 RUNWAY_SAMPLE_MINUTES = 10
+EMPTY_PREVIEW = "no approved supply left for new starts; check the next reviewed window"
 RUNWAY_STAGES = (
-    ("exhausted", 0, "approved queue exhausted; miners are idle until the SUBNET desk applies a window"),
+    ("exhausted", 0, "approved supply below one worker wave; inspect remaining slots and recent starts"),
     ("under_4h", 4, "approved queue runs out within 4 hours at the recent peak pace; escalate to LAB COORDINATOR"),
     ("under_12h", 12, "approved queue runs out within 12 hours at the recent peak pace; SUBNET desk: apply the next window"),
 )
@@ -764,6 +765,9 @@ def save(directory, data):
         prior = previous.get("runway") if isinstance(previous.get("runway"), dict) else {"stage": "unknown"}
         data["runway"] = dict(prior, history=[], stale=True)
     current.update({text: True for name, _, text in RUNWAY_STAGES if data["runway"].get("stage") == name})
+    # The escalation stage includes partial waves. Only an empty supply precludes a new start.
+    if data["runway"].get("stage") == "exhausted" and data["runway"].get("supply") == 0:
+        current[EMPTY_PREVIEW] = True
     for name in last_read:
         if name not in data:
             current[name + " read unavailable"] = 1

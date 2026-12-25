@@ -7193,6 +7193,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     precedence_ids = _check_paired_opening(p, claim_eval, settle_eval, study="precedence")
     prior_rosters = _registrations(p, precedence_ids)
     _check_paired_opening(p, claim_eval, settle_eval, study="audience")
+    _check_facility_opening(p, claim_eval, settle_eval)
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -7300,3 +7301,66 @@ def _check_paired_opening(p, claim_eval, settle_eval, *, study):
         apply(raw)
     assert p.sql(grants, owner=True) == granted
     return ids
+
+
+def _check_facility_opening(p, claim_eval, settle_eval):
+    from tests.lab_arena.collection_facility_registration_pg_test import MIGRATION, _aggregate_ids
+    from scripts.collection_queue_receipts import prepare
+
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    # The private roster exists only on the worker. Use the two public
+    # commitments from registration and recreate their exact operator scopes.
+    batch, pins = _aggregate_ids(MIGRATION.read_text())
+    model, route = "thinkingmachines/inkling-2-mini", "primeintellect/flex"
+    receipts = []
+    for start, stop in ((0, 2), (2, 10)):
+        receipt, summary = prepare(
+            f"base-skills-facility-source-f01304-{start}-{stop}",
+            [[batch, i, f"F01304-s{i+1}", model, 1, 5000] for i in range(start, stop)],
+        )
+        receipts.append((summary["scope_sha256"], json.dumps(receipt, sort_keys=True, indent=2) + "\n"))
+
+    def migrate(sql):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(sql)
+
+    def select_receipt(data):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)", (data,))
+            return cur.fetchone()[0]
+
+    migrate((root / "1088-facility-disabled-roster.sql").read_text())
+    script = (root / "1139-admit-facility-opening.sql").read_text()
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    before = p.sql(grants, owner=True)
+    ledger = _ledger_fingerprints(p)
+    (first, initial), (second, held) = receipts
+    assert [first, second] == pins
+    assert not before[first]["enabled"] and not before[second]["enabled"]
+    with pytest.raises(p.driver.Error, match="304 scope or prior activity differs"):
+        migrate(script.replace(second, "0"*64))
+    with pytest.raises(p.driver.Error, match="facility roster conflict"):
+        migrate(script.replace("primeintellect/flex", "other"))
+    assert p.sql(grants, owner=True) == before
+    migrate(script)
+    migrate(script)
+    expected = {k: dict(v, enabled=True) if k == first else v for k, v in before.items()}
+    assert p.sql(grants, owner=True) == expected and _ledger_fingerprints(p) == ledger
+    b = _registrations(p, [batch])[batch]["batch"]
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        select_receipt(held)
+    assert select_receipt(initial)["changed_count"] == 2
+    assert state(p, batch, model)["eligible_slots"] == [0, 1]
+    for slot in range(2):
+        job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"],
+                         b["budgets"], {model: route}, model)
+        assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, 5000)
+        settle_eval(job, route, f"facility-{slot}", roster=batch, other_roster="unrelated", plain_refused=True)
+    assert state(p, batch, model)["eligible_slots"] == []
+    with pytest.raises(p.driver.Error, match="304 scope or prior activity differs"):
+        migrate(script)
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        select_receipt(held)
+    assert p.sql(grants, owner=True) == expected

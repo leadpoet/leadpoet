@@ -452,7 +452,10 @@ def test_existing_write_window_survives_provider_deadline_or_freezes_incomplete(
 @pytest.mark.parametrize("protocol", ["http", "frame"])
 def test_failed_socket_write_is_retained_after_drain(short_dir, protocol):
     if protocol == "frame":
-        api, server, state, connection = _start_frame(short_dir, read_timeout=0.05)
+        # The failed write keeps its handler admitted for one socket timeout.
+        # Use the default 0.5 s, as the http case does: 50 ms lost the drain
+        # race on busy CI runners (Deploy Checks, Dec 20 and Dec 25).
+        api, server, state, connection = _start_frame(short_dir, read_timeout=0.5)
         peer = connection
     else:
         api = PausedApi()

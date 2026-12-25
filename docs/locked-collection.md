@@ -268,6 +268,10 @@ by batch, model and route. A missing or stale report means unknown.
   against the original dispatch and bill. Preserve ambiguous attempts and all
   holds. A healthy independent batch may still proceed.
 - `hour` groups jobs finished in the last hour and currently outstanding work.
+  From migration 1134, `rewarded_microusd` includes payable job shares,
+  interruptions and settled usage credits for that group. A later bill can
+  change the figure while a job remains in the window. Read the signed
+  quote and settlement receipt for the actual epoch and payment.
   Billed provider charges, recorded job rewards, unresolved reservations and
   pending reward caps are separate views of subnet money in micro-USD. They
   overlap. Held failure totals span the full affected batch and can overlap

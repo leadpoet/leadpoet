@@ -7016,3 +7016,49 @@ def _check_sales_policy_registration(p, claim_eval, settle_eval, *, source_check
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
         operator(receipts[row["held"]["scope_sha256"]])
     assert p.sql(grants, owner=True) == after
+
+    if withheld:
+        _check_withheld_remainder(p, batch, model, receipts[row["held"]["scope_sha256"]], operator)
+
+
+def _check_withheld_remainder(p, batch, model, receipt, operator):
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts/1131-approve-withheld-pilot-remainder.sql").read_text()
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    original = p.sql(grants, owner=True)
+    ledger = _ledger_fingerprints(p)
+    pin = sha256(receipt.encode()).hexdigest()
+
+    def migrate(body):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(body)
+
+    # Replace only the private opening evidence with the disposable PG receipts.
+    with pytest.raises(p.driver.Error, match="signed evidence, bill or target differs"):
+        migrate(sql)
+    rows = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(d.receipt::text,r.cost_microusd,j.price_microusd) ORDER BY j.slot) "
+        "FROM collection_jobs j JOIN collection_vault_dispatches d USING(job_id) "
+        "JOIN collection_call_receipts r USING(job_id,request_id) WHERE j.batch_id=%s", (batch,), owner=True)
+    assert len(rows) == 2 and all((cost, price) == (40, 52) for _, cost, price in rows)
+    signed = sha256(",".join(sha256(r[0].encode()).hexdigest() for r in rows).encode()).hexdigest()
+    local, n = re.subn(r"signed_set_sha256 constant text := '[0-9a-f]{64}'",
+                       f"signed_set_sha256 constant text := '{signed}'", sql)
+    assert n == 1
+    local = local.replace("integer := 827;", "integer := 80;").replace("integer := 1076;", "integer := 104;")
+    for bad in (local.replace("integer := 104;", "integer := 103;"),
+                local.replace("integer := 80;", "integer := 81;")):
+        with pytest.raises(p.driver.Error, match="signed evidence, bill or target differs"):
+            migrate(bad)
+    assert p.sql(grants, owner=True) == original
+    migrate(local)
+    migrate(local)
+    assert p.sql(grants, owner=True) == {**original, pin: dict(original[pin], enabled=True)}
+    assert _ledger_fingerprints(p) == ledger
+    assert state(p, batch, model)["eligible_slots"] == []
+    assert operator(receipt)["changed_count"] == 8
+    assert state(p, batch, model)["eligible_slots"] == list(range(2, 10))
+    with pytest.raises(p.driver.Error, match="135 requires only the original opening"):
+        migrate(local)

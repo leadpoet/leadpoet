@@ -20,7 +20,7 @@ def _document(roster, *, request_hash=None, route=None, tokens=None):
         "request_hash": request_hash or roster.hashes[0],
         "model": model,
         "route": route or roster.ROUTES[model],
-        "limits": ranked_campaign.provider_policy(model)["max_price"],
+        "limits": ranked_campaign.max_price(model),
         "tokens": roster.MAX_TOKENS if tokens is None else tokens,
         "wire_bytes": 100,
         "response_schema_sha256": "sha256:" + roster.schema_hash,
@@ -173,7 +173,7 @@ def test_mini_scorecard_catalog_is_distinct_from_measurement(monkeypatch):
     assert seen[0] == icp_fit.ROUTES and seen[1] in ranked_campaign.EVALUATION_ROUTE_SETS
     monkeypatch.setattr(collection_vault, "endpoint_prices", collection_prices.endpoint_prices)
     monkeypatch.setattr(collection_prices, "_true_zdr_routes", lambda *_: {})
-    monkeypatch.setattr(collection_prices, "_pinned_endpoint", lambda *_: {"supported_parameters": []})
+    monkeypatch.setattr(collection_prices, "_pinned_endpoint", lambda *_, **__: {"supported_parameters": []})
     with pytest.raises(collection_prices.CatalogError, match="structured output"):
         lookup(mini, tag, 1, scorecard=True)
 
@@ -292,6 +292,7 @@ def test_added_skills_require_the_frozen_default_mini_roster(tmp_path, monkeypat
 
 @pytest.mark.parametrize("model,route,named", [
     (ranked_campaign.ASTRA, "openai", True), (ranked_campaign.SOL, "openai", True),
+    (ranked_campaign.OPUS_56, "google-vertex/global", True), (ranked_campaign.FABLE, "google-vertex/global", True),
     (ranked_campaign.LUNA, "azure", False)])
 def test_sales_wire_selects_the_retention_roster_from_its_registered_batch(monkeypatch, model, route, named):
     from lab_arena import collection_sales_workflows

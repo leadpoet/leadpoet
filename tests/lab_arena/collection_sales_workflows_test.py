@@ -243,7 +243,7 @@ def test_later_arm_keeps_its_own_study_and_binding(tmp_path, monkeypatch):
         sales.installed(linked, model)
 
 
-def test_only_the_astra_arm_sends_a_reasoning_setting():
+def test_only_astra_and_fable_send_a_reasoning_setting():
     turn = dict(schema=dict(type="object", properties={"count": {"type": "integer"}}, required=["count"],
                             additionalProperties=False))
     messages = [dict(role="system", content="A toy game."), dict(role="user", content="Choose.")]
@@ -260,15 +260,26 @@ def test_only_the_astra_arm_sends_a_reasoning_setting():
     assert "reasoning" not in sol and sol["provider"] == {**ranked.provider_policy(ranked.SOL), "only": ["openai"]}
     with pytest.raises(ValueError, match="endpoint drift"):
         sales._body(dict(arm(ranked.SOL), policy=ranked.provider_policy(ranked.SOL)), messages, turn, 0)
-    assert all(sales.policy(m) == ranked.provider_policy(m) for m in sales.ARMS if m != ranked.SOL)
+    # Opus 5.6 and Fable 5.2 state on the wire that their provider keeps requests. Nothing else is relaxed.
+    for model, extra in ((ranked.OPUS_56, {}), (ranked.FABLE, {"reasoning": low})):
+        kept = sales._body(arm(model, **extra), messages, turn, 0)
+        assert kept.get("reasoning") == extra.get("reasoning") and kept["provider"] == {
+            "only": ["google-vertex/global"], "zdr": False, "data_collection": "deny", "allow_fallbacks": False,
+            "require_parameters": True, "max_price": ranked.max_price(model)}
+        with pytest.raises(ValueError, match="endpoint drift"):
+            sales._body(dict(arm(model, **extra), policy={**sales.policy(model), "zdr": True}), messages, turn, 0)
+    own = (ranked.SOL, ranked.OPUS_56, ranked.FABLE)
+    assert all(sales.policy(m) == ranked.provider_policy(m) for m in sales.ARMS if m not in own)
     for bad in (arm(ranked.ASTRA), arm(ranked.ASTRA, reasoning={"effort": "high", "exclude": False}),
-                arm(ranked.LUNA, reasoning=low), arm(ranked.SOL, reasoning=low)):
+                arm(ranked.LUNA, reasoning=low), arm(ranked.SOL, reasoning=low),
+                arm(ranked.OPUS_56, reasoning=low), arm(ranked.FABLE)):
         with pytest.raises(ValueError, match="reasoning drift"):
             sales._body(bad, messages, turn, 0)
 
 
-@pytest.mark.parametrize("model,named", [(ranked.ASTRA, True), (ranked.SOL, True), (ranked.LUNA, False)])
-def test_worker_names_the_retention_roster_only_for_astra_and_sol(monkeypatch, model, named):
+@pytest.mark.parametrize("model,named", [(ranked.ASTRA, True), (ranked.SOL, True), (ranked.OPUS_56, True),
+                                         (ranked.FABLE, True), (ranked.LUNA, False)])
+def test_worker_names_the_retention_roster_only_for_the_approved_arms(monkeypatch, model, named):
     from types import SimpleNamespace
     from lab_arena import collection_prices, collection_sales_worker as worker, collection_vault
 

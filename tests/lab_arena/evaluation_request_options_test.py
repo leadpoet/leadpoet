@@ -14,6 +14,7 @@ from lab_arena import (
     collection_vault as gateway,
     ranked_campaign,
 )
+from lab_arena.collection_sales_workflows import policy as sales_policy
 from lab_arena.evaluation_request_options import REASONING_OFF, with_options
 from lead_order_vault import envelope, icp_fit
 from lead_order_vault.vault import (
@@ -191,7 +192,7 @@ def test_every_priced_evaluation_model_fits_the_call_cap_at_the_body_limit(model
         "response_format": {"type": "json_schema", "json_schema": {
             "name": "action", "strict": True, "schema": {"type": "object"}}},
         "max_tokens": max(ranked_campaign.ranked_max_output_tokens(model), 32_768),
-        "provider": ranked_campaign.provider_policy(model),
+        "provider": sales_policy(model),
         "usage": {"include": True},
     }
     size = len(ranked_campaign.wire_bytes(request))

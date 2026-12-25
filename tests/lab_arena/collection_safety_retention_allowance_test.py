@@ -184,8 +184,9 @@ def test_only_registered_sales_sol_batches_may_use_the_named_tier(monkeypatch):
     pins = LATER_ARMS[SOL]
     assert prices.SALES_SOL_ROUTES == OPENAI_ROUTES == {SOL: "openai"} and len(pins) == 15
     assert {b for b in BATCHES if prices.sales_safety_routes(b) == OPENAI_ROUTES} == pins.keys()
-    # Every Sales batch outside the two named arms stays strict.
-    assert {b for b in BATCHES if prices.sales_safety_routes(b)} == pins.keys() | LATER_ARMS[astra].keys()
+    # Every Sales batch outside the four named arms stays strict.
+    named = (SOL, astra, ranked_campaign.OPUS_56, ranked_campaign.FABLE)
+    assert {b for b in BATCHES if prices.sales_safety_routes(b)} == {b for m in named for b in LATER_ARMS[m]}
     for roster in pins:
         assert prices.safety_retention_allowed(roster, OPENAI_ROUTES, SOL)
         assert not prices.safety_retention_allowed(roster, OPENAI_ROUTES, SOL, correction=True)
@@ -208,6 +209,71 @@ def test_only_registered_sales_sol_batches_may_use_the_named_tier(monkeypatch):
     assert collection_vault.route_prices(SOL, "openai", 1, roster=roster, scorecard=True) == {"prompt": "0"}
     assert seen == [(OPENAI_ROUTES, {"models": [SOL], "roster": roster})]
     for args, kwargs in (((SOL, "azure", 1), {}), ((astra, "openai", 1), {}), ((SOL, "openai", 1), {"standing": True})):
+        with pytest.raises(ValueError, match="invalid_route"):
+            collection_vault.route_prices(*args, roster=roster, **kwargs)
+    collection_vault.route_prices.cache_clear()
+
+
+@pytest.mark.parametrize("model", [ranked_campaign.OPUS_56, ranked_campaign.FABLE])
+def test_only_registered_sales_batches_may_use_a_model_no_provider_lists_as_zero_retention(monkeypatch, model):
+    """Approved December 25 for the fictional Sales 1000 cases: one exact Google route per model."""
+    from lab_arena.collection_sales_index import BATCHES, LATER_ARMS
+    from lead_order_vault.vault import EVALUATION_RETENTION_ROUTES
+
+    google = "google-vertex/global"
+    routes = {model: google}
+    other_model, = {ranked_campaign.OPUS_56, ranked_campaign.FABLE} - {model}
+    # The vault and the gateway name the same models and routes.
+    assert {m: r for one in ranked_campaign.SALES_RETAINED_ROUTES for m, r in one.items()} == EVALUATION_RETENTION_ROUTES
+    pins = LATER_ARMS[model]
+    assert len(pins) == 15 and {b for b in BATCHES if prices.sales_safety_routes(b) == routes} == pins.keys()
+    for roster in pins:
+        assert prices.safety_retention_allowed(roster, routes, model)
+        assert not prices.safety_retention_allowed(roster, routes, model, correction=True)
+        for wrong in ({model: "anthropic"}, {model: "azure"}, {**routes, other_model: google}):
+            assert not prices.safety_retention_allowed(roster, wrong, model)
+        assert not prices.safety_retention_allowed(roster, {other_model: google}, other_model)
+    roster = next(iter(pins))
+
+    prompt, completion, day = {ranked_campaign.OPUS_56: (4, 20, "20261221"), ranked_campaign.FABLE: (8, 40, "20261109")}[model]
+    assert ranked_campaign.max_price(model) == {"prompt": prompt, "completion": completion, "request": 0}
+
+    def unlisted(tag=google, revision=f"{model}-{day}", effort=("reasoning", "reasoning_effort"), **pricing):
+        """Today's public catalog: the endpoint is live, and the zero-retention list does not name it."""
+        row = {"tag": tag, "status": 0, "model_id": model, "name": "Google | " + revision, "provider_name": "Google",
+               "max_completion_tokens": 128000,
+               "supported_parameters": [*effort, "max_tokens", "response_format", "structured_outputs"],
+               "pricing": {"prompt": str(prompt / 1e6), "completion": str(completion / 1e6), **pricing}}
+
+        def read(request, timeout):
+            data = [] if request.full_url.endswith("/endpoints/zdr") else {"id": model, "endpoints": [row]}
+            return io.BytesIO(json.dumps({"data": data}).encode())
+        return read
+
+    table = endpoint_prices(routes, models=[model], roster=roster, open_url=unlisted())
+    assert table["safety_retention"] == {"roster": roster, "models": [model]}
+    for wrong in (None, next(iter(LATER_ARMS[other_model])), next(iter(LATER_ARMS[SOL])), roster + "x"):
+        with pytest.raises(CatalogError, match="strict zero-retention"):
+            endpoint_prices(routes, models=[model], roster=wrong, open_url=unlisted())
+    for wrong in (unlisted(tag="anthropic"), unlisted(revision=model + "-20270101"), unlisted(prompt="0.001")):
+        with pytest.raises(CatalogError):
+            endpoint_prices(routes, models=[model], roster=roster, open_url=wrong)
+    if model == ranked_campaign.FABLE:
+        with pytest.raises(CatalogError):  # Fable asks for low effort, so the route must accept it.
+            endpoint_prices(routes, models=[model], roster=roster, open_url=unlisted(effort=("reasoning",)))
+    # Sol and Astra still need their route listed: the missing-row rule covers only these two models.
+    with pytest.raises(CatalogError, match="strict zero-retention"):
+        prices._pinned_endpoint(model, google, ranked_campaign.REVISIONS[model], {}, unlisted())
+    with pytest.raises(KeyError):
+        ranked_campaign.provider_policy(model)
+
+    seen = []
+    monkeypatch.setattr(collection_vault, "endpoint_prices",
+                        lambda r, **kw: seen.append((r, kw)) or {"models": {model: {"prompt": "0"}}})
+    collection_vault.route_prices.cache_clear()
+    assert collection_vault.route_prices(model, google, 1, roster=roster, scorecard=True) == {"prompt": "0"}
+    assert seen == [(routes, {"models": [model], "roster": roster})]
+    for args, kwargs in (((model, "anthropic", 1), {}), ((other_model, google, 1), {}), ((model, google, 1), {"standing": True})):
         with pytest.raises(ValueError, match="invalid_route"):
             collection_vault.route_prices(*args, roster=roster, **kwargs)
     collection_vault.route_prices.cache_clear()

@@ -45,14 +45,30 @@ ARMS = {
         "8997edf72319e0ddd97d628c01567c3b2367def40c9b30abb529be186f175dfe",
         "152e14cf12025e2cfbc155bf9509dee5f66b605e8625f796948e34c45282692a",
     ),
+    ranked.OPUS_56: (
+        "3beb1424cdb35df1f5bb7527cb2dd4be86dcf768169bc2207ce0001d4be832fe",
+        "e7fbf4280094ee583a053f225170ebf64c6eb41ab917c092eb057259422e1767",
+    ),
+    ranked.FABLE: (
+        "d5907caa5964495bb5ecc4d84db7e157be662f5f43fc614b291bc6e127b079c3",
+        "c9e517345a14022fe609bbf9d5563e21ff44d62bfa0f1ef111b492721c356643",
+    ),
 }
 
 
-ASTRA_REASONING = {"effort": "low", "exclude": False}
+LOW_REASONING = {"effort": "low", "exclude": False}
+LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
 
 
 def policy(model):
-    """The provider block an arm sends. Only Sol leaves its default route, for its Sales 1000 allowance."""
+    """The provider block an arm sends. Only Sol leaves its default route, for its Sales 1000 allowance.
+
+    Opus 5.6 and Fable 5.2 have no zero-retention provider, and the vault accepts them only when they say so.
+    """
+    retained = next((routes for routes in ranked.SALES_RETAINED_ROUTES if model in routes), None)
+    if retained is not None:
+        return {"only": [retained[model]], "zdr": False, "data_collection": "deny", "allow_fallbacks": False,
+                "require_parameters": True, "max_price": ranked.max_price(model)}
     base = ranked.provider_policy(model)
     return {**base, "only": [SALES_SOL_ROUTES[model]]} if model in SALES_SOL_ROUTES else base
 
@@ -118,10 +134,10 @@ def _body(arm, messages, turn, index):
     )
     # Only a design that pins a setting sends one. Every earlier arm keeps the provider default.
     if "reasoning" in arm:
-        _require(model == ranked.ASTRA and arm["reasoning"] == ASTRA_REASONING, "sales reasoning drift")
+        _require(model in LOW_REASONING_ARMS and arm["reasoning"] == LOW_REASONING, "sales reasoning drift")
         body["reasoning"] = dict(arm["reasoning"])
     else:
-        _require(model != ranked.ASTRA, "sales reasoning drift")
+        _require(model not in LOW_REASONING_ARMS, "sales reasoning drift")
     vault.check_evaluation_body(body, len(ranked.wire_bytes(body)))
     _require(broker.bounded_input_tokens(body) <= 6144 + index * 8192, "sales history exceeds reservation")
     return body

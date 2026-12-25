@@ -34,6 +34,11 @@ MINIMAX_M3 = "minimax/minimax-m3"
 # rosters (P_PANEL_GLM53_FLASH_ROUTES), so it is not in ALL_ROUTES either.
 GLM_53_FLASH = "z-ai/glm-5.3-flash"
 LUNA = "openai/gpt-6-luna"
+# No provider lists zero retention for these two. They run only in their own Sales 1000 batches
+# (SALES_RETAINED_ROUTES), so provider_policy, which always demands it, has no route for them.
+OPUS_56 = "anthropic/claude-opus-5.6"
+FABLE = "anthropic/claude-fable-5.2"
+SALES_RETAINED_ROUTES = ({OPUS_56: "google-vertex/global"}, {FABLE: "google-vertex/global"})
 # Only the hashed skill requests use these. Preserve every prior campaign's route map.
 HAIKU = "anthropic/claude-haiku-5.5"
 SOL_6 = "openai/gpt-6-sol"
@@ -243,7 +248,7 @@ EVALUATION_ROUTE_SETS = (
     P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
     *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, P_PANEL_GLM_ROUTES, P_PANEL_MINIMAX_ROUTES,
     *P_PANEL_PRO_SERVING_PICK_ROUTES, P_PANEL_GLM53_FLASH_ROUTES, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES,
-    *SALES_227_ROUTE_SETS, ALL_ROUTES,
+    *SALES_227_ROUTE_SETS, *SALES_RETAINED_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -266,6 +271,8 @@ REVISIONS = {
     TERRA_61: "openai/gpt-6.1-terra-20261026",
     GLM_52: "z-ai/glm-5.2-20260616",
     LUNA: LUNA + "-20260922",
+    OPUS_56: OPUS_56 + "-20261221",
+    FABLE: FABLE + "-20261109",
     HAIKU: HAIKU + "-20261007",
     SOL_6: SOL_6 + "-20260922",
     GLM_54: "z-ai/glm-5.4-20261202",
@@ -351,6 +358,8 @@ PRICE_LIMITS = {
     MISTRAL_5_NANO: (0.0525, 0.15),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
+    OPUS_56: (4, 20),
+    FABLE: (8, 40),
     # Include the higher prompt-length tiers, even on the short skill packets.
     HAIKU: (0.5, 2.5),
     SOL_6: (4, 15),
@@ -491,6 +500,8 @@ def validate_catalog(model, endpoint, route=None):
                           "input_cache_read": "0.0000008", "input_cache_write": "0.00002"}]:
             raise ValueError("Astra long-context tariff changed")
         overrides = None
+    if model == FABLE and not {"reasoning", "reasoning_effort"} <= supported:
+        raise ValueError("Fable reasoning controls changed")
     if overrides:
         if model not in (SOL, SOL_6, LUNA, HAIKU, DEEPSEEK_V41_FLASH_1214) or not isinstance(overrides, list):
             raise ValueError("ranked endpoint has unknown or tiered pricing")

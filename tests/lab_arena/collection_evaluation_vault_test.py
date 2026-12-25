@@ -7,8 +7,11 @@ import json
 
 import pytest
 
+from lead_order_vault import provider_inference
 from lead_order_vault.envelope import canonical
-from lead_order_vault.vault import Vault, VaultError, _evaluation_response_binding
+from lead_order_vault.vault import (
+    EVALUATION_RETENTION_ROUTES, Vault, VaultError, _evaluation_response_binding, check_evaluation_body,
+)
 
 
 SCOPE = {
@@ -505,3 +508,55 @@ def test_evaluation_body_with_a_repeated_member_is_refused(original, repeated):
         Vault._authorize_standing(vault, SCOPE, "POST", path, plain.replace(original, repeated),
                                   "sealed-envelope", header)
     assert len(claims) == 1
+
+
+def _routed(model, route, **policy):
+    body = wire()
+    return {**body, "model": model, "provider": {**body["provider"], "only": [route], **policy}}
+
+
+def _forwards(body):
+    try:
+        check_evaluation_body(body, len(canonical(body)))
+    except (ValueError, TypeError, KeyError):
+        return False
+    return True
+
+
+def test_only_two_exact_models_may_use_a_provider_that_keeps_requests():
+    google = "google-vertex/global"
+    opus, fable = "anthropic/claude-opus-5.6", "anthropic/claude-fable-5.2"
+    assert EVALUATION_RETENTION_ROUTES == {opus: google, fable: google}
+    for model in (opus, fable):
+        assert _forwards(_routed(model, google, zdr=False))
+        # The request must state the exception; it never passes as zero retention.
+        for zdr in (True, None, 0, "false"):
+            assert not _forwards(_routed(model, google, zdr=zdr))
+        missing = _routed(model, google)
+        del missing["provider"]["zdr"]
+        assert not _forwards(missing)
+        for route in ("anthropic", "azure", "azure/global", "claude-on-aws", "google-vertex", "anthropic/fast"):
+            assert not _forwards(_routed(model, route, zdr=False))
+        for change in ({"data_collection": "allow"}, {"allow_fallbacks": True}, {"require_parameters": False},
+                       {"only": [google, "anthropic"]}, {"only": []}):
+            assert not _forwards(_routed(model, google, **{"zdr": False, **change}))
+
+
+@pytest.mark.parametrize("model", [
+    "future/provider-model", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol",
+    "anthropic/claude-opus-5.6:beta", "anthropic/claude-fable-5", "Anthropic/claude-opus-5.6",
+])
+def test_every_other_model_still_needs_zero_retention(model):
+    assert not _forwards(_routed(model, "google-vertex/global", zdr=False))
+    assert not _forwards(_routed(model, "provider/route", zdr=0))
+
+
+def test_the_retention_exception_still_needs_the_gateway_and_stays_out_of_training():
+    body = _routed("anthropic/claude-fable-5.2", "google-vertex/global", zdr=False)
+    vault, claims = _vault({"authorized": False})
+    with pytest.raises(VaultError):
+        _authorize(vault, payload=body)
+    assert len(claims) == 1 and claims[0]["route"] == "google-vertex/global"
+    # The consent-bound inference path keeps its own zero-retention rule.
+    with pytest.raises(provider_inference.InferenceError, match="provider_policy_invalid"):
+        provider_inference._parse_json(canonical(body))

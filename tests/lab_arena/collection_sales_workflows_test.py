@@ -378,13 +378,14 @@ def test_only_astra_and_fable_send_a_reasoning_setting():
 
 @pytest.mark.parametrize("model", [ranked.QWEN4_35B, ranked.GLM_53_FLASH])
 def test_open_arms_stop_if_their_route_changes(model):
+    from lab_arena.collection_prices import ranked_reservation_rates
+
     route, = sales.policy(model)["only"]
-    price = ranked.max_price(model, route)
     endpoint = dict(quantization="bf16", max_completion_tokens=131072,
                     supported_parameters=[*ranked.REQUIRED_PARAMETERS, "reasoning"],
-                    pricing={k: str(price[k] / 1_000_000) for k in ("prompt", "completion")})
+                    pricing=ranked_reservation_rates(model, route))
     ranked.validate_catalog(model, endpoint, route)
-    dearer = {**endpoint["pricing"], "completion": str(price["completion"] * 1.01 / 1_000_000)}
+    dearer = {**endpoint["pricing"], "completion": "0.00000041"}
     for change in (dict(quantization="fp8"), dict(quantization=None), dict(max_completion_tokens=8192),
                    dict(max_completion_tokens=None), dict(pricing=dearer),
                    dict(supported_parameters=["reasoning"]),

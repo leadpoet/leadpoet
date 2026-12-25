@@ -179,7 +179,7 @@ def _probe_sales(ids, expected, staged):
     _check(checked == expected, "Sales coverage differs")
     archive, release = _live_release()
     for name in ("collection_vault.py", "collection_sales_workflows.py", "collection_sales_index.py",
-                 "ranked_campaign.py", "broker.py"):
+                 "collection_prices.py", "ranked_campaign.py", "broker.py"):
         actual = archive / "lab_arena" / name
         _check(actual.is_file() and not actual.is_symlink()
                and actual.read_bytes() == (Path(sales.__file__).parent / name).read_bytes(),

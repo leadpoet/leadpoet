@@ -23,7 +23,7 @@ from lab_arena.collection_intake import (
     STANDING_ROUTES,
     standing_tag_approved,
 )
-from lab_arena.collection_prices import endpoint_prices
+from lab_arena.collection_prices import SALES_ASTRA_ROUTES, endpoint_prices, sales_astra_roster
 from lab_arena.lead_orders.vault_client import (
     VaultClient,
     VaultTransport,
@@ -122,7 +122,7 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
                          + collection_base_skills.SALES_PANEL_ROSTERS + collection_base_skills.SALES_REVISED_ROSTERS + collection_base_skills.SALES_COUNTED_ROSTERS + collection_base_skills.SALES_COMPLETE_ROSTERS + collection_base_skills.SALES_PRIMARY_ROSTERS + collection_base_skills.SALES_POLICY_ROSTERS
                          + collection_base_skills.SALES_SOURCE_ROSTERS)
         base_skill = next((item for item in priced_skills if item.ID == roster), None)
-        routes = (collection_email_rl.routes("sol") if roster == collection_email_rl.SOL_SAFETY_BATCH
+        routes = (SALES_ASTRA_ROUTES if sales_astra_roster(roster) else collection_email_rl.routes("sol") if roster == collection_email_rl.SOL_SAFETY_BATCH
                   else base_skill.ROUTES if base_skill is not None
                   else collection_p_panel_spec.stage_routes(roster))
         if correction or standing or routes.get(model) != route:
@@ -453,6 +453,9 @@ def consume(database, document, caller):
             if research_responses or base_skill:
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             scenario, scorecard_batch = sales["scenario_id"], sales["batch_id"]
+            if model == ranked_campaign.ASTRA:
+                # The allowance follows the batch that owns this exact wire, never a caller's label.
+                priced_roster = scorecard_batch
             matched = []
             strict_ranked = False
         elif scorecard:

@@ -24,7 +24,14 @@ ARMS = {
         "72eba5c9d3d26a1bf5023ce246702487e34e694dcc2e9c995868bc627e95d93b",
         "229895fbdd5d44ca9cff7c84adf0884167612e99340d0c7090da54b09b5aa228",
     ),
+    ranked.ASTRA: (
+        "87faa89343b462392eee7538d9aaf5749dddf6a6451479ba28a9ee3b99f12fc0",
+        "d1591058bc748bdbcf8e4549e62ccc1d8a4b256b03311dec4ce9c558f8225ef1",
+    ),
 }
+
+
+ASTRA_REASONING = {"effort": "low", "exclude": False}
 
 
 def _require(ok, reason):
@@ -86,6 +93,12 @@ def _body(arm, messages, turn, index):
             json_schema=dict(name="sales_workflow", strict=True, schema=deepcopy(turn["schema"])),
         ),
     )
+    # Only a design that pins a setting sends one. Every earlier arm keeps the provider default.
+    if "reasoning" in arm:
+        _require(model == ranked.ASTRA and arm["reasoning"] == ASTRA_REASONING, "sales reasoning drift")
+        body["reasoning"] = dict(arm["reasoning"])
+    else:
+        _require(model != ranked.ASTRA, "sales reasoning drift")
     vault.check_evaluation_body(body, len(ranked.wire_bytes(body)))
     _require(broker.bounded_input_tokens(body) <= 6144 + index * 8192, "sales history exceeds reservation")
     return body

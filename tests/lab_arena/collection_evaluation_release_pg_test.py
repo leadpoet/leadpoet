@@ -7194,7 +7194,12 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     prior_rosters = _registrations(p, precedence_ids)
     _check_paired_opening(p, claim_eval, settle_eval, study="audience")
     _check_facility_opening(p, claim_eval, settle_eval)
-    _check_sales_luna_opening(p, claim_eval, settle_eval)
+    _check_sales_arm_opening(p, claim_eval, settle_eval, "Luna", "1147-register-sales-luna-opening.sql",
+                             "openai/gpt-6-luna", "azure", 7521,
+                             ("1151-open-sales-luna-wave1-remainder.sql", "1152-open-sales-luna-waves-2-3.sql"))
+    _check_sales_arm_opening(p, claim_eval, settle_eval, "Astra", "1150-register-sales-astra-opening.sql",
+                             "openai/gpt-6.3-astra", "openai", 384369,
+                             ("1155-open-sales-astra-wave1-remainder.sql", "1156-open-sales-astra-waves-2-3.sql"))
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -7373,15 +7378,17 @@ def _check_facility_opening(p, claim_eval, settle_eval):
     assert p.sql(grants, owner=True) == expected
 
 
-def _check_sales_luna_opening(p, claim_eval, settle_eval):
+def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model, route, cap, releases):
+    import re
+
     from lab_arena.collection_sales_index import LATER_ARMS
     from scripts.collection_queue_receipts import prepare
     from scripts.collection_scorecard import windows
     from tests.lab_arena.collection_standing_pool_pg_test import digest
 
-    script = (Path(__file__).resolve().parents[2] / "scripts/1147-register-sales-luna-opening.sql").read_text()
+    script = (Path(__file__).resolve().parents[2] / "scripts" / migration).read_text()
     rows = _read_rows(script, "$pins$")
-    model, route = "openai/gpt-6-luna", "azure"
+    tag = label.lower()
     assert {r["bid"]: r["slots"] for r in rows} == LATER_ARMS[model]
     receipts, opening = {}, set()
     for r in rows:
@@ -7416,7 +7423,7 @@ def _check_sales_luna_opening(p, claim_eval, settle_eval):
         named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
         chain = (None, None)
         for turn in range(depth + 1):
-            request, label = f"eval-{turn}", f"luna-full-{depth}-{turn}"
+            request, label = f"eval-{turn}", f"{tag}-full-{depth}-{turn}"
             wire, boot, answer = digest("req-" + label), str(uuid4()), digest("resp-" + label)
             reserve = (job["job_id"], token, request, "openrouter", wire, 80)
             consume = (job["job_id"], token, request, wire, sealed, job["miner_hotkey"], job["model"], route,
@@ -7442,13 +7449,13 @@ def _check_sales_luna_opening(p, claim_eval, settle_eval):
                          Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
         quality = {"training_status": "evaluation_only", "payment_rule": "verified_actual_cost_v1"}
         assert p.rpc("finish", job["job_id"], token, "accepted", Json(quality),
-                     "sha256:" + digest(f"artifact-luna-full-{depth}"), 205)["status"] == "accepted"
+                     "sha256:" + digest(f"artifact-{tag}-full-{depth}"), 205)["status"] == "accepted"
 
     grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
     before, ledger = p.sql(grants, owner=True), _ledger_fingerprints(p)
     old = _registrations(p, list(p.sql("SELECT jsonb_agg(batch_id) FROM collection_evaluation_rosters", owner=True)))
-    with pytest.raises(p.driver.Error, match="Sales Luna registration digest differs"):
-        migrate(script.replace('"cap":7521', '"cap":7522'))
+    with pytest.raises(p.driver.Error, match=f"Sales {label} registration digest differs"):
+        migrate(script.replace(f'"cap":{cap}', f'"cap":{cap + 1}'))
     assert p.sql(grants, owner=True) == before
     migrate(script)
     migrate(script)
@@ -7470,7 +7477,7 @@ def _check_sales_luna_opening(p, claim_eval, settle_eval):
                              b["budgets"], {model: route}, model)
             assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, r["cap"])
             if slot == 0:
-                settle_eval(job, route, f"luna-{depth}-{slot}", roster=batch, other_roster="unrelated",
+                settle_eval(job, route, f"{tag}-{depth}-{slot}", roster=batch, other_roster="unrelated",
                             plain_refused=True, extra_turn_allowed=depth > 1)
             else:
                 full_workflow(job, batch, depth)
@@ -7480,6 +7487,80 @@ def _check_sales_luna_opening(p, claim_eval, settle_eval):
         choose(receipts[wave2, 0])
     with pytest.raises(p.driver.Error, match="prior activity"):
         migrate(script)
+
+    # The rest of wave 1 opens only after all five pairs. Waves 2 and 3 need all of wave 1.
+    rest, later = ((Path(__file__).resolve().parents[2] / "scripts" / name).read_text() for name in releases)
+    enabled = lambda: {k for k, v in p.sql(grants, owner=True).items() if v["enabled"]}
+    ids = lambda waves: {s for r in rows if r["wave"] in waves for s in r["scopes"]}
+    was, ledger = enabled(), _ledger_fingerprints(p)
+
+    def refused(body, message, change=None, args=()):
+        """Break one fact in a transaction that always rolls back, so only its own guard can answer."""
+        body = re.sub(r"(?m)^(BEGIN|COMMIT);$", "", body)
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            if change:
+                cur.execute(change, args)
+                assert cur.rowcount > 0
+            with pytest.raises(p.driver.Error, match=message):
+                cur.execute(body)
+            conn.rollback()
+
+    unpin = lambda body: re.sub(r"DISTINCT FROM '[0-9a-f]{64}'", f"DISTINCT FROM '{'0' * 64}'", body)
+    flip = "UPDATE arena_ops.approved_scopes SET enabled=NOT enabled WHERE scope_sha256=%s"
+    first = next(r for r in rows if r["wave"] == 1 and len(r["scopes"]) > 1)
+    second = next(r for r in rows if r["wave"] == 2)
+    refused(rest, "wave 1 open windows differ", flip, (first["scopes"][0],))
+    refused(rest, "wave 1 open windows differ", flip, (second["scopes"][0],))
+    refused(rest, "wave 1 open windows differ", flip + " OR scope_sha256=%s",
+            (first["scopes"][0], second["scopes"][0]))
+    with pytest.raises(p.driver.Error, match="open windows differ"):
+        migrate(later)
+    with pytest.raises(p.driver.Error, match="windows differ"):
+        migrate(unpin(rest))
+    unpaid = next(r["bid"] for r in rows if r["wave"] == 2)
+    with pytest.raises(p.driver.Error, match="every opening pair"):
+        migrate(rest.replace(next(r["bid"] for r in rows if r["wave"] == 1), unpaid))
+    assert enabled() == was
+    migrate(rest)
+    migrate(rest)
+    assert enabled() - was == ids({1}) - opening and _ledger_fingerprints(p) == ledger
+    with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+        migrate(later)
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        choose(receipts[unpaid, 0])
+    for r in (row for row in rows if row["wave"] == 1):
+        b = _registrations(p, [r["bid"]])[r["bid"]]["batch"]
+        for part, (start, stop) in enumerate(windows(r["slots"])):
+            if part == 0:
+                continue
+            assert choose(receipts[r["bid"], part])["changed_count"] == stop - start
+            for slot in range(start, stop):
+                job = claim_eval(r["bid"], b["harness_commit"], b["scenario_ids"], b["models"],
+                                 b["budgets"], {model: route}, model)
+                assert (job["slot"], job["attempt"]) == (slot, 1)
+                with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+                    migrate(later)
+                settle_eval(job, route, f"{tag}-rest-{r['depth']}-{slot}", roster=r["bid"], other_roster="unrelated",
+                            length_stop=(r["depth"], slot) == (1, start) and part == 1)
+    # One cut reply is under the 5% limit. A stricter limit refuses the same ledger.
+    with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+        migrate(later.replace("status='accepted')>95", "status='accepted')>99"))
+    one = [r["bid"] for r in rows if r["wave"] == 1]
+    pick = "(SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s) AND status='{}' LIMIT 1)"
+    refused(unpin(later), "waves 2 and 3 windows differ")
+    refused(later, "open windows differ", flip, (first["scopes"][1],))
+    refused(later, "need wave 1 finished",
+            "DELETE FROM public.collection_call_receipts WHERE job_id=" + pick.format("accepted"), (one,))
+    refused(later, "need wave 1 finished",
+            "INSERT INTO public.collection_unsettled_standing_calls(job_id,request_id) SELECT "
+            + pick.format("accepted") + ",'eval-0'", (one,))
+    ledger = _ledger_fingerprints(p)
+    migrate(later)
+    migrate(later)
+    migrate(rest)
+    assert enabled() - was == ids({1, 2, 3}) - opening and _ledger_fingerprints(p) == ledger
+    assert choose(receipts[unpaid, 0])["changed_count"] == 2
 
 
 def _check_precedence_opening(p, batches, grants, operator, block=0):

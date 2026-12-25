@@ -7372,11 +7372,12 @@ def _check_facility_opening(p, claim_eval, settle_eval):
     assert p.sql(grants, owner=True) == expected
 
 
-def _check_precedence_opening(p, batches, grants, operator, second=False):
+def _check_precedence_opening(p, batches, grants, operator, block=0):
     import re
 
-    filename = ("1141-approve-remaining-precedence-01.sql" if second
-                else "1136-approve-precedence-paired-opening.sql")
+    filename = ("1136-approve-precedence-paired-opening.sql",
+                "1141-approve-remaining-precedence-01.sql",
+                "1145-approve-remaining-precedence-02.sql")[block]
     release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
@@ -7395,7 +7396,7 @@ def _check_precedence_opening(p, batches, grants, operator, second=False):
     held = set()
     for i, batch in enumerate(batches[:3]):
         bid, first, more, signed = keys[4*i:4*i+4]
-        assert batch["prefix"] in (("VPM01", "VPG01", "VPN01") if second else ("VPM00", "VPG00", "VPN00"))
+        assert batch["prefix"] == f"VP{'MGN'[i]}{block:02d}"
         a, b = batch["canary"]["scope_sha256"], batch["held"]["scope_sha256"]
         held.add(b)
         receipts = p.sql(
@@ -7422,7 +7423,7 @@ def _check_precedence_opening(p, batches, grants, operator, second=False):
         assert operator((batch["prefix"], "held"))["changed_count"] == 18
         assert state(p, batch["batch"], batch["model"])["eligible_slots"] == list(range(2, 20))
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
-        operator(("VPM02" if second else "VPM01", "canary"))
+        operator((f"VPM{block+1:02d}", "canary"))
     with pytest.raises(p.driver.Error, match="756 requires only the original opening"):
         migrate(release)
 
@@ -7495,8 +7496,11 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
     name = ("1140-approve-second-precedence-pairs.sql" if size == 3
             else "1142-approve-second-audience-pairs.sql")
     if third:
-        assert study == "precedence"
-        name = "1143-approve-precedence-third-pairs.sql"
+        if study == "precedence":
+            name = "1143-approve-precedence-third-pairs.sql"
+        else:
+            size = 1
+            name = "1146-approve-audience-third-mini-pair.sql"
     script = (Path(__file__).resolve().parents[2] / "scripts" / name).read_text()
     keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", script)
     assert len(set(keys)) == len(keys) == size * 7
@@ -7555,7 +7559,9 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
     with pytest.raises(p.driver.Error, match="next scope or activity differs"):
         migrate(script)
 
-    if third:
+    if third and study == "audience":
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            operator(("ASN02", "canary"))
         return
     for i, row in enumerate(batches[size:2*size]):
         bid, model = row["batch"], row["model"]
@@ -7564,10 +7570,13 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
             job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
                              b["budgets"], {model: row["route"]}, model)
             assert (job["slot"], job["attempt"]) == (slot, 1)
-            settle_eval(job, row["route"], f"{study}-second-{i}-{slot}", roster=bid,
+            settle_eval(job, row["route"], f"{study}-{third}-pair-{i}-{slot}", roster=bid,
                         other_roster="unrelated", plain_refused=True)
-    if study == "precedence":
-        _check_precedence_opening(p, batches[3:9], grants, operator, second=True)
+    if third:
+        _check_precedence_opening(p, batches[3:9], grants, operator, block=2)
+    elif study == "precedence":
+        _check_precedence_opening(p, batches[3:9], grants, operator, block=1)
         _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, third=True)
     else:
         _check_audience_opening(p, batches[2:], grants, operator, mini_only=True)
+        _check_second_block(p, batches[2::2], grants, operator, claim_eval, settle_eval, study, third=True)

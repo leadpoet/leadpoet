@@ -134,6 +134,17 @@ To recover a missing index, append `--restore SHA256` to the preview command wit
 
 Read `~/.local/share/leadpoet/collection/watch/status.json` on the gateway for current counts and block details. Read `journalctl -u leadpoet-collection-watch.service` for transitions, including an arm held while the worker reported success. The operator Mac runs `scripts/collection_watch_desktop.py` through launchd. Use `StartCalendarInterval` at minutes 0, 10, 20, 30, 40 and 50 so a missed check runs on wake. While disconnected, the private snapshot retains the last gateway observation and records the attempt time and a redacted failure reason. It sends changed states and stale or unavailable gateway reads to Notification Center and saves the latest private snapshot under `~/Library/Application Support/Leadpoet/collection-watch/latest.json`. For a first billed run, inspect its receipt and immutable artifact. For a review threshold, build the private review bundle. For a weight difference, follow the [validator verification checklist](arena_normal_validator_weights.md).
 
+The private watch compares the last two complete UTC days of signed collection
+targets. A day closes when the next day's first signed state appears. The
+watch flags a drop of at least half and reports missing or inconsistent
+history separately. The date is the quote date. Job starts and the later
+chain distribution can fall on other dates.
+
+If a funded preview persists for 15 minutes with no starts in the last
+30 minutes, inspect admission, the spending limit and the worker journal.
+Preview slots are candidates. An empty preview with no approved refill
+needs a workload decision. Neither alert changes authorization or pay.
+
 The private watch identifies the latest paid quote when verified aggregate ALPHA
 falls below 95% of its reference amount. It compares integer RAO before USD
 conversion. This warning does not change payment, eligibility or job admission.

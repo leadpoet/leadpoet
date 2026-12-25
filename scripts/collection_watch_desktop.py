@@ -100,8 +100,14 @@ def deliver(directory, fetch_status=fetch, notify_user=notify):
         event = snapshot["event"]
         last = previous.get("snapshot", {}).get("event", {})
         if previous.get("delivery") != "online" or event != last:
-            changes = list(event["changes"])
-            detail = ", ".join(f"{name} = {event['changes'][name]}" for name in changes[:3])
+            # Several gateway ticks can elapse between desktop reads. A newer
+            # transition must not hide a decline or stalled queue still in effect.
+            seen = previous.get("snapshot", {}).get("signals", {})
+            changes = {name: value for name, value in snapshot.get("signals", {}).items()
+                       if name.startswith(("collection signed target fell ", "fundable preview persisted "))
+                       and seen.get(name) != value}
+            changes.update(event["changes"])
+            detail = ", ".join(f"{name} = {value}" for name, value in list(changes.items())[:3])
             message = detail or "Private enrollment, worker and validator checks are running."
             if previous.get("delivery") == "offline" or (last and event["number"] > last["number"] + 1):
                 before = previous.get("snapshot", {}).get("collection", {})

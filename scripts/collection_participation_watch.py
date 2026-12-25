@@ -3,7 +3,7 @@
 import argparse
 import fcntl
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -497,6 +497,72 @@ def utilization_snapshot(directory):
     return {"epochs": shares}
 
 
+TARGET_DROP = "collection signed target fell at least 50% against the prior UTC day; check eligible work"
+PREVIEW_IDLE = "fundable preview persisted 15 minutes without starts in 30 minutes; inspect admission and governor"
+
+
+def closed_target_days(rows, verify):
+    """Two complete UTC days bracketed by consecutive signed states, newest first."""
+    if not rows:
+        raise ValueError("missing collection states")
+    epoch = rows[0]["epoch"]
+    times = []
+    totals = Counter()
+    counts = Counter()
+    for index, row in enumerate(rows):
+        doc = row["state_doc"]
+        verify(doc)
+        if (doc["network"] != "finney" or doc["netuid"] != 71 or doc["epoch"] != epoch - index
+                or doc["epoch"] != row["epoch"]
+                or doc["reward_basis"]["schema_version"] != "leadpoet.collection.fixed_run_quotes.v1"):
+            raise ValueError("inconsistent signed collection history")
+        issued = datetime.fromisoformat(doc["issued_at"].replace("Z", "+00:00"))
+        if issued.tzinfo is None or (times and issued >= times[-1]):
+            raise ValueError("unordered collection states")
+        times.append(issued.astimezone(timezone.utc))
+        day = times[-1].date()
+        totals[day] += sum(doc["reward_basis"]["quotes_microusd"].values())
+        counts[day] += 1
+    last = times[0].date() - timedelta(days=1)
+    before = last - timedelta(days=1)
+    if times[-1].date() >= before or not counts[last] or not counts[before]:
+        raise ValueError("incomplete signed collection days")
+    return dict(utc_day=last.isoformat(), target_microusd=totals[last], previous_microusd=totals[before],
+                epochs=counts[last], previous_epochs=counts[before])
+
+
+def daily_targets(env, db, weights, previous):
+    from lab_arena import signing
+    from leadpoet_canonical.arena_weights import verify_accepted_weight_state_signature
+
+    # A receipt closes later. Use the timestamp on the signed quote, including zero-work epochs.
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    if previous and previous.get("utc_day") == yesterday.isoformat():
+        return previous
+    if not weights.get("signed_state"):
+        return previous
+    rows = db.select("lab_arena_accepted_weight_states", filters={"network": "finney", "netuid": 71},
+                     order="epoch", descending=True, limit=72, columns="epoch,state_doc")
+    if not rows or rows[0]["epoch"] != weights["epoch"]:
+        raise ValueError("signed head changed during day read")
+    key = signing.KmsSigner(env["LAB_ARENA_SIGNING_KEY_ID"], region_name="us-east-1")
+
+    def verify(doc):
+        verify_accepted_weight_state_signature(doc, public_key_der=key.public_key_der,
+                                               expected_public_key_hash=key.public_key_hash)
+
+    return closed_target_days(rows, verify)
+
+
+def preview_idle(data, prior, now):
+    capacity = data.get("capacity") or {}
+    if (not capacity.get("fundable") or not capacity.get("preview_slots")
+            or data.get("reserve", {}).get("starts_30m") != 0):
+        return {}
+    since = prior.get("since", now.isoformat())
+    return {"since": since, "alert": now - datetime.fromisoformat(since) >= timedelta(minutes=15)}
+
+
 def notices(data, *, observed=None):
     """Milestones are monotone where possible. Keep idle polls and ordinary blocks quiet."""
     # Preserve counts through an outage, but never use a remembered payment
@@ -531,6 +597,9 @@ def notices(data, *, observed=None):
         signals["collection " + name] = collection.get(name)
     recent = data.get("utilization", {}).get("epochs", {})
     signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
+    days = data.get("daily_targets")
+    if days and days["previous_microusd"] > 0 and 2 * days["target_microusd"] <= days["previous_microusd"]:
+        signals[TARGET_DROP] = days["utc_day"]
     if "reserve" in data:
         supply = data["reserve"]
         if "capacity" in observed:
@@ -665,7 +734,7 @@ def save(directory, data):
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
-    for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention",
+    for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention", "daily_targets",
                  "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
@@ -680,6 +749,13 @@ def save(directory, data):
     if skipped_index:
         last_read["research_exports"] = previous_observations.get("research_exports")
     current = notices({name: value for name, value in last_read.items() if value is not None}, observed=data)
+    try:
+        data["preview_idle"] = preview_idle(data, previous.get("preview_idle", {}), datetime.now(timezone.utc))
+        if data["preview_idle"].get("alert"):
+            current[PREVIEW_IDLE] = True
+    except (TypeError, ValueError, AttributeError) as exc:
+        data.setdefault("read_errors", {})["preview_idle"] = type(exc).__name__
+        current["preview idle read unavailable"] = True
     try:
         data["runway"] = runway_projection(data, previous.get("runway"), datetime.now(timezone.utc))
     except Exception as exc:
@@ -921,6 +997,12 @@ def main():
         data["read_errors"]["weights"] = type(exc).__name__
     observe_payments(env, db, args.state_directory, previous, data)
     try:
+        days = daily_targets(env, db, data.get("weights", {}), previous.get("daily_targets"))
+        if days is not None:
+            data["daily_targets"] = days
+    except Exception as exc:
+        data["read_errors"]["daily_targets"] = type(exc).__name__
+    try:
         data["utilization"] = utilization_snapshot(args.state_directory)
     except Exception as exc:
         data["read_errors"]["utilization"] = type(exc).__name__
@@ -953,7 +1035,7 @@ def main():
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve", "dispatch",
-                "panel_routes", "capacity", "runway",
+                "panel_routes", "capacity", "runway", "daily_targets", "preview_idle",
                 "retention", "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"}
     if "settlement_first_epoch" in data and "settlement" in data:
         # Keep the collection alert visible without suppressing ExecStartPost billing.

@@ -99,7 +99,8 @@ def _claim(pool, token, expected, *, batch=BATCH):
     )
 
 
-def _settle_original(pool, job, token, label, *, continuation=False, by_job=False, expected_batch=BATCH):
+def _settle_original(pool, job, token, label, *, continuation=False, by_job=False, expected_batch=BATCH,
+                     interrupted=False):
     def paid_turn(turn, previous_prefix=None, previous_assistant=None):
         request = "eval-" + str(turn)
         request_hash = digest("request-" + label + "-" + str(turn))
@@ -149,6 +150,9 @@ def _settle_original(pool, job, token, label, *, continuation=False, by_job=Fals
     if continuation:
         paid_turn(1, "sha256:" + digest("prefix-" + label),
                   "sha256:" + digest("assistant-" + label))
+    if interrupted:
+        assert pool.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+        return
     assert pool.rpc(
         "finish", job["job_id"], token, "accepted",
         Json({"training_status": "evaluation_only", "payment_rule": "verified_actual_cost_v1"}),
@@ -161,6 +165,33 @@ def ranked_pool(current):
     p = current
     _install(p)
     return p
+
+
+def test_capacity_target_counts_failed_usage_once(ranked_pool):
+    p = ranked_pool
+    for version in (865, 866, 907, 980):
+        install(p, version)
+    token = "sha256:" + digest("capacity-credit")
+    job = _claim(p, token, SONNET)
+    _settle_original(p, job, token, "interrupted", continuation=True, interrupted=True)
+    _settle_original(p, _claim(p, token, OPUS), token, "complete")
+    quote = p.rpc("reward_quotes", 206)
+    assert sum(quote["quotes_microusd"].values()) == 36
+
+    def observed():
+        return [r for r in p.sql("SELECT public.collection_capacity_v1()")["hour"] if r["batch_id"] == BATCH]
+
+    before = observed()
+    assert sum(r["billed_microusd"] for r in before) == 27
+    assert sum(r["rewarded_microusd"] for r in before) == 12  # 980 missed the two paid calls.
+    install(p, 1134)
+    install(p, 1134)
+    after = observed()
+    assert sum(r["rewarded_microusd"] for r in after) == 36
+    assert sum(r["rewarded_microusd"] for r in after if r["failed"]) == 24
+    assert [{k: v for k, v in r.items() if k != "rewarded_microusd"} for r in before] == [
+        {k: v for k, v in r.items() if k != "rewarded_microusd"} for r in after]
+    assert p.rpc("reward_quotes", 206) == quote
 
 
 def test_ranked_claim_waits_for_both_paid_canaries_and_then_opens_remainder(ranked_pool):

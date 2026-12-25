@@ -359,7 +359,7 @@ def test_contact_copy_once_then_unchanged_sql(access, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("kind", ("WORDING", "ADVOCACY", "SALES_POLICY", "SALES_SOURCE", "EMAIL_REVISION",
-                                  "WITHHELD", "PARTNER_BINDING", "PRECEDENCE_PAIR"))
+                                  "WITHHELD", "PARTNER_BINDING", "PRECEDENCE_PAIR", "AUDIENCE_SCOPE"))
 def test_wording_requires_exact_private_review_before_access(access, tmp_path, monkeypatch, capsys, kind):
     migration = getattr(subject, kind)
     other = subject.ADVOCACY if kind == "WORDING" else subject.WORDING

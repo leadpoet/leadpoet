@@ -7168,7 +7168,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s) AND status='accepted'",
                  (previous,), owner=True) == 50
 
-    partner_ids = _check_paired_opening(p, claim_eval, settle_eval, precedence=False)
+    partner_ids = _check_paired_opening(p, claim_eval, settle_eval, study="partner")
     assert _registrations(p, previous) == prior
     native = _registrations(p, partner_ids)
 
@@ -7190,24 +7190,34 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
         else:
             assert status == "accepted" and price == 52 and credit is None
 
-    _check_paired_opening(p, claim_eval, settle_eval, precedence=True)
+    precedence_ids = _check_paired_opening(p, claim_eval, settle_eval, study="precedence")
+    prior_rosters = _registrations(p, precedence_ids)
+    _check_paired_opening(p, claim_eval, settle_eval, study="audience")
+    assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
                  (partner_ids,), owner=True) == 10
 
 
-def _check_paired_opening(p, claim_eval, settle_eval, *, precedence):
+def _check_paired_opening(p, claim_eval, settle_eval, *, study):
     from lab_arena import collection_base_skills as skills
     from scripts import arena_rds_migration as runner
 
     mini = "thinkingmachines/inkling-2-mini", "primeintellect/flex"
     glimmer = "meta/muse-glimmer-1.5", "deepinfra/fp4"
-    if precedence:
+    nano = "mistralai/mistral-5-nano", "mistral/zdr"
+    if study == "audience":
+        filename, review_pin, source = runner.AUDIENCE_SCOPE, runner.AUDIENCE_SCOPE_REVIEW, skills.AUDIENCE_SCOPE_SOURCE
+        title, card = "Audience scope", "audience-scope-2026-12-25"
+        waves, stem, name, opening_cap = 12, "AS", "scope", 12200
+        models = {"M": (*mini, 3000), "N": (*nano, 3100)}
+    elif study == "precedence":
         filename, review_pin, source = runner.PRECEDENCE_PAIR, runner.PRECEDENCE_PAIR_REVIEW, skills.PRECEDENCE_PAIR_SOURCE
         title, card = "Precedence pair", "precedence-pairs-2026-12-25"
         waves, stem, name, opening_cap = 6, "VP", "rule", 57200
-        models = {"M": (*mini, 3000), "G": (*glimmer, 22500), "N": ("mistralai/mistral-5-nano", "mistral/zdr", 3100)}
+        models = {"M": (*mini, 3000), "G": (*glimmer, 22500), "N": (*nano, 3100)}
     else:
+        assert study == "partner"
         filename, review_pin, source = runner.PARTNER_BINDING, runner.PARTNER_BINDING_REVIEW, skills.PARTNER_BINDING_SOURCE
         title, card = "Partner binding", "partner-binding-2026-12-25"
         waves, stem, name, opening_cap = 5, "Z", "partner", 40500

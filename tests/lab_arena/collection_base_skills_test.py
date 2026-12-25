@@ -496,7 +496,7 @@ def _installed_private_inventory():
              (skills.WORDING_ROSTERS, 4, 10), (skills.PROMISE_ROSTERS, 39, 20),
              (skills.ADVOCACY_ROSTERS, 4, 10), (skills.EMAIL_REVISION_ROSTERS, 20, 20),
              (skills.WITHHELD_ROSTERS, 1, 10), (skills.PARTNER_BINDING_ROSTERS, 25, 20),
-             (skills.PRECEDENCE_PAIR_ROSTERS, 18, 20))
+             (skills.PRECEDENCE_PAIR_ROSTERS, 18, 20), (skills.AUDIENCE_SCOPE_ROSTERS, 24, 20))
     suffix = ()
     for group, count, size in sizes:
         assert len(group) in (0, count)
@@ -1413,14 +1413,20 @@ def test_withheld_audit_only(tmp_path):
             parse(bad)
 
 
-@pytest.mark.parametrize("lane", ("partner_binding", "precedence_pair"))
+@pytest.mark.parametrize("lane", ("partner_binding", "precedence_pair", "audience_scope"))
 def test_paired_exact_private_wires_and_windows(tmp_path, monkeypatch, lane):
     from lab_arena import ranked_campaign as ranked
     from lead_order_vault.vault import VaultError
     from scripts.collection_evaluation_readiness import _check_reservations
     from tests.lab_arena.collection_scorecard_wiring_test import _authorize
 
-    if lane == "precedence_pair":
+    if lane == "audience_scope":
+        fields = ["channel", "action", "include", "authority"]
+        waves, labels, prefix_root, name_root, tokens = 12, "MN", "AS", "scope", 16384
+        models = {"M": (MINI, 3000), "N": (ranked.MISTRAL_5_NANO, 3100)}
+        total, initial = (480, 1464000), (4, 12200)
+        load, parse_method = skills.audience_scope_rosters, skills.Roster.parse_audience
+    elif lane == "precedence_pair":
         fields = ["command", "destination", "proof", "issuer"]
         waves, labels, prefix_root, name_root, tokens = 6, "MGN", "VP", "rule", 16384
         models = {"M": (MINI, 3000), "G": (ranked.MUSE_GLIMMER, 22500), "N": (ranked.MISTRAL_5_NANO, 3100)}

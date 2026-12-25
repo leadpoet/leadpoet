@@ -7435,7 +7435,7 @@ def _check_audience_opening(p, batches, grants, operator, *, block=0):
     size = 1 if block >= 2 else 2
     filename = ("1138-approve-audience-paired-opening.sql",
                 "1144-approve-audience-mini-only.sql",
-                "1148-approve-mini-scope-02-held.sql")[block]
+                "1149-approve-mini-scope-02-held.sql")[block]
     release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
@@ -7499,7 +7499,7 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
         size = 3
         name = ("1140-approve-second-precedence-pairs.sql",
                 "1143-approve-precedence-third-pairs.sql",
-                "1147-approve-precedence-03-canary.sql")[block-1]
+                "1148-approve-precedence-03-canary.sql")[block-1]
     else:
         size = 2 if block == 1 else 1
         name = ("1142-approve-second-audience-pairs.sql",

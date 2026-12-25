@@ -53,6 +53,14 @@ ARMS = {
         "d5907caa5964495bb5ecc4d84db7e157be662f5f43fc614b291bc6e127b079c3",
         "c9e517345a14022fe609bbf9d5563e21ff44d62bfa0f1ef111b492721c356643",
     ),
+    ranked.QWEN4_35B: (
+        "08160560680f07e03be440e4cbbd6e357b0e17df2b4440bdf9fd03f6ef3ae61a",
+        "4b905a065ea1865d0f431b7796ee1b620d1f74912d5eab9e6b92d04719e907f0",
+    ),
+    ranked.GLM_53_FLASH: (
+        "0e2edba1dc3a950a2c5a144c64408ee21b4797e760678cdad169aa63d17189f3",
+        "28fdafad22e707b1ba41848ebac28f3c3397476d51d5837f1041c8ae12f5f371",
+    ),
 }
 
 # GLM 5.4's first registration stopped at its opening pairs: the gateway could not price its route and refused all

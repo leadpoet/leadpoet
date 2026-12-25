@@ -7220,7 +7220,9 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
             ("Mistral", 1159, 1164, "mistralai/mistral-5-flash", "mistral/zdr", 3165),
             ("Sol", 1170, 1171, "openai/gpt-6.2-sol", "openai", 150406),
             ("Opus", 1173, 1174, "anthropic/claude-opus-5.6", "google-vertex/global", 192185),
-            ("Fable", 1176, 1177, "anthropic/claude-fable-5.2", "google-vertex/global", 384369)):
+            ("Fable", 1176, 1177, "anthropic/claude-fable-5.2", "google-vertex/global", 384369),
+            ("Qwen4", 1182, 1183, "qwen/qwen4-35b-a3b", "coreweave/bf16", 3385),
+            ("GLM-Flash", 1185, 1186, "z-ai/glm-5.3-flash", "hyperbolic/zdr/bf16", 4095)):
         tag = label.lower()
         _check_sales_arm_opening(p, claim_eval, settle_eval, label, f"{number}-register-sales-{tag}-opening.sql",
                                  model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",

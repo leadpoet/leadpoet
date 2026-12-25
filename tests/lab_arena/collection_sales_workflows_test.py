@@ -358,7 +358,16 @@ def test_only_astra_and_fable_send_a_reasoning_setting():
             "require_parameters": True, "max_price": ranked.max_price(model)}
         with pytest.raises(ValueError, match="endpoint drift"):
             sales._body(dict(arm(model, **extra), policy={**sales.policy(model), "zdr": True}), messages, turn, 0)
-    own = (ranked.SOL, ranked.OPUS_56, ranked.FABLE)
+    # GLM 5.3 Flash runs on its Sales route at that route's own ceiling. Its P-panel default stays as it was.
+    flash = sales._body(arm(ranked.GLM_53_FLASH), messages, turn, 0)
+    assert "reasoning" not in flash and flash["provider"] == {
+        "only": ["hyperbolic/zdr/bf16"], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
+        "require_parameters": True, "max_price": {"prompt": 0.12, "completion": 0.4, "request": 0}}
+    with pytest.raises(ValueError, match="endpoint drift"):
+        sales._body(dict(arm(ranked.GLM_53_FLASH), policy=ranked.provider_policy(ranked.GLM_53_FLASH)), messages, turn, 0)
+    qwen = sales._body(arm(ranked.QWEN4_35B), messages, turn, 0)
+    assert "reasoning" not in qwen and qwen["provider"]["only"] == ["coreweave/bf16"]
+    own = (ranked.SOL, ranked.OPUS_56, ranked.FABLE, ranked.GLM_53_FLASH)
     assert all(sales.policy(m) == ranked.provider_policy(m) for m in sales.ARMS if m not in own)
     for bad in (arm(ranked.ASTRA), arm(ranked.ASTRA, reasoning={"effort": "high", "exclude": False}),
                 arm(ranked.LUNA, reasoning=low), arm(ranked.SOL, reasoning=low),
@@ -367,8 +376,26 @@ def test_only_astra_and_fable_send_a_reasoning_setting():
             sales._body(bad, messages, turn, 0)
 
 
+@pytest.mark.parametrize("model", [ranked.QWEN4_35B, ranked.GLM_53_FLASH])
+def test_open_arms_stop_if_their_route_changes(model):
+    route, = sales.policy(model)["only"]
+    price = ranked.max_price(model, route)
+    endpoint = dict(quantization="bf16", max_completion_tokens=131072,
+                    supported_parameters=[*ranked.REQUIRED_PARAMETERS, "reasoning"],
+                    pricing={k: str(price[k] / 1_000_000) for k in ("prompt", "completion")})
+    ranked.validate_catalog(model, endpoint, route)
+    dearer = {**endpoint["pricing"], "completion": str(price["completion"] * 1.01 / 1_000_000)}
+    for change in (dict(quantization="fp8"), dict(quantization=None), dict(max_completion_tokens=8192),
+                   dict(max_completion_tokens=None), dict(pricing=dearer),
+                   dict(supported_parameters=["reasoning"]),
+                   dict(supported_parameters=[*ranked.REQUIRED_PARAMETERS])):
+        with pytest.raises(ValueError):
+            ranked.validate_catalog(model, {**endpoint, **change}, route)
+
+
 @pytest.mark.parametrize("model,named", [(ranked.ASTRA, True), (ranked.SOL, True), (ranked.OPUS_56, True),
-                                         (ranked.FABLE, True), (ranked.LUNA, False)])
+                                         (ranked.FABLE, True), (ranked.LUNA, False),
+                                         (ranked.QWEN4_35B, False), (ranked.GLM_53_FLASH, False)])
 def test_worker_names_the_retention_roster_only_for_the_approved_arms(monkeypatch, model, named):
     from types import SimpleNamespace
     from lab_arena import collection_prices, collection_sales_worker as worker, collection_vault

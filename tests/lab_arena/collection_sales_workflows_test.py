@@ -219,6 +219,9 @@ def test_later_arm_keeps_its_own_study_and_binding(tmp_path, monkeypatch):
         initial_messages_sha256=first[1], assistant_history=[],
         **sales.vault._evaluation_request_binding(body["messages"], 0))
     assert sales.gateway_claim(claim) == study._slots[key]
+    monkeypatch.setattr(ready, "INPUTS", tmp_path / "not-installed")
+    assert sales.gateway_claim(claim) is None
+    monkeypatch.setattr(ready, "INPUTS", tmp_path)
     with pytest.raises(ValueError, match="registered wire"):
         sales.gateway_claim(dict(claim, route="openai"))
     assert sales.gateway_claim(dict(claim, initial_messages_sha256="0" * 64)) is None

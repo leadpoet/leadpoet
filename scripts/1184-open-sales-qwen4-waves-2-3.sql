@@ -38,9 +38,12 @@ BEGIN
        WHERE starts_with(purpose,arm) AND enabled AND NOT scope_sha256=ANY(targets) AND NOT (purpose LIKE '%) wave 1 depth %'))
   THEN RAISE EXCEPTION 'Sales Qwen4 waves 2 and 3 open windows differ'; END IF;
   -- One attempt each, all finished. A cut or failed reply counts as failed. Fewer than 5 of 100 may fail.
+  -- The worker accepts a cut reply. The vault signs a transcript hash only when a reply ended normally.
   IF (SELECT (count(*),count(DISTINCT (batch_id,slot)),bool_and(attempt=1 AND finished_at IS NOT NULL),
-              bool_and(status IN ('accepted','failed')),count(*) FILTER (WHERE status='accepted')>95)
-        FROM public.collection_jobs WHERE batch_id=ANY(wave_one))
+              bool_and(status IN ('accepted','failed')),count(*) FILTER (WHERE status='accepted' AND NOT EXISTS (
+                SELECT FROM public.collection_vault_dispatches d WHERE d.job_id=j.job_id
+                   AND d.receipt#>>'{document,transcript_prefix_sha256}' IS NULL))>95)
+        FROM public.collection_jobs j WHERE batch_id=ANY(wave_one))
        IS DISTINCT FROM (100::bigint,100::bigint,true,true,true)
      OR EXISTS (SELECT FROM public.collection_jobs WHERE batch_id=ANY(wave_one) AND status='accepted'
                  AND (artifact_sha256 IS NULL OR public.collection_verified_generator_bill_v1(job_id) IS NULL))

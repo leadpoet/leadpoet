@@ -7572,8 +7572,20 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
                             length_stop=(r["depth"], slot) == (1, start) and part == 1)
     # One cut reply is under the 5% limit. A stricter limit refuses the same ledger.
     with pytest.raises(p.driver.Error, match="need wave 1 finished"):
-        migrate(later.replace("status='accepted')>95", "status='accepted')>99"))
+        migrate(later.replace(")>95)", ")>99)"))
     one = [r["bid"] for r in rows if r["wave"] == 1]
+    if "transcript_prefix_sha256" in later:
+        # The worker accepts a cut reply. With the one failure above, three more cut replies pass and four do not.
+        cut = ("UPDATE public.collection_vault_dispatches SET receipt=receipt#-'{{document,transcript_prefix_sha256}}'"
+               " WHERE job_id IN (SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s)"
+               " AND status='accepted' ORDER BY job_id LIMIT {})")
+        refused(later, "need wave 1 finished", cut.format(4), (one,))
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            cur.execute(cut.format(3), (one,))
+            assert cur.rowcount == 3
+            cur.execute(re.sub(r"(?m)^(BEGIN|COMMIT);$", "", later))
+            conn.rollback()
     pick = "(SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s) AND status='{}' LIMIT 1)"
     refused(unpin(later), "waves 2 and 3 windows differ")
     refused(later, "open windows differ", flip, (first["scopes"][1],))

@@ -7300,6 +7300,8 @@ def _check_paired_opening(p, claim_eval, settle_eval, *, study):
     with pytest.raises(p.driver.Error, match="inventory or prior activity differs"):
         apply(raw)
     assert p.sql(grants, owner=True) == granted
+    if study == "precedence":
+        _check_precedence_opening(p, batches, grants, lambda key: operator(receipts[key]))
     return ids
 
 
@@ -7364,3 +7366,56 @@ def _check_facility_opening(p, claim_eval, settle_eval):
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
         select_receipt(held)
     assert p.sql(grants, owner=True) == expected
+
+
+def _check_precedence_opening(p, batches, grants, operator):
+    import re
+
+    release = (Path(__file__).resolve().parents[2] / "scripts/1136-approve-precedence-paired-opening.sql").read_text()
+    before = p.sql(grants, owner=True)
+    ledger = _ledger_fingerprints(p)
+
+    def migrate(body):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(body)
+
+    with pytest.raises(p.driver.Error, match="roster or scope differs"):
+        migrate(release)
+    # Only substitute the three offline fixture batches and the signed bills
+    # created above. The production commitments must not accept the fixtures.
+    keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", release)
+    assert len(keys) == len(set(keys)) == 12
+    held = set()
+    for i, batch in enumerate(batches[:3]):
+        bid, first, more, signed = keys[4*i:4*i+4]
+        assert batch["prefix"] in ("VPM00", "VPG00", "VPN00")
+        a, b = batch["canary"]["scope_sha256"], batch["held"]["scope_sha256"]
+        held.add(b)
+        receipts = p.sql(
+            "SELECT jsonb_agg(jsonb_build_array(d.receipt::text,r.cost_microusd,j.price_microusd) ORDER BY j.slot) "
+            "FROM collection_jobs j JOIN collection_vault_dispatches d USING(job_id) "
+            "JOIN collection_call_receipts r USING(job_id,request_id) WHERE j.batch_id=%s",
+            (batch["batch"],), owner=True)
+        assert len(receipts) == 2 and all((v[1], v[2]) == (40, 52) for v in receipts)
+        receipt_set = sha256(",".join(sha256(v[0].encode()).hexdigest() for v in receipts).encode()).hexdigest()
+        release = release.replace(bid, batch["batch"]).replace(first, a).replace(more, b)
+        release, count = re.subn(f"'{signed}', [0-9]+, [0-9]+", f"'{receipt_set}', 80, 104", release)
+        assert count == 1
+
+    # A failure on the last arm rolls back the other two.
+    with pytest.raises(p.driver.Error, match="signed evidence, bill or target differs"):
+        migrate(release.replace(receipt_set, "0" * 64))
+    assert p.sql(grants, owner=True) == before
+    migrate(release)
+    migrate(release)
+    assert p.sql(grants, owner=True) == {k: dict(v, enabled=True) if k in held else v for k, v in before.items()}
+    assert _ledger_fingerprints(p) == ledger
+    for batch in batches[:3]:
+        assert state(p, batch["batch"], batch["model"])["eligible_slots"] == []
+        assert operator((batch["prefix"], "held"))["changed_count"] == 18
+        assert state(p, batch["batch"], batch["model"])["eligible_slots"] == list(range(2, 20))
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        operator(("VPM01", "canary"))
+    with pytest.raises(p.driver.Error, match="756 requires only the original opening"):
+        migrate(release)

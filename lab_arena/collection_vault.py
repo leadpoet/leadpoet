@@ -454,7 +454,8 @@ def consume(database, document, caller):
             if research_responses or base_skill:
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             scenario, scorecard_batch = sales["scenario_id"], sales["batch_id"]
-            if model in (ranked_campaign.ASTRA, ranked_campaign.SOL):
+            if model in (ranked_campaign.ASTRA, ranked_campaign.SOL,
+                         ranked_campaign.OPUS_56, ranked_campaign.FABLE):
                 # The allowance follows the batch that owns this exact wire, never a caller's label.
                 priced_roster = scorecard_batch
             matched = []

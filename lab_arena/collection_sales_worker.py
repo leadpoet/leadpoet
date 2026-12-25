@@ -116,8 +116,8 @@ def execute(
     from lab_arena.collection_workflow import store_artifact
 
     spec = study.offer(spec.raw)
-    if {ranked.ASTRA, ranked.SOL} & set(spec.routes) and callable(pricing):
-        # These OpenAI routes are admitted only under this registered batch's own allowance.
+    if {ranked.ASTRA, ranked.SOL, ranked.OPUS_56, ranked.FABLE} & set(spec.routes) and callable(pricing):
+        # These routes are admitted only under this registered batch's own allowance.
         pricing = partial(pricing, roster=spec.batch_id)
     client = collection_vault.client()
     job, prices = claim_at_current_price(

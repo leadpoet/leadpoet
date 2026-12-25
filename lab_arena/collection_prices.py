@@ -81,13 +81,15 @@ SALES_SOL_ROUTES = {"openai/gpt-6.2-sol": "openai"}
 
 
 def sales_safety_routes(roster):
-    """The one-model route map of a registered Astra or Sol batch of the fictional Sales 1000 cases, or None.
+    """The one-model route map of a Sales 1000 batch with its own retention approval, or None.
 
-    Approved by Gavin on December 25 for this evaluation only, on OpenAI, with no training use. Each
-    batch digest pins its exact cases, model, route and output limit, so no other roster can match.
+    Approved by Gavin on December 25 for these fictional cases only, with no training use: Astra and Sol
+    on OpenAI, then Opus 5.6 and Fable 5.2 on Google. Each batch digest pins its exact cases, model,
+    route and output limit, so no other roster can match.
     """
     from lab_arena.collection_sales_index import LATER_ARMS
-    return next((routes for routes in (SALES_ASTRA_ROUTES, SALES_SOL_ROUTES)
+    from lab_arena.ranked_campaign import SALES_RETAINED_ROUTES
+    return next((routes for routes in (SALES_ASTRA_ROUTES, SALES_SOL_ROUTES, *SALES_RETAINED_ROUTES)
                  if any(roster in LATER_ARMS.get(model, {}) for model in routes)), None)
 
 
@@ -146,7 +148,7 @@ def _distillable_revision(model, revision, open_url):
                and row.get("canonical_slug") == revision for row in permitted)
 
 
-def _pinned_endpoint(model, route, revision, strict, open_url):
+def _pinned_endpoint(model, route, revision, strict, open_url, *, unlisted=False):
     data = _catalog("https://openrouter.ai/api/v1/models/" + model + "/endpoints", open_url)
     if not isinstance(data, dict) or data.get("id") != model or not isinstance(data.get("endpoints"), list):
         raise CatalogError("provider_catalog_invalid", "wrong endpoint catalog model")
@@ -159,7 +161,7 @@ def _pinned_endpoint(model, route, revision, strict, open_url):
     if len(candidates) != 1:
         raise CatalogError("configured_endpoint_unavailable", "configured endpoint unavailable for " + model)
     endpoint = candidates[0]
-    if not strict.get((model, route, endpoint["name"]), False):
+    if not unlisted and not strict.get((model, route, endpoint["name"]), False):
         raise CatalogError("strict_retention_unavailable", "strict zero-retention endpoint unavailable for " + model)
     return endpoint
 
@@ -229,7 +231,9 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
                     if safety_retention_allowed(roster, routes, model, correction=correction))
     strict = _true_zdr_routes(open_url, tuple((model, routes[model]) for model in allowed))
     for model, route in selected.items():
-        endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
+        # Opus 5.6 and Fable 5.2 are in no zero-retention list. Their approved batches say so on the wire.
+        endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url,
+                                    unlisted=model in allowed and {model: route} in ranked_campaign.SALES_RETAINED_ROUTES)
         if not ranked_eval_routes and (correction or model in CORRECTION_TEACHERS):
             _teacher_permission(model, route, revisions[model], endpoint, open_url)
         if ranked_eval_routes:

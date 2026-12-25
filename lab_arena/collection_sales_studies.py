@@ -1,7 +1,8 @@
 """Matched studies on newly written private cases, sent through the Sales 1000 queue. Public pins only.
 
-Poet's node/sales_fresh_collect.py writes this file from a frozen manifest. Each study has its own private input folder,
-named like the study, with every model's assignments on the same cases. Adding a study changes no earlier batch.
+scripts/prepare_sales_study.py writes this file, from the inputs and design that Poet's node/sales_fresh_collect.py
+exports. Each study has its own private input folder, named like the study, with every model's assignments on the same
+cases. Adding a study changes no earlier batch.
 
     "<study>": {
         "prefix":    scenario names start with it, such as SalesFreshCode

@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -186,14 +187,11 @@ def test_one_selection_may_hold_both_studies(study, tmp_path, monkeypatch):
         ready.probe_local([*ids, next(iter(index.PILOT))], staged=False)
 
 
-def test_the_export_checks_every_signature_and_keeps_failed_jobs(study):
+def ledger(loaded, key):
+    """(store, jobs by batch, play) for jobs whose replies were signed with this vault key."""
     from lab_arena.collection_journal import WorkflowJournal
     from lab_arena.collection_workflow import store_artifact
 
-    loaded, entry, *_ = study
-    key = ec.generate_private_key(ec.SECP256K1())
-    identity = {"receipts": {"public_key": key.public_key().public_bytes(
-        Encoding.X962, PublicFormat.CompressedPoint).hex()}}
     store, jobs = Store(), {}
 
     def exchange(job, body, index, text):
@@ -228,6 +226,16 @@ def test_the_export_checks_every_signature_and_keeps_failed_jobs(study):
         jobs.setdefault(job["batch_id"], []).append(job)
         return name
 
+    return store, jobs, play
+
+
+def test_the_export_checks_every_signature_and_keeps_failed_jobs(study):
+    loaded, entry, *_ = study
+    key = ec.generate_private_key(ec.SECP256K1())
+    identity = {"receipts": {"public_key": key.public_key().public_bytes(
+        Encoding.X962, PublicFormat.CompressedPoint).hex()}}
+    store, jobs, play = ledger(loaded, key)
+
     whole, lost, silent, wrong = (play(3, ['{"count":1}'] * 2, "accepted"), play(4, ['{"count":1}'], "failed"),
                                   play(5, [], "failed"), play(6, ['{"count":2}'], "accepted"))
     play(7, [], "claimed")
@@ -249,6 +257,96 @@ def test_the_export_checks_every_signature_and_keeps_failed_jobs(study):
         Encoding.X962, PublicFormat.CompressedPoint).hex()
     with pytest.raises(trust.TrustError):
         read()
+
+
+@pytest.fixture
+def live(study, tmp_path, monkeypatch):
+    """The whole command: a real vault on loopback TLS and the real database client. Faked: SQL answers, S3, Base."""
+    import httpx
+
+    from lab_arena import service, store as database
+    from lead_order_vault.vault import make_handler
+    from tests.lead_order_vault import vault_test as fixture
+
+    store, jobs, play = ledger(study[0], fixture.RECEIPTS)
+    play(3, ['{"count":1}'] * 2, "accepted")
+    play(4, ['{"count":1}'], "failed")
+    file, out, seen = tmp_path / "gateway.env", tmp_path / "replies.jsonl", dict(rpc=0, s3=[])
+    file.write_text("LAB_ARENA_SUPABASE_URL=https://db.example.test\nLAB_ARENA_SERVICE_KEY=sb_secret_file\n"
+                    "LAB_ARENA_BUCKET=file-bucket\nLAB_ARENA_OBJECT_PREFIX=arena\n")
+    for name in ("SUPABASE_URL", "SERVICE_KEY", "BUCKET", "OBJECT_PREFIX"):  # the shell never answers for the file
+        monkeypatch.setenv(f"LAB_ARENA_{name}", "from-the-shell")
+    monkeypatch.delenv("LEAD_ORDER_VAULT_CALLER_TOKEN", raising=False)
+
+    def answer(request):
+        assert str(request.url) == "https://db.example.test/rest/v1/rpc/collection_batch_jobs_v1"
+        assert request.headers["apikey"] == "sb_secret_file"
+        seen["rpc"] += 1
+        return httpx.Response(200, json=jobs.get(json.loads(request.content)["p_batch"], []))
+
+    monkeypatch.setattr(database, "create_http1_client", lambda *a, **k: httpx.Client(transport=httpx.MockTransport(answer)))
+    monkeypatch.setattr(service, "S3ObjectStore", lambda bucket, prefix: seen["s3"].append((bucket, prefix)) or store)
+    fixture._base(monkeypatch)
+    running, tls = fixture._tls_vault()
+    with fixture._serving(make_handler(running), tls) as (_, url):
+        deployment = fixture._boot_deployment(url, tls[1])
+        monkeypatch.setattr(trust, "load_deployment", lambda: deployment)
+        yield SimpleNamespace(
+            file=file, out=out, seen=seen, jobs=jobs, store=store, deployment=deployment,
+            base=lambda **how: fixture._base(monkeypatch, **how),
+            run=lambda: export.main([NAME, "--inputs", str(tmp_path), "--environment-file", str(file), "--out", str(out)]))
+
+
+def test_the_command_reads_the_file_and_proves_the_vault_itself(study, live, capsys):
+    live.run()
+    printed = capsys.readouterr().out
+    assert json.loads(printed) == dict(jobs=dict(accepted=1, failed=1), registered=256, settled_microusd=2700)
+    lines = [json.loads(line) for line in live.out.read_text().splitlines()]
+    assert {line["assignment"]: len(line["turns"]) for line in lines} == {f"{MODELS[1]}-3": 2, f"{MODELS[1]}-4": 1}
+    assert live.out.stat().st_mode & 0o777 == 0o600 and live.seen == dict(
+        rpc=len(study[1]["batches"]), s3=[("file-bucket", "arena")])
+    with pytest.raises(FileExistsError):  # never over an earlier export
+        live.run()
+
+
+@pytest.mark.parametrize("name", ["SUPABASE_URL", "SERVICE_KEY", "BUCKET"])
+@pytest.mark.parametrize("left", ["", "LAB_ARENA_{}=\n"], ids=["absent", "empty"])
+def test_a_missing_variable_is_named_before_anything_is_read(live, capsys, name, left):
+    kept = [line for line in live.file.read_text().splitlines(True) if not line.startswith(f"LAB_ARENA_{name}=")]
+    live.file.write_text("".join(kept) + left.format(name))
+    with pytest.raises(SystemExit):
+        live.run()
+    said = capsys.readouterr().err
+    assert f"does not set LAB_ARENA_{name}\n" in said and "sb_secret" not in said
+    assert not live.out.exists() and live.seen == dict(rpc=0, s3=[])
+
+
+@pytest.mark.parametrize("change,message", [
+    (dict(app_id="ee" * 20), "different app id"),
+    (dict(kms_root_public_key="02" + "11" * 32), "does not chain"),
+    (dict(compose_hash="dd" * 32), "reviewed TDX deployment"),
+    (None, "compose_hash_not_approved")], ids=["app", "root", "build", "base"])
+def test_another_vault_is_refused_before_anything_is_read(live, change, message):
+    if change:
+        live.deployment.update(change)
+    else:
+        live.base(approved=False)
+    with pytest.raises(trust.TrustError, match=message):
+        live.run()
+    assert not live.out.exists() and live.seen == dict(rpc=0, s3=[])
+
+
+@pytest.mark.parametrize("job", ["job-3", "job-4"], ids=["accepted", "failed"])
+def test_one_bad_signature_leaves_no_file(study, live, job, capsys):
+    """The signature is changed before it is stored, so only the vault's key can tell."""
+    store, jobs, play = ledger(study[0], ec.generate_private_key(ec.SECP256K1()))
+    play(3, ['{"count":1}'] * 2, "accepted") if job == "job-3" else play(4, ['{"count":1}'], "failed")
+    (batch, (forged,)), = jobs.items()
+    live.jobs[batch] = [forged if row["job_id"] == job else row for row in live.jobs[batch]]
+    live.store.kept.update(store.kept)
+    with pytest.raises(trust.TrustError, match="signature|signed"):
+        live.run()
+    assert not live.out.exists() and capsys.readouterr().out == ""
 
 
 def test_a_second_attempt_stops_the_export(study):

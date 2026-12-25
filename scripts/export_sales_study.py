@@ -6,6 +6,10 @@
 One JSON line for each finished job: its assignment, status and saved exchanges, with the exact provider response, its
 settled charge and its time. Every exchange is checked against the vault's signature, the job and the request this
 study registered. The file holds model replies: keep it private. Only counts are printed.
+
+The database and store come from the environment file alone. The vault comes from the shipped deployment.json and is
+proved over the network, through its own address and Base, before anything is read. Run this on the gateway host: a vault
+boot whose TLS key is not pinned also needs the dstack verifier there.
 """
 import argparse
 from collections import Counter
@@ -16,7 +20,9 @@ from pathlib import Path
 from lab_arena import collection_sales_workflows as sales
 from lab_arena.collection_journal import WorkflowJournal
 from lab_arena.collection_workflow import read_artifact
+from lead_order_vault import trust
 
+NEEDED = ("LAB_ARENA_SUPABASE_URL", "LAB_ARENA_SERVICE_KEY", "LAB_ARENA_BUCKET")
 LIMIT = 16 << 20
 
 
@@ -70,7 +76,6 @@ def rows(study, batches, jobs_of, objects, identity):
 
 
 def main(argv=None):
-    from lab_arena import collection_vault
     from lab_arena.service import S3ObjectStore
     from lab_arena.store import PostgrestTransport
     from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
@@ -82,11 +87,16 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, required=True)
     a = parser.parse_args(argv)
     study, env = sales.installed(a.inputs, a.study), _read_scoped_environment(a.environment_file)
+    missing = [name for name in NEEDED if not env.get(name)]
+    if missing:
+        parser.error(f"the environment file does not set {', '.join(missing)}")
+    deployment = trust.load_deployment()
+    identity, _ = trust.connect(deployment)
+    trust.on_chain(deployment, identity, trust.BASE_RPC)
     database = PostgrestTransport(env["LAB_ARENA_SUPABASE_URL"], service_key=env["LAB_ARENA_SERVICE_KEY"])
     objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
     lines = list(rows(study, sales.STUDIES[a.study]["batches"],
-                      lambda batch: database.rpc("collection_batch_jobs_v1", {"p_batch": batch}), objects,
-                      collection_vault.client()._identity))
+                      lambda batch: database.rpc("collection_batch_jobs_v1", {"p_batch": batch}), objects, identity))
     with os.fdopen(os.open(a.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as out:
         out.writelines(json.dumps(line, sort_keys=True) + "\n" for line in lines)
     print(json.dumps(dict(jobs=dict(Counter(line["status"] for line in lines)), registered=len(study._slots),

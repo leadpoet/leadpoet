@@ -544,7 +544,7 @@ def test_only_two_exact_models_may_use_a_provider_that_keeps_requests():
 
 @pytest.mark.parametrize("model", [
     "future/provider-model", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol",
-    "anthropic/claude-opus-5.6:beta", "anthropic/claude-fable-5", "Anthropic/claude-opus-5.6",
+    "anthropic/claude-opus-5.6-fast", "anthropic/claude-fable-5.2-20261109", "anthropic/claude-fable-5", "Anthropic/claude-opus-5.6",
 ])
 def test_every_other_model_still_needs_zero_retention(model):
     assert not _forwards(_routed(model, "google-vertex/global", zdr=False))
@@ -560,3 +560,22 @@ def test_the_retention_exception_still_needs_the_gateway_and_stays_out_of_traini
     # The consent-bound inference path keeps its own zero-retention rule.
     with pytest.raises(provider_inference.InferenceError, match="provider_policy_invalid"):
         provider_inference._parse_json(canonical(body))
+
+
+def test_standing_collection_still_needs_zero_retention():
+    scope = {"job": "job-1", "lease": "lease-1", "request": "turn-0"}
+    for model in EVALUATION_RETENTION_ROUTES:
+        def body(zdr):
+            sent = _routed(model, "google-vertex/global", zdr=zdr, enforce_distillable_text=True)
+            del sent["response_format"]
+            return sent
+
+        def ack(claim):
+            return {"authorized": True, "request_hash": claim["request_hash"], "boot": claim["boot"]}
+        vault, claims = _vault(ack)
+        _authorize(vault, scope=scope, payload=body(True))
+        assert len(claims) == 1
+        for zdr in (False, None, 1):
+            with pytest.raises(VaultError, match="standing_reservation_unavailable"):
+                _authorize(vault, scope=scope, payload=body(zdr))
+        assert len(claims) == 1

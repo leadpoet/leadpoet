@@ -104,8 +104,16 @@ def test_sales_readiness_cannot_be_bypassed_by_renaming_the_scope(monkeypatch):
     from scripts import collection_evaluation_readiness as ready, queue_priority
     from lab_arena.collection_sales_index import BATCHES
 
-    from lab_arena.collection_sales_index import PILOT, ORIGINAL_LATER, CORRECTED_LATER
-    assert len(BATCHES) == 150
+    from lab_arena.collection_sales_index import PILOT, ORIGINAL_LATER, CORRECTED_LATER, LATER_ARMS
+    assert len(BATCHES) == 150 + 15 * len(LATER_ARMS)
+    assert LATER_ARMS.keys() == sales.ARMS.keys()
+    for model, pins in LATER_ARMS.items():
+        assert len(pins) == 15 and sum(pins.values()) == 1000
+        assert set(pins).isdisjoint(PILOT | ORIGINAL_LATER | CORRECTED_LATER)
+        assert sales.arm_of(pins) == model
+        with pytest.raises(ValueError, match="separately"):
+            sales.arm_of([*pins, next(iter(PILOT))])
+    assert sales.arm_of(PILOT) is None
     assert len(PILOT) == 30 and sum(PILOT.values()) == 600
     for later in (ORIGINAL_LATER, CORRECTED_LATER):
         assert len(later) == 60 and sum(later.values()) == 5400
@@ -159,3 +167,74 @@ def test_partial_continuation_cannot_fall_back(tmp_path):
     (linked / correction.name).symlink_to(correction)
     with pytest.raises(ValueError, match="invalid sales continuation"):
         sales.installed(linked)
+
+
+def test_later_arm_keeps_its_own_study_and_binding(tmp_path, monkeypatch):
+    from scripts import collection_evaluation_readiness as ready
+    from lab_arena import collection_sales_index as index
+
+    model, other = ranked.LUNA, ranked.MINI
+    turn = dict(
+        user="Choose.",
+        checks={"count": dict(mode="exact", expected=ranked.digest(1))},
+        schema=dict(type="object", properties={"count": {"type": "integer"}}, required=["count"],
+                    additionalProperties=False),
+    )
+
+    def bundle(name, count=1000):
+        cases = [dict(id=str(i), wave=1 + i % 3, turns=[dict(turn, user=f"Pick {i}.")]) for i in range(count)]
+        raw = ranked.wire_bytes(dict(
+            cases=cases, assignments={name: [f"{name}-{i}" for i in range(count)]}, system="A toy game.", suite="toy"))
+        plan = ranked.wire_bytes(dict(suite_sha256="toy", arms=[dict(
+            model=name, revision=ranked.REVISIONS[name], policy=ranked.provider_policy(name),
+            per_turn_provider_microusd=[7521])]))
+        return raw, plan, (sha256(raw).hexdigest(), sha256(plan).hexdigest())
+
+    raw, plan, pins = bundle(model)
+    monkeypatch.setattr(sales, "ARMS", {model: pins})
+    root = tmp_path / "sales-1000-dev1-gpt-6-luna"
+    root.mkdir(mode=0o700)
+    for name, data in (("templates.json", raw), ("design.json", plan)):
+        (root / name).write_bytes(data)
+        (root / name).chmod(0o600)
+    study = sales.installed(tmp_path, model)
+    manifests = {"pool-" + ranked.digest(m): m for m in study.manifests()}
+    assert {(m["source"], m["templates_sha256"], m["design_sha256"]) for m in manifests.values()} == {
+        (sales.CORRECTION_SOURCE, *pins)}
+    monkeypatch.setattr(index, "LATER_ARMS", {model: {k: len(m["cases"]) for k, m in manifests.items()}})
+    assert sales.arm_of(manifests) == model
+
+    # The gateway reads only this arm's folder, even with the six-model study absent.
+    monkeypatch.setattr(ready, "INPUTS", tmp_path)
+    sales._gateway_study.cache_clear()
+    key = f"{model}-0"
+    job = dict(study._slots[key], reward_rate_bps=13000)
+    body = study.next_body(key, wave=1, job=job, exchanges=[], identity=None)
+    (first, assignment), = [(k, v) for k, v in study.openings.items() if v == key]
+    claim = dict(
+        model=model, purpose=sales.vault.EVALUATION_PURPOSE, namespace=sales.vault.EVALUATION_NAMESPACE, request="eval-0",
+        route="azure", limits=body["provider"]["max_price"], tokens=body["max_tokens"],
+        wire_bytes=len(ranked.wire_bytes(body)), request_hash=ranked.digest(body),
+        response_schema_sha256="sha256:" + ranked.digest(body["response_format"]),
+        initial_messages_sha256=first[1], assistant_history=[],
+        **sales.vault._evaluation_request_binding(body["messages"], 0))
+    assert sales.gateway_claim(claim) == study._slots[key]
+    with pytest.raises(ValueError, match="registered wire"):
+        sales.gateway_claim(dict(claim, route="openai"))
+    assert sales.gateway_claim(dict(claim, initial_messages_sha256="0" * 64)) is None
+    assert sales.gateway_claim(dict(claim, model=other)) is None
+    sales._gateway_study.cache_clear()
+
+    # Wrong model, missing cases, swapped files and links all fail closed.
+    for name, count in ((other, 1000), (model, 999)):
+        bad = bundle(name, count)
+        monkeypatch.setattr(sales, "ARMS", {model: bad[2]})
+        with pytest.raises(ValueError):
+            sales.SalesWorkflows(*bad[:2])
+    with pytest.raises(ValueError, match="sales study differs"):
+        sales.installed(tmp_path, model)
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / root.name).symlink_to(root)
+    with pytest.raises(ValueError, match="invalid sales arm"):
+        sales.installed(linked, model)

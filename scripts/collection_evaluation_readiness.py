@@ -143,7 +143,7 @@ def _probe_sales(ids, expected, staged):
                        for r in context.plan["rows"] if r["prior_turns"] > 0}
         _check(set(ids) <= manifests.keys(), "Recovery offer unavailable")
     else:
-        study = sales.installed(INPUTS)
+        study = sales.installed(INPUTS, sales.arm_of(ids))
         manifests = {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
     checked = []
     for batch in sorted(ids):

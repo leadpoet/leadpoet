@@ -249,20 +249,26 @@ def test_only_the_astra_arm_sends_a_reasoning_setting():
     messages = [dict(role="system", content="A toy game."), dict(role="user", content="Choose.")]
 
     def arm(model, **extra):
-        return dict(model=model, revision=ranked.REVISIONS[model], policy=ranked.provider_policy(model), **extra)
+        return dict(model=model, revision=ranked.REVISIONS[model], policy=sales.policy(model), **extra)
 
     low = {"effort": "low", "exclude": False}
     body = sales._body(arm(ranked.ASTRA, reasoning=low), messages, turn, 0)
     assert body["reasoning"] == low and body["provider"]["only"] == ["openai"]
     assert "reasoning" not in sales._body(arm(ranked.LUNA), messages, turn, 0)
+    # Sol is the one arm that leaves its default route, and it may not fall back to it.
+    sol = sales._body(arm(ranked.SOL), messages, turn, 0)
+    assert "reasoning" not in sol and sol["provider"] == {**ranked.provider_policy(ranked.SOL), "only": ["openai"]}
+    with pytest.raises(ValueError, match="endpoint drift"):
+        sales._body(dict(arm(ranked.SOL), policy=ranked.provider_policy(ranked.SOL)), messages, turn, 0)
+    assert all(sales.policy(m) == ranked.provider_policy(m) for m in sales.ARMS if m != ranked.SOL)
     for bad in (arm(ranked.ASTRA), arm(ranked.ASTRA, reasoning={"effort": "high", "exclude": False}),
-                arm(ranked.LUNA, reasoning=low)):
+                arm(ranked.LUNA, reasoning=low), arm(ranked.SOL, reasoning=low)):
         with pytest.raises(ValueError, match="reasoning drift"):
             sales._body(bad, messages, turn, 0)
 
 
-@pytest.mark.parametrize("model,named", [(ranked.ASTRA, True), (ranked.LUNA, False)])
-def test_worker_names_the_retention_roster_only_for_astra(monkeypatch, model, named):
+@pytest.mark.parametrize("model,named", [(ranked.ASTRA, True), (ranked.SOL, True), (ranked.LUNA, False)])
+def test_worker_names_the_retention_roster_only_for_astra_and_sol(monkeypatch, model, named):
     from types import SimpleNamespace
     from lab_arena import collection_prices, collection_sales_worker as worker, collection_vault
 

@@ -76,16 +76,19 @@ ASTRA_SAFETY_RETENTION_ROSTERS = frozenset({
 
 
 SALES_ASTRA_ROUTES = {"openai/gpt-6.3-astra": "openai"}
+# A separate approval from Astra's, given later the same day for the same fictional cases.
+SALES_SOL_ROUTES = {"openai/gpt-6.2-sol": "openai"}
 
 
-def sales_astra_roster(roster):
-    """Whether `roster` is one of the registered Astra batches of the fictional Sales 1000 cases.
+def sales_safety_routes(roster):
+    """The one-model route map of a registered Astra or Sol batch of the fictional Sales 1000 cases, or None.
 
     Approved by Gavin on December 25 for this evaluation only, on OpenAI, with no training use. Each
     batch digest pins its exact cases, model, route and output limit, so no other roster can match.
     """
     from lab_arena.collection_sales_index import LATER_ARMS
-    return any(roster in LATER_ARMS.get(model, {}) for model in SALES_ASTRA_ROUTES)
+    return next((routes for routes in (SALES_ASTRA_ROUTES, SALES_SOL_ROUTES)
+                 if any(roster in LATER_ARMS.get(model, {}) for model in routes)), None)
 
 
 def safety_retention_allowed(roster, routes, model, *, correction=False):
@@ -106,9 +109,10 @@ def safety_retention_allowed(roster, routes, model, *, correction=False):
         return (model == ranked_campaign.ASTRA and astra.MODEL == model
                 and astra.MODEL in astra.ROUTES and dict(routes) == astra.ROUTES
                 and astra.MAX_TOKENS == 32768 and astra.manifest().get("mode") == "live")
-    if sales_astra_roster(roster):
+    sales = sales_safety_routes(roster)
+    if sales is not None:
         # At most 38,912 input tokens on the fifth turn, far below the 272k long-context tier.
-        return model in SALES_ASTRA_ROUTES and dict(routes) == SALES_ASTRA_ROUTES
+        return model in sales and dict(routes) == sales
     if SAFETY_RETENTION_ROSTERS.get(roster) != model:
         return False
     from lab_arena import collection_p_panel_spec as p_spec

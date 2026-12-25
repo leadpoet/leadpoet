@@ -291,7 +291,8 @@ def test_added_skills_require_the_frozen_default_mini_roster(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("model,route,named", [
-    (ranked_campaign.ASTRA, "openai", True), (ranked_campaign.LUNA, "azure", False)])
+    (ranked_campaign.ASTRA, "openai", True), (ranked_campaign.SOL, "openai", True),
+    (ranked_campaign.LUNA, "azure", False)])
 def test_sales_wire_selects_the_retention_roster_from_its_registered_batch(monkeypatch, model, route, named):
     from lab_arena import collection_sales_workflows
 

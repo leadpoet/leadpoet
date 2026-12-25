@@ -10,7 +10,7 @@ import pytest
 from lead_order_vault import provider_inference
 from lead_order_vault.envelope import canonical
 from lead_order_vault.vault import (
-    EVALUATION_RETENTION_ROUTES, Vault, VaultError, _evaluation_response_binding, check_evaluation_body,
+    Vault, VaultError, _evaluation_response_binding, check_evaluation_body,
 )
 
 
@@ -523,48 +523,55 @@ def _forwards(body):
     return True
 
 
-def test_only_two_exact_models_may_use_a_provider_that_keeps_requests():
-    google = "google-vertex/global"
-    opus, fable = "anthropic/claude-opus-5.6", "anthropic/claude-fable-5.2"
-    assert EVALUATION_RETENTION_ROUTES == {opus: google, fable: google}
-    for model in (opus, fable):
-        assert _forwards(_routed(model, google, zdr=False))
-        # The request must state the exception; it never passes as zero retention.
-        for zdr in (True, None, 0, "false"):
-            assert not _forwards(_routed(model, google, zdr=zdr))
-        missing = _routed(model, google)
-        del missing["provider"]["zdr"]
-        assert not _forwards(missing)
-        for route in ("anthropic", "azure", "azure/global", "claude-on-aws", "google-vertex", "anthropic/fast"):
-            assert not _forwards(_routed(model, route, zdr=False))
-        for change in ({"data_collection": "allow"}, {"allow_fallbacks": True}, {"require_parameters": False},
-                       {"only": [google, "anthropic"]}, {"only": []}):
-            assert not _forwards(_routed(model, google, **{"zdr": False, **change}))
+RETAINED = ("anthropic/claude-opus-5.6", "google-vertex/global")
 
 
-@pytest.mark.parametrize("model", [
-    "future/provider-model", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol",
-    "anthropic/claude-opus-5.6-fast", "anthropic/claude-fable-5.2-20261109", "anthropic/claude-fable-5", "Anthropic/claude-opus-5.6",
-])
-def test_every_other_model_still_needs_zero_retention(model):
-    assert not _forwards(_routed(model, "google-vertex/global", zdr=False))
-    assert not _forwards(_routed(model, "provider/route", zdr=0))
+@pytest.mark.parametrize("model,route", [RETAINED, ("future/provider-model", "provider/route")])
+def test_a_request_must_say_plainly_whether_its_provider_keeps_it(model, route):
+    for zdr in (True, False):
+        assert _forwards(_routed(model, route, zdr=zdr))
+    for zdr in (None, 0, 1, "false", "true"):
+        assert not _forwards(_routed(model, route, zdr=zdr))
+    missing = _routed(model, route)
+    del missing["provider"]["zdr"]
+    assert not _forwards(missing)
+    # Only retention is relaxed. Training use, fallbacks and a second provider stay refused.
+    for change in ({"data_collection": "allow"}, {"allow_fallbacks": True}, {"require_parameters": False},
+                   {"only": [route, "anthropic"]}, {"only": []}):
+        assert not _forwards(_routed(model, route, **{"zdr": False, **change}))
 
 
-def test_the_retention_exception_still_needs_the_gateway_and_stays_out_of_training():
-    body = _routed("anthropic/claude-fable-5.2", "google-vertex/global", zdr=False)
-    vault, claims = _vault({"authorized": False})
-    with pytest.raises(VaultError):
-        _authorize(vault, payload=body)
-    assert len(claims) == 1 and claims[0]["route"] == "google-vertex/global"
+@pytest.mark.parametrize("model,route", [RETAINED, ("future/provider-model", "provider/route")])
+def test_the_vault_forwards_a_kept_request_only_when_the_gateway_approves_exactly_that(model, route):
+    body = _routed(model, route, zdr=False)
+
+    def approve(**extra):
+        return lambda claim: {**_echo_ack(claim), **extra}
+
+    vault, claims = _vault(approve(zero_retention=False))
+    assert _authorize(vault, payload=body) is False
+    assert claims[0]["zero_retention"] is False
+    # A gateway that never heard of the field, or answers anything else, approves nothing.
+    for answer in (_echo_ack, approve(zero_retention=True), approve(zero_retention=None), {"authorized": False}):
+        vault, claims = _vault(answer)
+        with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
+            _authorize(vault, payload=body)
+        assert len(claims) == 1
+    # A zero-retention request sends the same claim as before.
+    vault, claims = _vault(_echo_ack)
+    assert _authorize(vault, payload=_routed(model, route)) is False
+    assert "zero_retention" not in claims[0]
+
+
+def test_a_kept_request_stays_out_of_training():
     # The consent-bound inference path keeps its own zero-retention rule.
     with pytest.raises(provider_inference.InferenceError, match="provider_policy_invalid"):
-        provider_inference._parse_json(canonical(body))
+        provider_inference._parse_json(canonical(_routed(*RETAINED, zdr=False)))
 
 
 def test_standing_collection_still_needs_zero_retention():
     scope = {"job": "job-1", "lease": "lease-1", "request": "turn-0"}
-    for model in EVALUATION_RETENTION_ROUTES:
+    for model in (RETAINED[0], "future/provider-model"):
         def body(zdr):
             sent = _routed(model, "google-vertex/global", zdr=zdr, enforce_distillable_text=True)
             del sent["response_format"]

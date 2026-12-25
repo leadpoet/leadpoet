@@ -228,6 +228,10 @@ def test_later_arm_keeps_its_own_study_and_binding(tmp_path, monkeypatch):
     monkeypatch.setattr(ready, "INPUTS", tmp_path)
     with pytest.raises(ValueError, match="registered wire"):
         sales.gateway_claim(dict(claim, route="openai"))
+    # This arm's provider keeps nothing, so no claim may ask for that.
+    for value in (False, True, None):
+        with pytest.raises(ValueError, match="registered wire"):
+            sales.gateway_claim(dict(claim, zero_retention=value))
     assert sales.gateway_claim(dict(claim, initial_messages_sha256="0" * 64)) is None
     assert sales.gateway_claim(dict(claim, model=other)) is None
     sales._gateway_study.cache_clear()
@@ -245,6 +249,82 @@ def test_later_arm_keeps_its_own_study_and_binding(tmp_path, monkeypatch):
     (linked / root.name).symlink_to(root)
     with pytest.raises(ValueError, match="invalid sales arm"):
         sales.installed(linked, model)
+
+
+@pytest.mark.parametrize("model", [ranked.OPUS_56, ranked.FABLE])
+def test_the_real_vault_and_gateway_agree_on_a_kept_request(tmp_path, monkeypatch, model):
+    """Both sides run here. Only the price list and the database are stand-ins."""
+    from types import SimpleNamespace
+    from urllib.parse import urlsplit
+    from lab_arena import collection_sales_index as index, collection_vault as gateway
+    from lead_order_vault.vault import Vault, VaultError
+    from scripts import collection_evaluation_readiness as ready
+
+    turn = dict(checks={"count": dict(mode="exact", expected=ranked.digest(1))},
+                schema=dict(type="object", properties={"count": {"type": "integer"}}, required=["count"],
+                            additionalProperties=False))
+    reasoning = {"reasoning": sales.LOW_REASONING} if model in sales.LOW_REASONING_ARMS else {}
+    raw = ranked.wire_bytes(dict(
+        cases=[dict(id=str(i), wave=1 + i % 3, turns=[dict(turn, user=f"Pick {i}.")]) for i in range(1000)],
+        assignments={model: [f"{model}-{i}" for i in range(1000)]}, system="A toy game.", suite="toy"))
+    plan = ranked.wire_bytes(dict(suite_sha256="toy", arms=[dict(
+        model=model, revision=ranked.REVISIONS[model], policy=sales.policy(model),
+        per_turn_provider_microusd=[400000], **reasoning)]))
+    monkeypatch.setattr(sales, "ARMS", {model: (sha256(raw).hexdigest(), sha256(plan).hexdigest())})
+    root = tmp_path / f"sales-1000-dev1-{model.split('/')[1]}"
+    root.mkdir(mode=0o700)
+    for name, data in (("templates.json", raw), ("design.json", plan)):
+        (root / name).write_bytes(data)
+        (root / name).chmod(0o600)
+    study = sales.installed(tmp_path, model)
+    manifests = {"pool-" + ranked.digest(m): len(m["cases"]) for m in study.manifests()}
+    monkeypatch.setattr(index, "LATER_ARMS", {model: manifests})
+    monkeypatch.setattr(ready, "INPUTS", tmp_path)
+    monkeypatch.setattr(gateway, "enabled", lambda: True)
+    monkeypatch.setattr(gateway, "route_prices", lambda *a, **kw: dict.fromkeys(gateway.broker.PRICED_COMPONENTS, "0"))
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", "t" * 32)
+    sales._gateway_study.cache_clear()
+    spent, claims = [], []
+
+    def rpc(name, args):
+        spent.append(args["p_model"])
+        return dict(authorized=True, request_hash=args["p_hash"], boot=args["p_boot"], observe_credit=False)
+
+    def consume(claim):
+        claims.append(claim)
+        return gateway.consume(SimpleNamespace(rpc=rpc), claim, gateway.envelope.reservation_mac(b"t" * 32, claim))
+
+    def send(body, decide=consume):
+        vault = object.__new__(Vault)
+        vault.boot_id, vault._standing_decision = "boot", decide
+        scope = dict(namespace=sales.vault.EVALUATION_NAMESPACE, purpose=sales.vault.EVALUATION_PURPOSE,
+                     job="job", lease="lease", request="eval-0")
+        return Vault._authorize_standing(vault, scope, "POST", urlsplit("/api/v1/chat/completions"),
+                                         ranked.wire_bytes(body), "sealed",
+                                         SimpleNamespace(provider="openrouter", miner_hotkey="miner"))
+
+    key = f"{model}-0"
+    body = study.next_body(key, wave=1, job=dict(study._slots[key], reward_rate_bps=13000), exchanges=[], identity=None)
+    assert body["provider"]["zdr"] is False
+    assert send(body) is False and spent == [model] and claims[0]["zero_retention"] is False
+    # Claiming zero retention, changed text and an unregistered request are all refused before any reservation.
+    for wrong in ({**body, "provider": {**body["provider"], "zdr": True}},
+                  {**body, "max_tokens": 4096},
+                  {**body, "messages": [body["messages"][0], dict(role="user", content="A real buyer row.")]}):
+        with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
+            send(wrong)
+    # The gateway will not price or reserve a claim that hides retention or marks it oddly.
+    hidden = {k: v for k, v in claims[0].items() if k != "zero_retention"}
+    for claim in (hidden, dict(claims[0], zero_retention=True), dict(claims[0], zero_retention=None)):
+        with pytest.raises(ValueError):
+            consume(claim)
+    assert spent == [model]
+    # With no registered study behind it, the same request is refused by name.
+    monkeypatch.setattr(sales, "gateway_claim", lambda _: None)
+    with pytest.raises(ValueError, match="retention_not_approved"):
+        consume(claims[0])
+    assert spent == [model]
+    sales._gateway_study.cache_clear()
 
 
 def test_only_astra_and_fable_send_a_reasoning_setting():

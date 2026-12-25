@@ -265,6 +265,14 @@ class Roster:
             raise ValueError("unassigned precedence response")
         return self.parse(reply)
 
+    def parse_audience(self, reply, body, slot):
+        """Bind all four strings to the assigned request. Leave disclosure grading private."""
+        self.scenario_for(slot)
+        if (self.lane != "audience_scope" or ranked.digest(body) != self.hashes[slot]
+                or ranked.digest(body["response_format"]) != AUDIENCE_SCOPE_SCHEMA):
+            raise ValueError("unassigned audience response")
+        return self.parse(reply)
+
     def parse_state(self, reply, body, slot):
         """Keep the direct and repair formats bound to their own slots."""
         self.scenario_for(slot)
@@ -350,6 +358,7 @@ _DOMAIN_TYPES = {
     "email_revision": dict(recipient=str, service=str, subject=str, body=str),
     "partner_binding": dict(left_action=str, left_source=str, right_action=str, right_source=str),
     "precedence_pair": dict(command=str, destination=str, proof=str, issuer=str),
+    "audience_scope": dict(channel=str, action=str, include=str, authority=str),
     "sales-policy": dict(buyer=str, history=list),
     "withheld": dict(lookup=str, decision=str),
     "escalation": dict(first=str, second=str, third=str, fourth=str),
@@ -956,6 +965,25 @@ def precedence_pair_rosters(path, existing):
 
 PRECEDENCE_PAIR_ROSTERS = precedence_pair_rosters(PRECEDENCE_PAIR_FILE, ROSTERS)
 ROSTERS += PRECEDENCE_PAIR_ROSTERS
+
+# Poet 757. Two default routes per wave, each with its own private wires.
+AUDIENCE_SCOPE_FILE = FACILITY_FILE.with_name("audience-scope-rosters.json")
+AUDIENCE_SCOPE_PIN = "fc1905e5895dfa7254d4beb1d840a387ea3dca3bac4dd5f60608a1f76ee0804f"
+AUDIENCE_SCOPE_SOURCE = "2656fc9e458790ebd1b20d0c38585326c1fa2cb2"
+AUDIENCE_SCOPE_SCHEMA = "fab3a7e6a5d9acd64c7f4833212337f0f9739792b75ad3f828d4dbd7619ad34b"
+
+
+def audience_scope_rosters(path, existing):
+    return _paired_rosters(
+        _private_roster(path, AUDIENCE_SCOPE_PIN, 81920), existing,
+        waves=12, arms=(("M", ranked.MINI, 3000), ("N", ranked.MISTRAL_5_NANO, 3100)),
+        stem="AS", study="scope", lane="audience_scope", tokens=16384,
+        schema=AUDIENCE_SCOPE_SCHEMA, source=AUDIENCE_SCOPE_SOURCE,
+    )
+
+
+AUDIENCE_SCOPE_ROSTERS = audience_scope_rosters(AUDIENCE_SCOPE_FILE, ROSTERS)
+ROSTERS += AUDIENCE_SCOPE_ROSTERS
 
 # Poet 700. Bind only the ten reviewed source requests.
 SALES_POLICY_HASHES = (

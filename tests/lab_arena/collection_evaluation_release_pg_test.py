@@ -7200,6 +7200,14 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     _check_sales_arm_opening(p, claim_eval, settle_eval, "Astra", "1150-register-sales-astra-opening.sql",
                              "openai/gpt-6.3-astra", "openai", 384369,
                              ("1155-open-sales-astra-wave1-remainder.sql", "1156-open-sales-astra-waves-2-3.sql"))
+    for label, number, wave, model, route, cap in (
+            ("Kimi", 1157, 1160, "moonshotai/kimi-k3.1-pro", "deepinfra/bf16", 99226),
+            ("GLM", 1158, 1162, "z-ai/glm-5.4", "primeintellect", 45540),
+            ("Mistral", 1159, 1164, "mistralai/mistral-5-flash", "mistral/zdr", 3165)):
+        tag = label.lower()
+        _check_sales_arm_opening(p, claim_eval, settle_eval, label, f"{number}-register-sales-{tag}-opening.sql",
+                                 model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",
+                                                     f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",

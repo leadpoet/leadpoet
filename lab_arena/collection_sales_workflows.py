@@ -65,7 +65,8 @@ LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
 
 
 def policy(model):
-    """The provider block an arm sends. Only Sol leaves its default route, for its Sales 1000 allowance.
+    """The provider block an arm sends. Sol leaves its default route for its Sales 1000 allowance, and
+    GLM 5.3 Flash for a higher-precision one, at that route's own price ceiling.
 
     Opus 5.6 and Fable 5.2 have no zero-retention provider. Their requests say so, and the vault forwards
     them only once ``check_claim`` has approved that. Another such model needs only a gateway registration.
@@ -75,7 +76,8 @@ def policy(model):
         return {"only": [retained[model]], "zdr": False, "data_collection": "deny", "allow_fallbacks": False,
                 "require_parameters": True, "max_price": ranked.max_price(model)}
     base = ranked.provider_policy(model)
-    return {**base, "only": [SALES_SOL_ROUTES[model]]} if model in SALES_SOL_ROUTES else base
+    route = {**SALES_SOL_ROUTES, **ranked.SALES_GLM53_FLASH_ROUTES}.get(model)
+    return base if route is None else {**base, "only": [route], "max_price": ranked.max_price(model, route)}
 
 
 def _require(ok, reason):

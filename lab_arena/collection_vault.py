@@ -139,7 +139,8 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     if not correction and not standing:
         # A dedicated scorecard route may also serve ordinary correction chat.
         # Derive this flag only after the exact evaluation wire and batch matched.
-        routes = ranked_campaign.SCORECARD_ROUTES if scorecard else ranked_campaign.SKILL_ROUTES
+        routes = ({**ranked_campaign.SCORECARD_ROUTES, **ranked_campaign.SALES_GLM53_FLASH_ROUTES} if scorecard
+                  else ranked_campaign.SKILL_ROUTES)
         if model in routes and routes[model] == route:
             return endpoint_prices({model: route})["models"][model]
         for recovery_routes in ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]:

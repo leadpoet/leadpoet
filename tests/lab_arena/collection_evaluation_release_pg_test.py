@@ -7190,6 +7190,19 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
         else:
             assert status == "accepted" and price == 52 and credit is None
 
+    # Keep the original small spare-key check upstream. This separate test
+    # grant covers the paired panels and two facility slots even if every
+    # preceding single-call fixture settles for 40. Include the largest
+    # reservation once, since the harness settles each job before the next.
+    from tests.lab_arena.collection_rate_independent_pg_test import VARIABLE
+    from tests.lab_arena.collection_provider_credit_pg_test import proof
+
+    fixture_limit = (360 + 480 + 2) * 40 + 22_500
+    grant = list(p.enrollment(22, 1, fixture_limit, alter={"terms_sha256": VARIABLE}))
+    grant[6] = Json(dict(grant[6].adapted, ciphertext_b64="lov1.ranked-evaluation-fixture",
+                         provider_credit=proof("paired-facility-test", fixture_limit)))
+    assert p.rpc("register", *grant)["status"] == "enrolled"
+
     precedence_ids = _check_paired_opening(p, claim_eval, settle_eval, study="precedence")
     prior_rosters = _registrations(p, precedence_ids)
     _check_paired_opening(p, claim_eval, settle_eval, study="audience")
@@ -7334,17 +7347,6 @@ def _check_facility_opening(p, claim_eval, settle_eval):
     root = Path(__file__).resolve().parents[2] / "scripts"
     # The private roster exists only on the worker. Use the two public
     # commitments from registration and recreate their exact operator scopes.
-    # The earlier wording fixture has only 4,320 micro-USD left after the
-    # additional evaluation jobs. Give these two 5,000-cap draws their own
-    # disposable grant. Keep the earlier grant, debits and limit intact.
-    from tests.lab_arena.collection_rate_independent_pg_test import VARIABLE
-    from tests.lab_arena.collection_provider_credit_pg_test import proof
-
-    grant = list(p.enrollment(22, 1, 10_000, alter={"terms_sha256": VARIABLE}))
-    grant[6] = Json(dict(grant[6].adapted, ciphertext_b64="lov1.ranked-evaluation-fixture",
-                         provider_credit=proof("facility-test", 10_000)))
-    assert p.rpc("register", *grant)["status"] == "enrolled"
-
     batch, pins = _aggregate_ids(MIGRATION.read_text())
     model, route = "thinkingmachines/inkling-2-mini", "primeintellect/flex"
     receipts = []
@@ -7592,7 +7594,8 @@ def _check_precedence_opening(p, batches, grants, operator, block=0):
     filename = ("1136-approve-precedence-paired-opening.sql",
                 "1141-approve-remaining-precedence-01.sql",
                 "1145-approve-remaining-precedence-02.sql",
-                "1153-approve-precedence-03-held.sql")[block]
+                "1153-approve-precedence-03-held.sql",
+                "1168-approve-precedence-04-held.sql")[block]
     release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
@@ -7721,7 +7724,8 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
         size = 2 if block == 1 else 1
         name = ("1142-approve-second-audience-pairs.sql",
                 "1146-approve-audience-third-mini-pair.sql",
-                "1154-approve-mini-scope-03-canary.sql")[block-1]
+                "1154-approve-mini-scope-03-canary.sql",
+                "1169-approve-mini-scope-04-canary.sql")[block-1]
     script = (Path(__file__).resolve().parents[2] / "scripts" / name).read_text()
     keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", script)
     assert len(set(keys)) == len(keys) == size * 7
@@ -7780,7 +7784,9 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
     with pytest.raises(p.driver.Error, match="next scope or activity differs"):
         migrate(script)
 
-    if block == 4 and study == "precedence":
+    if block == 4 and study == "audience":
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            operator(("ASN04", "canary"))
         return
     if block >= 2 and study == "audience":
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
@@ -7796,10 +7802,11 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
                         other_roster="unrelated", plain_refused=True)
     if study == "precedence":
         _check_precedence_opening(p, batches[3:9], grants, operator, block=block)
-        _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, block=block+1)
+        if block < 4:
+            _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, block=block+1)
     else:
         _check_audience_opening(p, batches[size:], grants, operator, block=block)
         if block == 1:
             _check_second_block(p, batches[2::2], grants, operator, claim_eval, settle_eval, study, block=2)
-        elif block == 2:
-            _check_second_block(p, batches[1:], grants, operator, claim_eval, settle_eval, study, block=3)
+        else:
+            _check_second_block(p, batches[1:], grants, operator, claim_eval, settle_eval, study, block=block+1)

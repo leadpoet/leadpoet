@@ -53,6 +53,14 @@ ARMS = {
         "d5907caa5964495bb5ecc4d84db7e157be662f5f43fc614b291bc6e127b079c3",
         "c9e517345a14022fe609bbf9d5563e21ff44d62bfa0f1ef111b492721c356643",
     ),
+    ranked.QWEN4_35B: (
+        "08160560680f07e03be440e4cbbd6e357b0e17df2b4440bdf9fd03f6ef3ae61a",
+        "4b905a065ea1865d0f431b7796ee1b620d1f74912d5eab9e6b92d04719e907f0",
+    ),
+    ranked.GLM_53_FLASH: (
+        "0e2edba1dc3a950a2c5a144c64408ee21b4797e760678cdad169aa63d17189f3",
+        "28fdafad22e707b1ba41848ebac28f3c3397476d51d5837f1041c8ae12f5f371",
+    ),
 }
 
 # GLM 5.4's first registration stopped at its opening pairs: the gateway could not price its route and refused all
@@ -65,7 +73,8 @@ LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
 
 
 def policy(model):
-    """The provider block an arm sends. Only Sol leaves its default route, for its Sales 1000 allowance.
+    """The provider block an arm sends. Sol leaves its default route for its Sales 1000 allowance, and
+    GLM 5.3 Flash for a higher-precision one, at that route's own price ceiling.
 
     Opus 5.6 and Fable 5.2 have no zero-retention provider. Their requests say so, and the vault forwards
     them only once ``check_claim`` has approved that. Another such model needs only a gateway registration.
@@ -75,7 +84,8 @@ def policy(model):
         return {"only": [retained[model]], "zdr": False, "data_collection": "deny", "allow_fallbacks": False,
                 "require_parameters": True, "max_price": ranked.max_price(model)}
     base = ranked.provider_policy(model)
-    return {**base, "only": [SALES_SOL_ROUTES[model]]} if model in SALES_SOL_ROUTES else base
+    route = {**SALES_SOL_ROUTES, **ranked.SALES_GLM53_FLASH_ROUTES}.get(model)
+    return base if route is None else {**base, "only": [route], "max_price": ranked.max_price(model, route)}
 
 
 def _require(ok, reason):

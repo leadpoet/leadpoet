@@ -34,6 +34,8 @@ MINIMAX_M3 = "minimax/minimax-m3"
 # rosters (P_PANEL_GLM53_FLASH_ROUTES), so it is not in ALL_ROUTES either.
 GLM_53_FLASH = "z-ai/glm-5.3-flash"
 LUNA = "openai/gpt-6-luna"
+# Sales 1000 only (Poet card sales-1000-qwen4-2026-12-25), so it is not in ALL_ROUTES.
+QWEN4_35B = "qwen/qwen4-35b-a3b"
 # No provider lists zero retention for these two. They run only in their own Sales 1000 batches
 # (SALES_RETAINED_ROUTES), so provider_policy, which always demands it, has no route for them.
 OPUS_56 = "anthropic/claude-opus-5.6"
@@ -198,6 +200,9 @@ P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES, **P_PA
 # mistral allows 131,072 output tokens against 943,718, and inceptron precedes parasail by name. Its own ceiling is in
 # ROUTE_PRICE_LIMITS; it runs only on its own named stages.
 P_PANEL_GLM53_FLASH_FALLBACK_ROUTES = {GLM_53_FLASH: "inceptron/fp8"}
+# Its Sales 1000 batches (Poet card sales-1000-glm-flash-2026-12-25) use the one strict zero-retention route that
+# publishes bf16, listed at 0.12/0.40 on December 25. Its P-panel stages keep the two routes above.
+SALES_GLM53_FLASH_ROUTES = {GLM_53_FLASH: "hyperbolic/zdr/bf16"}
 # Sales 1000 #227 only. These routes are isolated from every standing route map and bound to the approved
 # synthetic panel. Terra's short-input requests stay below its 272k public pricing tier.
 SALES_227_TERRA_ROUTES = {TERRA_61: "azure"}
@@ -223,7 +228,8 @@ P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
 SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES,
                     INKLING_SMALL: ALL_ROUTES[INKLING_SMALL], INTELLECT_4: "primeintellect/mxfp8",
                     MUSE_GLIMMER: "deepinfra/fp4", MISTRAL_5_FLASH: "mistral/zdr",
-                    MISTRAL_5_NANO: "mistral/zdr", ASTRA: "openai", **P_PANEL_GLM_ROUTES}
+                    MISTRAL_5_NANO: "mistral/zdr", ASTRA: "openai", **P_PANEL_GLM_ROUTES,
+                    QWEN4_35B: "coreweave/bf16"}
 SALES_WRITING_QWEN_ROUTE = "coreweave/fp8"
 SALES_BASETEN_ROUTES = {KIMI_K31_PRO: "baseten/fp8"}
 EVALUATION_ROUTE_SETS = (
@@ -234,6 +240,7 @@ EVALUATION_ROUTE_SETS = (
     {MISTRAL_5_FLASH: SCORECARD_ROUTES[MISTRAL_5_FLASH]},
     {ASTRA: SCORECARD_ROUTES[ASTRA]},
     {MISTRAL_5_NANO: SCORECARD_ROUTES[MISTRAL_5_NANO]},
+    {QWEN4_35B: SCORECARD_ROUTES[QWEN4_35B]}, SALES_GLM53_FLASH_ROUTES,
     {INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]},
     {SONNET: ALL_ROUTES[SONNET]}, *({m: tag} for m, tag in SKILL_ROUTES.items()),
     ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, QWEN_SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES,
@@ -278,6 +285,7 @@ REVISIONS = {
     GLM_54: "z-ai/glm-5.4-20261202",
     MINIMAX_M3: "minimax/minimax-m3-20260531",
     GLM_53_FLASH: "z-ai/glm-5.3-flash-20260826",
+    QWEN4_35B: "qwen/qwen4-35b-a3b-20261203",
 }
 CAPS_MICROUSD = {
     SONNET: 3_890_000,
@@ -369,6 +377,8 @@ PRICE_LIMITS = {
     MINIMAX_M3: (0.45, 1.8),
     # near-ai/fp8 lists 0.08/0.50 on December 17.
     GLM_53_FLASH: (0.08, 0.5),
+    # coreweave/bf16 lists 0.06/0.36 on December 25, the maker's own price.
+    QWEN4_35B: (0.06, 0.36),
     # Terra's 6144-token input can incur the published $1.25/M cache-write rate; reserve that ceiling.
     TERRA_61: (1.25, 5.0),
     GLM_52: (1.4, 4.4),
@@ -381,6 +391,7 @@ ROUTE_PRICE_LIMITS = {(DEEPSEEK_V4_PRO, routes[DEEPSEEK_V4_PRO]): (1.32, 3.96)
 # (completion unchanged). The read stays on this route so the 140 accepted P10 units stay paired; the per-slot cap
 # (GLM53_FLASH_RECOVERY_CAP_MICROUSD) and the card's 6.00 USD of subnet emissions still bound spend.
 ROUTE_PRICE_LIMITS[(GLM_53_FLASH, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[GLM_53_FLASH])] = (0.16, 0.5)
+ROUTE_PRICE_LIMITS[(GLM_53_FLASH, SALES_GLM53_FLASH_ROUTES[GLM_53_FLASH])] = (0.12, 0.4)
 
 
 def max_price(model, route=None):
@@ -472,6 +483,11 @@ def validate_catalog(model, endpoint, route=None):
         limit = endpoint.get("max_completion_tokens")
         if type(limit) is not int or limit < 32768:
             raise ValueError("Mistral 5 Nano output allowance changed")
+    if model == QWEN4_35B or SALES_GLM53_FLASH_ROUTES.get(model, "") == route:
+        limit = endpoint.get("max_completion_tokens")
+        if (endpoint.get("quantization") != "bf16" or type(limit) is not int or limit < 32768
+                or "reasoning" not in (endpoint.get("supported_parameters") or ())):
+            raise ValueError("Sales 1000 open-model precision, output allowance or reasoning changed")
     supported = set(endpoint.get("supported_parameters") or ())
     if model in (SOL, SOL_6, LUNA, TERRA_61) and "max_completion_tokens" in supported:
         supported = supported | {"max_tokens"}

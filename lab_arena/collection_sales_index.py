@@ -1,5 +1,7 @@
 """Public offer digests and slot counts. No inputs or release authority."""
 
+from lab_arena.collection_sales_studies import STUDIES
+
 PILOT = {
     "pool-3b60263b236ee1768a047bff2c33f9fe23f40fd537cab004ddc1d97c54fc1d12": 40,
     "pool-85fe22c87171a6232d4906bcae3d1d1f2c7e8d8e3cbecc2657c7af88d2091c2f": 40,
@@ -354,5 +356,5 @@ STOPPED_GLM = {
 }
 
 BATCHES = PILOT | ORIGINAL_LATER | CORRECTED_LATER | STOPPED_GLM
-for _pins in LATER_ARMS.values():
+for _pins in (*LATER_ARMS.values(), *(study["batches"] for study in STUDIES.values())):
     BATCHES |= _pins

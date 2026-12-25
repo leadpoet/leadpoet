@@ -8,12 +8,12 @@ SELECT pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0));
 SELECT pg_advisory_xact_lock(hashtextextended('collection_refill:finney:71',0));
 SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
 
-CREATE TEMP TABLE eval_1134_acl ON COMMIT DROP AS
+CREATE TEMP TABLE eval_1135_acl ON COMMIT DROP AS
  SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
  FROM pg_namespace WHERE nspname='public';
 GRANT CREATE ON SCHEMA public TO lab_arena_owner;
 
-CREATE TEMP TABLE eval_1134_windows (
+CREATE TEMP TABLE eval_1135_windows (
   scope_sha256 text PRIMARY KEY CHECK(scope_sha256 ~ '^[0-9a-f]{64}$'),
   batch_id text NOT NULL, purpose text NOT NULL, slot_count integer NOT NULL,
   max_spend_microusd bigint NOT NULL, opening boolean NOT NULL,
@@ -86,7 +86,7 @@ BEGIN
        OR (r.prefix,r.model,r.route,r.repeat) IS DISTINCT FROM (
            'VP'||substr('MGN',((r.i-1)%3+1)::int,1)||lpad(((r.i-1)/3)::text,2,'0'),model_id,route_id,1)
     THEN RAISE EXCEPTION 'precedence pair invalid block %',r.i; END IF;
-    INSERT INTO pg_temp.eval_1134_windows
+    INSERT INTO pg_temp.eval_1135_windows
       SELECT w.x->>'scope_sha256',r.batch,format('Precedence pair (precedence-pairs-2026-12-25) %s %s',r.prefix,w.part),
              w.n,slot_cap*w.n,r.i<=3 AND w.first_slot=0
       FROM (VALUES (r.canary,'canary',0,2),(r.held,'held',2,18)) AS w(x,part,first_slot,n)
@@ -122,16 +122,16 @@ BEGIN
   END LOOP;
 
   IF cardinality(names)<>18 OR (SELECT count(DISTINCT v) FROM unnest(names) v)<>18
-     OR (SELECT count(*) FROM pg_temp.eval_1134_windows)<>36
-     OR (SELECT sum(slot_count) FROM pg_temp.eval_1134_windows)<>360
-     OR (SELECT sum(max_spend_microusd) FROM pg_temp.eval_1134_windows)<>3432000
+     OR (SELECT count(*) FROM pg_temp.eval_1135_windows)<>36
+     OR (SELECT sum(slot_count) FROM pg_temp.eval_1135_windows)<>360
+     OR (SELECT sum(max_spend_microusd) FROM pg_temp.eval_1135_windows)<>3432000
      OR (SELECT sum(slot_count*((max_spend_microusd/slot_count*13000+9999)/10000))
-           FROM pg_temp.eval_1134_windows)<>4461600
+           FROM pg_temp.eval_1135_windows)<>4461600
      OR EXISTS (SELECT FROM public.collection_selected_slots WHERE batch_id=ANY(names))
      OR EXISTS (SELECT FROM public.collection_jobs WHERE batch_id=ANY(names))
      OR EXISTS (SELECT FROM public.collection_standing_route_slots
                  WHERE source_batch=ANY(names) OR successor_batch=ANY(names))
-     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1134_windows USING(scope_sha256))
+     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1135_windows USING(scope_sha256))
   THEN RAISE EXCEPTION 'precedence pair inventory or prior activity differs'; END IF;
 
   -- Refuse a second registration of the same scenario prefix under another manifest.
@@ -140,15 +140,15 @@ BEGIN
   THEN RAISE EXCEPTION 'precedence pair conflicting scenario identity'; END IF;
 
   INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled)
-    SELECT scope_sha256,purpose,slot_count,max_spend_microusd,false FROM pg_temp.eval_1134_windows
+    SELECT scope_sha256,purpose,slot_count,max_spend_microusd,false FROM pg_temp.eval_1135_windows
     ON CONFLICT (scope_sha256) DO NOTHING;
   IF EXISTS (
-    SELECT FROM pg_temp.eval_1134_windows w LEFT JOIN arena_ops.approved_scopes a USING(scope_sha256)
+    SELECT FROM pg_temp.eval_1135_windows w LEFT JOIN arena_ops.approved_scopes a USING(scope_sha256)
      WHERE (a.purpose,a.slot_count,a.max_spend_microusd)
            IS DISTINCT FROM (w.purpose,w.slot_count,w.max_spend_microusd)
         OR (a.enabled AND NOT w.opening)
   ) OR (SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Precedence pair (precedence-pairs-2026-12-25) %')<>36
-    OR (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1134_windows w USING(scope_sha256)
+    OR (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1135_windows w USING(scope_sha256)
          WHERE a.enabled) NOT IN (0,3)
   THEN RAISE EXCEPTION 'precedence pair scope conflict'; END IF;
 
@@ -240,7 +240,7 @@ END $register$;
 DO $restore_acl$
 DECLARE state record;
 BEGIN
- SELECT * INTO STRICT state FROM eval_1134_acl;
+ SELECT * INTO STRICT state FROM eval_1135_acl;
  IF NOT state.had_create THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
  IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM state.nspacl THEN
    RAISE EXCEPTION 'public schema privileges changed';
@@ -267,8 +267,8 @@ DO $release$
 DECLARE
   batches text[];
 BEGIN
-  SELECT array_agg(DISTINCT batch_id) INTO batches FROM pg_temp.eval_1134_windows;
-  PERFORM 1 FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1134_windows w USING(scope_sha256)
+  SELECT array_agg(DISTINCT batch_id) INTO batches FROM pg_temp.eval_1135_windows;
+  PERFORM 1 FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1135_windows w USING(scope_sha256)
     ORDER BY a.scope_sha256 FOR UPDATE OF a;
   IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.collection_jobs'::regclass
                   AND conname='collection_synthetic_key_scope' AND contype='c' AND convalidated)
@@ -277,31 +277,31 @@ BEGIN
      OR EXISTS (SELECT FROM public.collection_jobs WHERE batch_id=ANY(batches))
      OR EXISTS (SELECT FROM public.collection_standing_route_slots
                  WHERE source_batch=ANY(batches) OR successor_batch=ANY(batches))
-     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1134_windows USING(scope_sha256))
+     OR EXISTS (SELECT FROM arena_ops.priority_audit JOIN pg_temp.eval_1135_windows USING(scope_sha256))
      OR (SELECT count(*) FROM public.collection_evaluation_rosters JOIN public.collection_batches USING(batch_id)
           WHERE batch_id=ANY(batches))<>18
      OR (SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Precedence pair (precedence-pairs-2026-12-25) %')<>36
-     OR (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1134_windows w USING(scope_sha256)
+     OR (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1135_windows w USING(scope_sha256)
           WHERE a.enabled) NOT IN (0,3)
      OR EXISTS (
-       SELECT FROM pg_temp.eval_1134_windows w LEFT JOIN arena_ops.approved_scopes a USING(scope_sha256)
+       SELECT FROM pg_temp.eval_1135_windows w LEFT JOIN arena_ops.approved_scopes a USING(scope_sha256)
         WHERE (a.purpose,a.slot_count,a.max_spend_microusd)
               IS DISTINCT FROM (w.purpose,w.slot_count,w.max_spend_microusd)
            OR (a.enabled AND NOT w.opening)
      )
   THEN RAISE EXCEPTION 'precedence pair opening drift or prior activity'; END IF;
 
-  UPDATE arena_ops.approved_scopes a SET enabled=true FROM pg_temp.eval_1134_windows w
+  UPDATE arena_ops.approved_scopes a SET enabled=true FROM pg_temp.eval_1135_windows w
    WHERE a.scope_sha256=w.scope_sha256 AND w.opening AND NOT a.enabled;
-  IF (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1134_windows w USING(scope_sha256)
+  IF (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1135_windows w USING(scope_sha256)
        WHERE a.enabled AND w.opening)<>3
-     OR (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1134_windows w USING(scope_sha256)
+     OR (SELECT count(*) FROM arena_ops.approved_scopes a JOIN pg_temp.eval_1135_windows w USING(scope_sha256)
           WHERE NOT a.enabled AND NOT w.opening)<>33
-     OR (SELECT sum(slot_count) FROM pg_temp.eval_1134_windows WHERE opening)<>6
-     OR (SELECT sum(max_spend_microusd) FROM pg_temp.eval_1134_windows WHERE opening)<>57200
+     OR (SELECT sum(slot_count) FROM pg_temp.eval_1135_windows WHERE opening)<>6
+     OR (SELECT sum(max_spend_microusd) FROM pg_temp.eval_1135_windows WHERE opening)<>57200
      OR (SELECT sum(slot_count*((max_spend_microusd/slot_count*13000+9999)/10000))
-           FROM pg_temp.eval_1134_windows WHERE opening)<>74360
+           FROM pg_temp.eval_1135_windows WHERE opening)<>74360
   THEN RAISE EXCEPTION 'precedence pair must enable only the three first canary windows'; END IF;
 END $release$;
-DROP TABLE pg_temp.eval_1134_windows;
+DROP TABLE pg_temp.eval_1135_windows;
 COMMIT;

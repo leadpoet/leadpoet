@@ -142,7 +142,10 @@ chain distribution can fall on other dates.
 
 If a funded preview persists for 15 minutes with no starts in the last
 30 minutes, inspect admission, the spending limit and the worker journal.
-Preview slots are candidates. An empty preview with no approved refill
+Preview slots are candidates. The `exhausted` stage means supply is below
+one worker wave. A small window can still run. The watch reports zero
+remaining supply separately from this stage and from existing jobs in flight.
+An empty preview with no approved refill
 needs a workload decision. Neither alert changes authorization or pay.
 
 The private watch identifies the latest paid quote when verified aggregate ALPHA

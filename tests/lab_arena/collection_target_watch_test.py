@@ -79,3 +79,20 @@ def test_desktop_recovers_daily_drop_even_if_latest_event_has_advanced(tmp_path)
     assert watch.TARGET_DROP in shown[-1] and watch.PREVIEW_IDLE in shown[-1]
     deliver(tmp_path, lambda: sample(14, active), shown.append)
     assert watch.TARGET_DROP not in shown[-1]
+
+
+def test_small_live_window_warns_about_capacity_without_claiming_idleness(tmp_path):
+    def observe(slots):
+        watch.save(tmp_path, {"reserve": {"windows": 0, "draws": 0, "starts_30m": 4, "unissued": 568 + slots},
+                              "capacity": {"preview_slots": slots, "lanes": 128, "fundable": True}})
+        return json.loads((tmp_path / "status.json").read_text())
+    active = observe(4)
+    assert active["runway"]["stage"] == "exhausted" and active["runway"]["supply"] == 4
+    assert not any("miners are idle" in key for key in active["signals"])
+    assert len([k for k in active["signals"] if "below one worker wave" in k]) == 1
+    assert observe(3)["event"] == active["event"]
+    empty = observe(0)
+    assert empty["runway"]["stage"] == "exhausted" and empty["runway"]["supply"] == 0
+    assert empty["event"]["number"] == active["event"]["number"] + 1
+    assert watch.EMPTY_PREVIEW in empty["signals"]
+    assert observe(0)["event"] == empty["event"]

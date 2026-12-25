@@ -28,6 +28,18 @@ ARMS = {
         "87faa89343b462392eee7538d9aaf5749dddf6a6451479ba28a9ee3b99f12fc0",
         "d1591058bc748bdbcf8e4549e62ccc1d8a4b256b03311dec4ce9c558f8225ef1",
     ),
+    ranked.KIMI_K31_PRO: (
+        "537069d492ea03e9efc0c172917d2ee450d5d6aee9c1ef639ace12573d3521a0",
+        "1560a22fa451863f95961d7e2aa25ce55cec76665b2ef8613316c4f4cf6e1b13",
+    ),
+    ranked.GLM_54: (
+        "c7a41561816ba6f4a657459ae9a271ccebd0b35e17cf50c5f991673a01b4b53a",
+        "12b187cc53b2f829a914359e5153eeb29e35d8c8ff73385e9047f2fe5bc7d59d",
+    ),
+    ranked.MISTRAL_5_FLASH: (
+        "689fa3198602d15e91aa5816f31ecbfbd7413c382eeafdfd1aea0a123bae77bb",
+        "8430e9a82dfffd1391dbdf76f265b90d3893eba6360d350124c2aaf0c7556c1e",
+    ),
 }
 
 

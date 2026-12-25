@@ -7304,6 +7304,7 @@ def _check_paired_opening(p, claim_eval, settle_eval, *, study):
         _check_audience_opening(p, batches, grants, lambda key: operator(receipts[key]))
     if study == "precedence":
         _check_precedence_opening(p, batches, grants, lambda key: operator(receipts[key]))
+        _check_next_precedence_pairs(p, batches, grants, lambda key: operator(receipts[key]), claim_eval, settle_eval)
     return ids
 
 
@@ -7474,3 +7475,66 @@ def _check_audience_opening(p, batches, grants, operator):
         operator(("ASM01", "canary"))
     with pytest.raises(p.driver.Error, match="757 requires only the original opening"):
         migrate(release)
+
+
+
+def _check_next_precedence_pairs(p, batches, grants, operator, claim_eval, settle_eval):
+    import re
+
+    script = (Path(__file__).resolve().parents[2] / "scripts/1140-approve-second-precedence-pairs.sql").read_text()
+    keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", script)
+    assert len(set(keys)) == len(keys) == 21
+    before = p.sql(grants, owner=True)
+
+    def migrate(body):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(body)
+
+    with pytest.raises(p.driver.Error, match="roster or scope differs"):
+        migrate(script)
+    allowed = set()
+    for i, row in enumerate(batches[:3]):
+        bid, first, held, second, pair, tail, _ = keys[7*i:7*i+7]
+        new = batches[3+i]
+        allowed.add(new["canary"]["scope_sha256"])
+        for original, fixture in ((bid, row["batch"]), (first, row["canary"]["scope_sha256"]),
+                                  (held, row["held"]["scope_sha256"]), (second, new["batch"]),
+                                  (pair, new["canary"]["scope_sha256"]), (tail, new["held"]["scope_sha256"])):
+            script = script.replace(original, fixture)
+    with pytest.raises(p.driver.Error, match="complete paired block"):
+        migrate(script)
+    assert p.sql(grants, owner=True) == before
+    for i, row in enumerate(batches[:3]):
+        bid, model = row["batch"], row["model"]
+        b = _registrations(p, [bid])[bid]["batch"]
+        for slot in range(2, 20):
+            job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
+                             b["budgets"], {model: row["route"]}, model)
+            assert job["slot"] == slot
+            settle_eval(job, row["route"], f"precedence-{i}-{slot}", roster=bid,
+                        other_roster="unrelated", plain_refused=True)
+        records = p.sql("SELECT jsonb_agg(d.receipt::text ORDER BY j.slot) FROM collection_jobs j "
+                        "JOIN collection_vault_dispatches d USING(job_id) WHERE j.batch_id=%s",
+                        (bid,), owner=True)
+        assert len(records) == 20
+        proof = sha256(",".join(sha256(v.encode()).hexdigest() for v in records).encode()).hexdigest()
+        script, count = re.subn(f"'{keys[7*i+6]}', [0-9]+, [0-9]+", f"'{proof}', 800, 1040", script)
+        assert count == 1
+    ledger = _ledger_fingerprints(p)
+    with pytest.raises(p.driver.Error, match="signed evidence, bill or target differs"):
+        migrate(script.replace(proof, "0"*64))
+    assert p.sql(grants, owner=True) == before
+    migrate(script)
+    migrate(script)
+    assert p.sql(grants, owner=True) == {k: dict(v, enabled=True) if k in allowed else v for k, v in before.items()}
+    assert _ledger_fingerprints(p) == ledger
+    for row in batches[3:6]:
+        assert operator((row["prefix"], "canary"))["changed_count"] == 2
+        assert state(p, row["batch"], row["model"])["eligible_slots"] == [0, 1]
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            operator((row["prefix"], "held"))
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        operator(("VPM02", "canary"))
+    with pytest.raises(p.driver.Error, match="next scope or activity differs"):
+        migrate(script)

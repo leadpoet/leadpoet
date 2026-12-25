@@ -7647,7 +7647,8 @@ def _check_audience_opening(p, batches, grants, operator, *, block=0):
     size = 1 if block >= 2 else 2
     filename = ("1138-approve-audience-paired-opening.sql",
                 "1144-approve-audience-mini-only.sql",
-                "1149-approve-mini-scope-02-held.sql")[block]
+                "1149-approve-mini-scope-02-held.sql",
+                "1167-approve-mini-scope-03-held.sql")[block]
     release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
@@ -7711,7 +7712,8 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
         size = 3
         name = ("1140-approve-second-precedence-pairs.sql",
                 "1143-approve-precedence-third-pairs.sql",
-                "1148-approve-precedence-03-canary.sql")[block-1]
+                "1148-approve-precedence-03-canary.sql",
+                "1166-approve-precedence-04-canary.sql")[block-1]
     else:
         size = 2 if block == 1 else 1
         name = ("1142-approve-second-audience-pairs.sql",
@@ -7775,13 +7777,11 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
     with pytest.raises(p.driver.Error, match="next scope or activity differs"):
         migrate(script)
 
-    if block == 3 and study == "audience":
-        with pytest.raises(p.driver.Error, match="receipt is not approved"):
-            operator(("ASN03", "canary"))
+    if block == 4 and study == "precedence":
         return
     if block >= 2 and study == "audience":
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
-            operator(("ASN02", "canary"))
+            operator((f"ASN{block:02d}", "canary"))
     for i, row in enumerate(batches[size:2*size]):
         bid, model = row["batch"], row["model"]
         b = _registrations(p, [bid])[bid]["batch"]
@@ -7793,8 +7793,7 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
                         other_roster="unrelated", plain_refused=True)
     if study == "precedence":
         _check_precedence_opening(p, batches[3:9], grants, operator, block=block)
-        if block < 3:
-            _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, block=block+1)
+        _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, block=block+1)
     else:
         _check_audience_opening(p, batches[size:], grants, operator, block=block)
         if block == 1:

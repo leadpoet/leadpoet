@@ -7302,9 +7302,10 @@ def _check_paired_opening(p, claim_eval, settle_eval, *, study):
     assert p.sql(grants, owner=True) == granted
     if study == "audience":
         _check_audience_opening(p, batches, grants, lambda key: operator(receipts[key]))
+        _check_second_block(p, batches, grants, lambda key: operator(receipts[key]), claim_eval, settle_eval, study)
     if study == "precedence":
         _check_precedence_opening(p, batches, grants, lambda key: operator(receipts[key]))
-        _check_next_precedence_pairs(p, batches, grants, lambda key: operator(receipts[key]), claim_eval, settle_eval)
+        _check_second_block(p, batches, grants, lambda key: operator(receipts[key]), claim_eval, settle_eval, study)
     return ids
 
 
@@ -7371,10 +7372,12 @@ def _check_facility_opening(p, claim_eval, settle_eval):
     assert p.sql(grants, owner=True) == expected
 
 
-def _check_precedence_opening(p, batches, grants, operator):
+def _check_precedence_opening(p, batches, grants, operator, second=False):
     import re
 
-    release = (Path(__file__).resolve().parents[2] / "scripts/1136-approve-precedence-paired-opening.sql").read_text()
+    filename = ("1141-approve-remaining-precedence-01.sql" if second
+                else "1136-approve-precedence-paired-opening.sql")
+    release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
 
@@ -7392,7 +7395,7 @@ def _check_precedence_opening(p, batches, grants, operator):
     held = set()
     for i, batch in enumerate(batches[:3]):
         bid, first, more, signed = keys[4*i:4*i+4]
-        assert batch["prefix"] in ("VPM00", "VPG00", "VPN00")
+        assert batch["prefix"] in (("VPM01", "VPG01", "VPN01") if second else ("VPM00", "VPG00", "VPN00"))
         a, b = batch["canary"]["scope_sha256"], batch["held"]["scope_sha256"]
         held.add(b)
         receipts = p.sql(
@@ -7419,7 +7422,7 @@ def _check_precedence_opening(p, batches, grants, operator):
         assert operator((batch["prefix"], "held"))["changed_count"] == 18
         assert state(p, batch["batch"], batch["model"])["eligible_slots"] == list(range(2, 20))
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
-        operator(("VPM01", "canary"))
+        operator(("VPM02" if second else "VPM01", "canary"))
     with pytest.raises(p.driver.Error, match="756 requires only the original opening"):
         migrate(release)
 
@@ -7478,12 +7481,15 @@ def _check_audience_opening(p, batches, grants, operator):
 
 
 
-def _check_next_precedence_pairs(p, batches, grants, operator, claim_eval, settle_eval):
+def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, study):
     import re
 
-    script = (Path(__file__).resolve().parents[2] / "scripts/1140-approve-second-precedence-pairs.sql").read_text()
+    size = 3 if study == "precedence" else 2
+    name = ("1140-approve-second-precedence-pairs.sql" if size == 3
+            else "1142-approve-second-audience-pairs.sql")
+    script = (Path(__file__).resolve().parents[2] / "scripts" / name).read_text()
     keys = re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", script)
-    assert len(set(keys)) == len(keys) == 21
+    assert len(set(keys)) == len(keys) == size * 7
     before = p.sql(grants, owner=True)
 
     def migrate(body):
@@ -7494,9 +7500,9 @@ def _check_next_precedence_pairs(p, batches, grants, operator, claim_eval, settl
     with pytest.raises(p.driver.Error, match="roster or scope differs"):
         migrate(script)
     allowed = set()
-    for i, row in enumerate(batches[:3]):
+    for i, row in enumerate(batches[:size]):
         bid, first, held, second, pair, tail, _ = keys[7*i:7*i+7]
-        new = batches[3+i]
+        new = batches[size+i]
         allowed.add(new["canary"]["scope_sha256"])
         for original, fixture in ((bid, row["batch"]), (first, row["canary"]["scope_sha256"]),
                                   (held, row["held"]["scope_sha256"]), (second, new["batch"]),
@@ -7505,14 +7511,14 @@ def _check_next_precedence_pairs(p, batches, grants, operator, claim_eval, settl
     with pytest.raises(p.driver.Error, match="complete paired block"):
         migrate(script)
     assert p.sql(grants, owner=True) == before
-    for i, row in enumerate(batches[:3]):
+    for i, row in enumerate(batches[:size]):
         bid, model = row["batch"], row["model"]
         b = _registrations(p, [bid])[bid]["batch"]
         for slot in range(2, 20):
             job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
                              b["budgets"], {model: row["route"]}, model)
             assert job["slot"] == slot
-            settle_eval(job, row["route"], f"precedence-{i}-{slot}", roster=bid,
+            settle_eval(job, row["route"], f"{study}-later-{i}-{slot}", roster=bid,
                         other_roster="unrelated", plain_refused=True)
         records = p.sql("SELECT jsonb_agg(d.receipt::text ORDER BY j.slot) FROM collection_jobs j "
                         "JOIN collection_vault_dispatches d USING(job_id) WHERE j.batch_id=%s",
@@ -7529,12 +7535,24 @@ def _check_next_precedence_pairs(p, batches, grants, operator, claim_eval, settl
     migrate(script)
     assert p.sql(grants, owner=True) == {k: dict(v, enabled=True) if k in allowed else v for k, v in before.items()}
     assert _ledger_fingerprints(p) == ledger
-    for row in batches[3:6]:
+    for row in batches[size:2*size]:
         assert operator((row["prefix"], "canary"))["changed_count"] == 2
         assert state(p, row["batch"], row["model"])["eligible_slots"] == [0, 1]
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
             operator((row["prefix"], "held"))
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
-        operator(("VPM02", "canary"))
+        operator((batches[2*size]["prefix"], "canary"))
     with pytest.raises(p.driver.Error, match="next scope or activity differs"):
         migrate(script)
+
+    if study == "precedence":
+        for i, row in enumerate(batches[3:6]):
+            bid, model = row["batch"], row["model"]
+            b = _registrations(p, [bid])[bid]["batch"]
+            for slot in range(2):
+                job = claim_eval(bid, b["harness_commit"], b["scenario_ids"], b["models"],
+                                 b["budgets"], {model: row["route"]}, model)
+                assert (job["slot"], job["attempt"]) == (slot, 1)
+                settle_eval(job, row["route"], f"precedence-second-{i}-{slot}", roster=bid,
+                            other_roster="unrelated", plain_refused=True)
+        _check_precedence_opening(p, batches[3:9], grants, operator, second=True)

@@ -35,6 +35,7 @@ STUDIES = {
     "PC": "glimmer-priority-carry-2026-12-26",
     "CL": "glimmer-contract-read-2026-12-26",
     "EC": "glimmer-economic-complexity-2026-12-26",
+    "QS": "glimmer-source-qualification-2026-12-26",
 }
 
 
@@ -71,6 +72,8 @@ def plan(pack, *, card, stem, source, pin, count):
     rosters = skills.muse_study_rosters(pack / "rosters.json", skills.ROSTERS, stem=stem,
                                        source=source, pin=pin, count=count)
     require(rosters and sum(r.COUNT for r in rosters) == count, "missing or conflicting private roster")
+    if stem == "QS":
+        require([r.COUNT for r in rosters] == [2, 18], "QS requires two excluded and eighteen main requests")
     manifest = json.loads(read_file(pack / "manifest.json"), object_pairs_hook=skills._unique)
     slots = manifest["slots"]
     require(set(manifest) == {"card", "blocks", "slots"} and manifest["card"] == card

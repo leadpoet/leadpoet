@@ -158,3 +158,17 @@ def test_individual_contracts(tmp_path, stem):
             roster.parse_muse(reply(json.dumps(dict(data, **changes))), r, 0)
     with pytest.raises(ValueError):
         roster.parse_muse(reply(json.dumps(data)), s, 1)
+
+
+def test_qs_restricts_updates_to_one_document_and_separate_scope(tmp_path):
+    requests = [body("QS", draw) for draw in (1, 2)]
+    pins = [block(tmp_path, "QS000", requests)]
+    assert not load(tmp_path, pins, stem="WF")
+    roster, = load(tmp_path, pins, stem="QS")
+    roster.validate_muse_request(requests[0], 0)
+    assert roster.parse_muse(reply('{"document":"An invented note."}'),requests[0],0) == {
+        "document": "An invented note."}
+    invalid = body("QS", 1, {"decision":{"type":"boolean"}})
+    other, = load(tmp_path, [block(tmp_path, "QS000", [invalid,requests[1]])], stem="QS")
+    with pytest.raises(ValueError, match="contract"):
+        other.validate_muse_request(invalid, 0)

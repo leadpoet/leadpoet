@@ -1096,7 +1096,7 @@ def muse_study_rosters(path, existing, *, stem, source, pin, count):
     def valid_hash(value):
         return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
-    if (stem not in ("WF", "EO", "IS", "IV", "SP", "TC", "PC", "CL", "EC")
+    if (stem not in ("WF", "EO", "IS", "IV", "SP", "TC", "PC", "CL", "EC", "QS")
             or type(count) is not int or not 2 <= count <= 20000
             or not isinstance(source, str) or not re.fullmatch("[0-9a-f]{40}", source)
             or not valid_hash(pin) or ranked.SCORECARD_ROUTES[ranked.MUSE_GLIMMER] != "deepinfra/fp4"

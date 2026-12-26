@@ -47,7 +47,8 @@ def _round():
     }
 
 
-def _scenario(*, optimized, target, now, baseline_count=1):
+def _scenario(*, optimized, target, now, baseline_count=1, baseline_source=False,
+              combined_fault=None, combined_reuse=True):
     rows = []
     for position in range(20):
         for submission_id, prefix in ((BASELINE, "a"), (SUBMISSION_ID, "b")):
@@ -55,8 +56,22 @@ def _scenario(*, optimized, target, now, baseline_count=1):
                              submission_id=submission_id)
             run["stage"] = 1 if position < 10 else 2
             rows.append(run)
-            if position == 0:
-                rows.append(_score("score-%s" % prefix, run, VALIDATOR_A))
+            if position == 0 or (baseline_source and position == 1):
+                score_id = ("score-%s-%02d" % (prefix, position)
+                            if baseline_source else "score-%s" % prefix)
+                score = _score(score_id, run, VALIDATOR_A)
+                if baseline_source and submission_id == SUBMISSION_ID:
+                    score.update(
+                        judgment_cache_key="baseline-cache",
+                        judgment_cache_source_run_id="score-a-%02d" % position,
+                        result_doc={
+                            "schema_version": "leadpoet.lab_arena.cached_run_result.v1",
+                            "terminal_status": "accepted",
+                            "cache_key": "baseline-cache",
+                            "source_score_run_id": "score-a-%02d" % position,
+                        },
+                    )
+                rows.append(score)
     rows.sort(key=lambda run: run["run_id"])
     service = _service(rows, public_positions=None)
     row = _round()
@@ -75,6 +90,11 @@ def _scenario(*, optimized, target, now, baseline_count=1):
         return original_list_runs(round_id, **filters)
 
     service._store.list_runs = list_runs
+    service._store.get_runs = lambda run_ids: (
+        calls.append(("get_runs", list(run_ids)))
+        or {run_id: service._store.rows[run_id]
+            for run_id in run_ids if run_id in service._store.rows}
+    )
     if optimized:
         def combined(round_id, baseline_id, submission_id):
             calls.append(("combined", (baseline_id, submission_id)))
@@ -87,11 +107,35 @@ def _scenario(*, optimized, target, now, baseline_count=1):
         def combined_all(round_id, baseline_id, submission_id):
             calls.append(("combined_all", (baseline_id, submission_id)))
             assert round_id == ROUND_ID
-            return [run for run in rows
-                    if (run["submission_id"] == baseline_id and run["kind"] == "execute")
-                    or (run["submission_id"] == submission_id and run["kind"] in {"execute", "score"})]
+            combined_rows = [run for run in rows
+                             if (run["submission_id"] == baseline_id and run["kind"] == "execute")
+                             or (run["submission_id"] == submission_id and run["kind"] in {"execute", "score"})]
+            if combined_fault:
+                combined_rows = deepcopy(combined_rows)
+                target = next(run for run in combined_rows if run["run_id"] == "execute-a-01")
+                if combined_fault == "missing":
+                    combined_rows.remove(target)
+                elif combined_fault == "wrong_round":
+                    target["round_id"] = "arena-2026-09-21"
+                elif combined_fault == "wrong_submission":
+                    target["submission_id"] = "submission-other"
+                elif combined_fault == "wrong_run_id":
+                    target["run_id"] = "execute-a-other"
+                elif combined_fault == "wrong_kind":
+                    target["kind"] = "score"
+                elif combined_fault == "not_accepted":
+                    target["status"] = "failed"
+            return combined_rows
 
         service._store.list_public_result_runs = combined_all
+        if not combined_reuse:
+            original_authority_reads = service._public_result_authority_reads
+
+            def authority_reads_without_baseline_rows(*args, **kwargs):
+                kwargs.pop("combined_baseline_execution_rows", None)
+                return original_authority_reads(*args, **kwargs)
+
+            service._public_result_authority_reads = authority_reads_without_baseline_rows
     return service.public_results(ROUND_ID, target), calls
 
 
@@ -141,6 +185,49 @@ def test_single_run_read_keeps_results_and_target_scores(target):
     candidate, calls = _scenario(optimized="new", target=target, now=now)
     assert candidate == prior
     assert calls == [("combined_all", (BASELINE, target))]
+
+
+def test_combined_published_read_reuses_only_referenced_baseline_execution():
+    now = datetime(2026, 9, 20, 0, 1, tzinfo=timezone.utc)
+    prior, prior_calls = _scenario(
+        optimized="new", target=SUBMISSION_ID, now=now, baseline_source=True,
+        combined_reuse=False,
+    )
+    current, current_calls = _scenario(
+        optimized="new", target=SUBMISSION_ID, now=now, baseline_source=True,
+    )
+
+    assert current == prior
+    assert prior_calls == [
+        ("combined_all", (BASELINE, SUBMISSION_ID)),
+        ("get_runs", ["score-a-00", "score-a-01"]),
+        ("get_runs", ["execute-a-00", "execute-a-01"]),
+    ]
+    assert current_calls == [
+        ("combined_all", (BASELINE, SUBMISSION_ID)),
+        ("get_runs", ["score-a-00", "score-a-01"]),
+    ]
+
+
+@pytest.mark.parametrize("fault", [
+    "missing", "wrong_round", "wrong_submission", "wrong_run_id", "wrong_kind", "not_accepted",
+])
+def test_combined_published_read_fetches_mismatched_referenced_baseline_execution(fault):
+    now = datetime(2026, 9, 20, 0, 1, tzinfo=timezone.utc)
+    expected, _ = _scenario(
+        optimized=False, target=SUBMISSION_ID, now=now, baseline_source=True,
+    )
+    actual, calls = _scenario(
+        optimized="new", target=SUBMISSION_ID, now=now, baseline_source=True,
+        combined_fault=fault,
+    )
+
+    assert actual == expected
+    assert calls == [
+        ("combined_all", (BASELINE, SUBMISSION_ID)),
+        ("get_runs", ["score-a-00", "score-a-01"]),
+        ("get_runs", ["execute-a-01"]),
+    ]
 
 
 def test_single_run_read_preserves_500_row_cursor_and_excludes_baseline_score():

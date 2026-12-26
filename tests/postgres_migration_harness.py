@@ -10,6 +10,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 DOCKER = shutil.which("docker")
+STARTUP_SECONDS = 45
+CONNECTION_GRACE_SECONDS = 15
+CONNECT_TIMEOUT_SECONDS = 2
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -60,21 +63,6 @@ def _database_with_migrations(migrations, *, setup_sql="", image="postgres:15", 
         if result.returncode != 0:
             pytest.skip("PostgreSQL container could not start: %s" % result.stderr[-300:])
         started = True
-        deadline = time.monotonic() + 45
-        while time.monotonic() < deadline:
-            ready = subprocess.run(
-                [str(DOCKER), "exec", container, "pg_isready", "-U", "postgres"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if ready.returncode == 0:
-                break
-            time.sleep(0.25)
-        else:
-            pytest.fail("PostgreSQL container did not become ready")
-
         dsn = {
             "host": "127.0.0.1",
             "port": port,
@@ -82,31 +70,41 @@ def _database_with_migrations(migrations, *, setup_sql="", image="postgres:15", 
             "password": "postgres",
             "dbname": "postgres",
         }
-        connect_deadline = time.monotonic() + 15
+        # The authenticated TCP connection is both the readiness check and the
+        # connection used for migrations. Keep the startup and connection grace
+        # periods while avoiding a Docker exec on every poll.
+        connect_deadline = time.monotonic() + STARTUP_SECONDS + CONNECTION_GRACE_SECONDS
+        delay = 0.25
         while True:
             try:
-                connection = psycopg2.connect(**dsn)
+                connection = psycopg2.connect(**dsn, connect_timeout=CONNECT_TIMEOUT_SECONDS)
                 break
-            except psycopg2.OperationalError:
-                if time.monotonic() >= connect_deadline:
-                    raise
-                time.sleep(0.25)
-        connection.autocommit = True
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                CREATE SCHEMA IF NOT EXISTS extensions;
-                CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
-                CREATE ROLE anon NOLOGIN;
-                CREATE ROLE authenticated NOLOGIN;
-                CREATE ROLE service_role NOLOGIN;
-                """
-            )
-            if setup_sql:
-                cursor.execute(setup_sql)
-            for migration in migrations:
-                cursor.execute((SCRIPTS / migration).read_text(encoding="utf-8"))
-        connection.close()
+            except psycopg2.OperationalError as exc:
+                remaining = connect_deadline - time.monotonic()
+                if remaining <= 0:
+                    pytest.fail("PostgreSQL container did not become ready: %s" % exc)
+                time.sleep(min(delay, remaining))
+                # Keep fast starts responsive without hammering a busy runner.
+                if remaining < STARTUP_SECONDS + CONNECTION_GRACE_SECONDS - 2:
+                    delay = min(1.0, 2 * delay)
+        try:
+            connection.autocommit = True
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    CREATE SCHEMA IF NOT EXISTS extensions;
+                    CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+                    CREATE ROLE anon NOLOGIN;
+                    CREATE ROLE authenticated NOLOGIN;
+                    CREATE ROLE service_role NOLOGIN;
+                    """
+                )
+                if setup_sql:
+                    cursor.execute(setup_sql)
+                for migration in migrations:
+                    cursor.execute((SCRIPTS / migration).read_text(encoding="utf-8"))
+        finally:
+            connection.close()
         yield psycopg2, dsn
     finally:
         if started:

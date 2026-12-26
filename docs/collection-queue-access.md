@@ -67,6 +67,24 @@ The private scope file is in the collection gateway's `research-receipts`
 directory. Future windows require the owner to approve their exact digest,
 row count, purpose and combined original cap before the command can use them.
 
+## Inspect progress without selecting work
+
+The existing RDS migration operator can add `--progress` to the private
+receipt check. This uses the verified local tunnel in a read-only transaction.
+It does not give a queue operator database privileges.
+
+```bash
+python -m scripts.collection_queue_receipts --progress --local-port "$PORT" --ca-file "$CA" "$CANARY_RECEIPT" "$REMAINDER_RECEIPT"
+```
+
+Supply at most 4,096 distinct slots in one read. Each digest has its own
+result. An unregistered, disabled, unselected or cooling window can remain
+open while an independent window reaches `verify_export`. That state calls
+for verification of the original export, signatures and grades. It does not
+authorize new work. The times are observations, never a reason to retry.
+Provider charges exclude unknown bills. Unsettled caps are not payments.
+Use the signed statements and finalized distributions for miner compensation.
+
 ## Check payment precision for a small window
 
 Before selecting an isolated canary, estimate the eligible target for each

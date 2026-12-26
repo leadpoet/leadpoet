@@ -26,8 +26,10 @@ class CurrentTransport:
         assert name == "lab_arena_correction_reward_history_v1"
         return []
 
-    def __init__(self, rows, *, full=False):
+    def __init__(self, rows, *, full=False, apply_mode_filter=True):
         self.rows, self.full, self.calls, self.returned = rows, full, [], []
+        self.apply_mode_filter = apply_mode_filter
+        self.returned_by_query = []
 
     def select(self, table, **query):
         if table == "lab_arena_accepted_weight_states":
@@ -36,8 +38,10 @@ class CurrentTransport:
         assert table == "lab_arena_rounds"
         self.calls.append(query)
         rows = [row for row in self.rows if all(
-            (row["configuration_doc"].get("mode") if key == "configuration_doc->>mode"
-             else row.get(key)) == value for key, value in (query.get("filters") or {}).items()
+            (key == "configuration_doc->>mode" and not self.apply_mode_filter)
+            or (row["configuration_doc"].get("mode") if key == "configuration_doc->>mode"
+                else row.get(key)) == value
+            for key, value in (query.get("filters") or {}).items()
         )]
         if query.get("status_in"):
             rows = [row for row in rows if row["status"] in query["status_in"]]
@@ -47,6 +51,7 @@ class CurrentTransport:
         result = [_project(row, "*" if self.full else query.get("columns", "*"))
                   for row in rows[start:start + query["limit"]]]
         self.returned.extend(result)
+        self.returned_by_query.append(result)
         return result
 
 
@@ -88,10 +93,11 @@ def _reward(*, epoch=100, outcome="crowned", baseline=BASELINE, legacy=False, sl
     return row, signer
 
 
-def _service(rows, *, full=False, epoch=101, mode="live", pinned=None):
+def _service(rows, *, full=False, epoch=101, mode="live", pinned=None,
+             apply_mode_filter=True):
     service = object.__new__(ArenaService)
     service._clock = lambda: datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
-    transport = CurrentTransport(rows, full=full)
+    transport = CurrentTransport(rows, full=full, apply_mode_filter=apply_mode_filter)
     service._store = ArenaStore(transport)
 
     def current_epoch():
@@ -125,7 +131,16 @@ def test_current_response_matches_full_rows_and_preserves_signed_governing_basis
     assert expected["round"]["output_schema_version"] == intent_details_policy.OUTPUT_SCHEMA
     assert "private-catalog" not in json.dumps(transport.returned)
     assert all("private-catalog" not in json.dumps(row.get("configuration_doc")) for row in transport.returned)
-    assert all(PUBLIC_CONFIGURATION_COLUMN in call["columns"].split(",") for call in transport.calls)
+    active_queries = [call for call in transport.calls if call.get("status_in")]
+    reward_queries = [call for call in transport.calls if call.get("order") == "effective_reward_epoch"]
+    published_query = next(call for call in transport.calls
+                           if (call.get("filters") or {}).get("status") == "published")
+    assert active_queries and reward_queries
+    assert all(PUBLIC_CONFIGURATION_COLUMN in call["columns"].split(",")
+               for call in active_queries + reward_queries)
+    assert published_query["columns"] == (
+        "round_id,status,published_at,cfg_mode:configuration_doc->mode::text"
+    )
     if epoch is not None:
         full_basis = original.public_reward_basis(epoch)
         compact_basis = candidate.public_reward_basis(epoch, public_only=True)
@@ -244,6 +259,56 @@ def test_driver_and_default_reward_reads_stay_full_while_weight_reads_are_compac
     assert len(captured) == 1
 
 
+@pytest.mark.parametrize("configuration", [
+    {}, {"mode": None}, {"mode": False}, {"mode": 7},
+    {"mode": []}, {"mode": {"unexpected": "live"}}, {"mode": "shadow"},
+])
+def test_public_latest_published_projection_keeps_mode_double_check(configuration):
+    row, _ = _reward()
+    row["configuration_doc"] = configuration
+    full, _ = _service([row], full=True, epoch=None, apply_mode_filter=False)
+    compact, transport = _service([row], epoch=None, apply_mode_filter=False)
+
+    assert compact.public_current() == full.public_current()
+    assert compact.latest_published_round(public_only=True) == full.latest_published_round()
+    assert compact.latest_published_round(public_only=True) is None
+    assert transport.calls[-1]["filters"] == {
+        "configuration_doc->>mode": "live",
+        "arena_network_name": "finney",
+        "arena_netuid": 71,
+        "status": "published",
+    }
+    assert transport.calls[-1]["columns"] == (
+        "round_id,status,published_at,cfg_mode:configuration_doc->mode::text"
+    )
+
+
+def test_public_current_latest_published_query_saves_real_payload_without_extra_trips():
+    row, _ = _reward()
+    full, full_transport = _service([row], full=True, epoch=101)
+    compact, compact_transport = _service([row], epoch=101)
+
+    assert compact.public_current() == full.public_current()
+    full_query = next(i for i, call in enumerate(full_transport.calls)
+                      if (call.get("filters") or {}).get("status") == "published")
+    compact_query = next(i for i, call in enumerate(compact_transport.calls)
+                         if (call.get("filters") or {}).get("status") == "published")
+    old_columns = (
+        "round_id,status,published_at," + PUBLIC_CONFIGURATION_COLUMN
+        + ",king_outcome,king_hotkey,effective_reward_epoch,reward_basis_hash"
+    )
+    old_projected_row = _project(row, old_columns)
+    old_bytes = len(json.dumps(
+        [old_projected_row], separators=(",", ":"), sort_keys=True
+    ).encode("utf-8"))
+    compact_bytes = len(json.dumps(
+        compact_transport.returned_by_query[compact_query], separators=(",", ":"), sort_keys=True
+    ).encode("utf-8"))
+    assert old_bytes > compact_bytes
+    assert len(compact_transport.calls) == len(full_transport.calls) == 3
+    assert full_query == compact_query
+
+
 def test_reward_paging_filters_and_signed_metadata_match_full_read():
     first, _ = _reward(epoch=100)
     second, _ = _reward(epoch=99)
@@ -282,9 +347,13 @@ def test_compact_postgrest_select_and_fixed_psycopg_aliases():
     for request in requests[:3]:
         params = request.url.params
         assert "configuration_doc" not in params["select"].split(",")
-        assert params["select"].split(",").count(PUBLIC_CONFIGURATION_COLUMN) == 1
         assert params["configuration_doc->>mode"] == "eq.live"
         assert params["arena_network_name"] == "eq.finney" and params["arena_netuid"] == "eq.71"
+    assert requests[0].url.params["select"].split(",").count(PUBLIC_CONFIGURATION_COLUMN) == 1
+    assert requests[1].url.params["select"] == (
+        "round_id,status,published_at,cfg_mode:configuration_doc->mode::text"
+    )
+    assert requests[2].url.params["select"].split(",").count(PUBLIC_CONFIGURATION_COLUMN) == 1
     assert requests[0].url.params["limit"] == "20"
     assert requests[1].url.params["limit"] == "1"
     assert requests[2].url.params["limit"] == "200"
@@ -302,8 +371,12 @@ def test_compact_postgrest_select_and_fixed_psycopg_aliases():
     direct._release = lambda _connection: None
     service._store = ArenaStore(direct)
     service.public_current()
+    assert len(queries) == 4
     assert queries[-1][0].startswith("SELECT public.lab_arena_correction_reward_history_v1(")
-    for sql, values in queries[:-1]:
-        assert "public.lab_arena_public_configuration_v1(lab_arena_rounds) AS configuration_doc" in sql
+    select_queries = queries[:-1]
+    for sql, values in select_queries:
         assert ":configuration_doc" not in sql
         assert "finney" in values and 71 in values and "live" in values
+    assert "public.lab_arena_public_configuration_v1(lab_arena_rounds) AS configuration_doc" in select_queries[0][0]
+    assert "(configuration_doc -> 'mode')::text AS cfg_mode" in select_queries[1][0]
+    assert "public.lab_arena_public_configuration_v1(lab_arena_rounds) AS configuration_doc" in select_queries[2][0]

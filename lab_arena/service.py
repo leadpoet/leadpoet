@@ -2397,10 +2397,11 @@ class ArenaService:
             # Current-round polling needs one summary, not every large result.
             limit=1,
             columns=(
-                "round_id,status,published_at,"
+                "round_id,status,published_at,cfg_mode:configuration_doc->mode::text"
+                if public_only
+                else "round_id,status,published_at,"
                 + getattr(self._store, "replacement_cutoff_columns", "")
-                + (PUBLIC_CONFIGURATION_COLUMN if public_only else "configuration_doc")
-                + ",king_outcome,king_hotkey,effective_reward_epoch,reward_basis_hash"
+                + "configuration_doc,king_outcome,king_hotkey,effective_reward_epoch,reward_basis_hash"
             ),
         )
         if public_only:

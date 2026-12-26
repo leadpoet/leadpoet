@@ -193,3 +193,45 @@ def check_iv_after_canary(p, claim, settle):
     assert window(1, "held", True)["changed_count"] == 18
     with pytest.raises(p.driver.Error, match="approved original activity"):
         migrate(fixture)
+
+    # Complete the six synthetic pilot blocks before testing main canary release.
+    main = (SCRIPTS / "1218-iv-main-original-canaries.sql").read_text()
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(main)
+    for i in range(1, 6):
+        row = batches[i]
+        if i > 1:
+            assert window(i, "held", True)["changed_count"] == 18
+        for j in range(2, 20):
+            job = claim(row["batch"], plan["source"], [row["prefix"]+f"-s{k+1}" for k in range(20)],
+                        [model]*20, {model:22500}, {model:row["route"]}, model)
+            assert (job["slot"], job["attempt"]) == (j, 1)
+            settle(job, row["route"], f"iv-pilot-{i}-{j}", roster=row["batch"],
+                   other_roster=batches[7]["batch"], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(main)
+
+    def fixture_release(script, count, digest, cost, target, batch_count):
+        values = p.sql('SELECT jsonb_agg(d.receipt::text ORDER BY j.batch_id COLLATE "C", j.slot) '
+                       'FROM public.collection_jobs j JOIN public.collection_vault_dispatches d USING(job_id) '
+                       'WHERE j.batch_id=ANY(%s)', ([b["batch"] for b in batches[:batch_count]],), owner=True)
+        assert len(values) == count
+        signed = sha256(",".join(sha256(x.encode()).hexdigest() for x in values).encode()).hexdigest()
+        candidate = script.replace(digest, signed)
+        with pytest.raises(p.driver.Error, match="signed evidence"):
+            migrate(candidate)
+        candidate = candidate.replace(f"bigint := {cost};", f"bigint := {count*40};")
+        candidate = candidate.replace(f"bigint := {target};", f"bigint := {count*52};")
+        migrate(candidate)
+        migrate(candidate)
+        return candidate
+
+    fixture = fixture_release(main, 120, "e4152a956fe36441f1c0b68160493f518780450224b8e1c53aef029f96bd697a",
+                              168946, 219685, 6)
+    for i in range(6, 96):
+        assert window(i, "canary")["action_counts"] == {"add": 2}
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            window(i, "held")
+    assert window(6, "canary", True)["changed_count"] == 2
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(fixture)

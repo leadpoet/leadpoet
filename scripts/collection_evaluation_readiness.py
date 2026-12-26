@@ -10,7 +10,7 @@ import subprocess
 import sys
 from threading import Thread
 
-from scripts.collection_scorecard import _COLLECTION, _check_export_reader
+from scripts.collection_scorecard import _COLLECTION, _check_export_readers
 
 OFFERS = _COLLECTION / "pilot/paid/offers"
 INPUTS = _COLLECTION / "pilot/paid/experiment-inputs"
@@ -151,11 +151,12 @@ def _probe_sales(ids, expected, staged):
             study = sales.installed(INPUTS, sales.arm_of(part))
             studies.update(dict.fromkeys(part, study))
             manifests |= {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
+    exports = []
     checked = []
     for batch in sorted(ids):
         raw = json.loads((OFFERS / (batch + ".json")).read_bytes()) if staged else manifests[batch]
         _check(load_experiment(raw, "").batch_id == batch and raw == manifests[batch], "Sales offer drift")
-        _check_export_reader(OFFERS, raw, batch)
+        exports.append((raw, batch))
         study = studies[batch]
         model, = raw["routes"]
         rates = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
@@ -184,6 +185,7 @@ def _probe_sales(ids, expected, staged):
             _check(reserve <= study._arms[model]["per_turn_provider_microusd"][turn], "Sales reservation drift")
             checked.append((batch, slot))
     _check(checked == expected, "Sales coverage differs")
+    _check_export_readers(OFFERS, exports)
     archive, release = _live_release()
     for name in ("collection_vault.py", "collection_sales_workflows.py", "collection_sales_index.py",
                  "collection_sales_studies.py",
@@ -204,6 +206,7 @@ def probe_local(ids, *, staged=True):
     if sales:
         return _probe_sales(ids, sales, staged)
     rosters = list(_rosters(ids))
+    exports = []
     checked = 0
     for r in rosters:
         batch = r.batch_id()
@@ -212,9 +215,10 @@ def probe_local(ids, *, staged=True):
         rows = r.installed(INPUTS)
         _check_reservations(r, rows)
         checked += len(rows)
-        _check_export_reader(OFFERS, raw, batch)
+        exports.append((raw, batch))
     expected = _wires(rosters)
     _check(checked == len(expected), "Incomplete reservation check")
+    _check_export_readers(OFFERS, exports)
     archive, release = _live_release()
     _check_api(archive, expected)
     return dict(batches=sorted(ids), release=release, wires_sha256=digest(expected), reservations_checked=checked)

@@ -85,6 +85,14 @@ authorize new work. The times are observations, never a reason to retry.
 Provider charges exclude unknown bills. Unsettled caps are not payments.
 Use the signed statements and finalized distributions for miner compensation.
 
+During execution, `pending_calls` counts reservations on live leases with no
+receipt yet. They remain in `unpriced_calls` and the reserved amount. Check a
+returned call with no price or a missing or expired lease before any recovery.
+Job duration percentiles cover terminal attempts. Registration to terminal
+also includes the time awaiting selection. The first reservation to last usage
+includes transport and all intervening model or tool work. Small windows
+usually report the same time for the 95th and 99th percentiles.
+
 ## Check payment precision for a small window
 
 Before selecting an isolated canary, estimate the eligible target for each

@@ -102,6 +102,23 @@ def test_progress_isolated_windows_and_no_false_completion():
     assert complete["state"] == "verify_export"
     assert complete["p95_post_usage_s"] == 11
     assert complete["provider_microusd"] == 7 and complete["unpriced_calls"] == 0
+    # A normal active provider call has a reservation before its receipt exists.
+    live = dict(job, status="running", finished=None, captured=False, bills=0, cost=0,
+                last_usage=None, held=40, pending=1, expires=finish+timedelta(seconds=1))
+    running = summary([live], finish)
+    assert running["state"] == "in_progress" and running["checks"] == []
+    assert running["pending_calls"] == running["unpriced_calls"] == 1
+    assert running["median_job_s"] is None and running["registration_to_terminal_s"] is None
+    staggered = summary([job, dict(job, finished=finish + timedelta(seconds=32))], finish+timedelta(seconds=32))
+    assert staggered["median_job_s"] == 36
+    assert staggered["p99_job_s"] == staggered["p95_job_s"] == staggered["registration_to_terminal_s"] == 52
+    assert staggered["p95_reservation_to_usage_s"] == 9
+    assert running["unsettled_cap_microusd"] == 40
+    assert summary([dict(live, pending=0)], finish)["state"] == "inspect"
+    assert summary([dict(live, expires=finish)], finish)["state"] == "inspect"
+    assert summary([dict(live, expires=None)], finish)["state"] == "inspect"
+    assert summary([dict(live, status="failed", finished=finish)], finish)["state"] == "inspect"
+    assert summary([dict(live, bills=1, pending=0, cost=7, held=0, expires=start)], finish)["state"] == "inspect"
     pending = dict(job, status="failed", captured=False, bills=0, cost=0, held=40, throttles=1)
     partial = summary([job, pending], finish)
     assert partial["state"] == "inspect" and partial["receipted_accepted"] == 1

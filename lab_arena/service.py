@@ -10415,15 +10415,17 @@ class ArenaService:
         if icp_disclosure.disclosure_metadata(row) is None:
             return None
         baselines = [p for p in row.get("participants") or [] if p.get("is_king") is True]
-        runs = (
-            self._store.list_runs(
-                str(row["round_id"]),
-                submission_id=str(baselines[0]["submission_id"]),
-                kind="execute",
-            )
-            if len(baselines) == 1
-            else []
-        )
+        runs = []
+        if len(baselines) == 1:
+            round_id = str(row["round_id"])
+            baseline_id = str(baselines[0]["submission_id"])
+            if row.get("status") == "published":
+                runs = self._store.list_runs(
+                    round_id,
+                    submission_id=baseline_id,
+                    kind="execute",
+                    columns="run_id,submission_id,kind,attempt,icp_position,per_icp_score",
+                )
         return icp_disclosure.baseline_disclosure(row, runs, self.now())
 
     def public_benchmark(self, round_id: str) -> Dict[str, Any]:

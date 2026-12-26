@@ -55,7 +55,7 @@ def request_fields(roster, body):
             or len(required) != len(fields) or not all(isinstance(k, str) for k in required)
             or set(required) != fields.keys()
             or not all(_NAME.fullmatch(k) and _valid_field(v) for k, v in fields.items())
-            or (roster.prefix.startswith("WF") and fields != {"document": {"type": "string"}})):
+            or (roster.prefix.startswith(("WF", "QS")) and fields != {"document": {"type": "string"}})):
         raise ValueError("unsupported Muse response contract")
     return fields
 

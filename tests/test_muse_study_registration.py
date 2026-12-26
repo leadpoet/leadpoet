@@ -172,5 +172,24 @@ def test_committed_muse_scopes_are_disabled(migration, stem, waves):
     assert len(grants) == 2 * waves and len(jobs) == count
 
 
+def test_qs_plan_has_only_the_three_disabled_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "ROSTERS", tuple(r for r in skills.ROSTERS if r not in skills.MUSE_STUDIES))
+    settings = synthetic(tmp_path,sizes=(2,18),stem="QS")
+    raw, files, sql = registration.plan(tmp_path,**settings)
+    assert settings["card"] == "glimmer-source-qualification-2026-12-26"
+    assert [r["slots"] for r in json.loads(raw)["batches"]] == [2,18]
+    assert list(files) == ["QS000-0-2.json", "QS001-0-2.json", "QS001-2-18.json"]
+    assert "UPDATE arena_ops.approved_scopes" not in sql and "SET enabled" not in sql
+    with pytest.raises(ValueError, match="invalid study"):
+        registration.plan(tmp_path,**dict(settings,card=registration.STUDIES["WF"]))
+
+
+def test_qs_rejects_same_total_with_other_boundaries(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "ROSTERS", tuple(r for r in skills.ROSTERS if r not in skills.MUSE_STUDIES))
+    settings = synthetic(tmp_path, sizes=(4, 16), stem="QS")
+    with pytest.raises(ValueError, match="QS requires"):
+        registration.plan(tmp_path, **settings)
+
+
 def test_exact_contract_roster_is_registration_only():
     test_committed_muse_scopes_are_disabled(1238, "CL", 30)

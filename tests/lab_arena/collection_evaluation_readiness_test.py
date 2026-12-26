@@ -164,6 +164,7 @@ def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
     if mode == "busy":
         proof = {"status": "deployment_in_progress"}
     process.stdout = io.StringIO(json.dumps(proof) + "\n" + ("" if mode == "lost" else "pong\n"))
+    process.wait.return_value = 255  # Any output, including a bad proof, prevents a reconnect.
 
     def launch():
         with readiness.ready_batches([BASE]) as check:
@@ -179,9 +180,60 @@ def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
         with pytest.raises(ValueError):
             launch()
     process.stdin.close.assert_called_once()
+    assert start.call_count == 1
     argv = start.call_args.args[0]
     assert "BatchMode=yes" in argv and "-m scripts.collection_evaluation_readiness " + BASE in argv[-1]
     assert " -c " not in argv[-1]
+
+
+@pytest.mark.parametrize("second", ["valid", "empty", "wrong"])
+def test_reconnect_once_only_before_the_first_guard(monkeypatch, second):
+    first, retry = MagicMock(), MagicMock()
+    first.__enter__.return_value = first
+    retry.__enter__.return_value = retry
+    first.stdout = io.StringIO("")
+    first.wait.return_value = retry.wait.return_value = 255
+    proof = dict(batches=[BASE], release="a" * 40, reservations_checked=ROSTER.COUNT,
+                 wires_sha256=ranked_campaign.digest(readiness._wires([ROSTER])))
+    if second == "wrong":
+        proof["reservations_checked"] -= 1
+    retry.stdout = io.StringIO("" if second == "empty" else json.dumps(proof) + "\npong\npong\n")
+    start = MagicMock(side_effect=[first, retry])
+    monkeypatch.setattr(readiness.subprocess, "Popen", start)
+    if second == "valid":
+        with readiness.ready_batches([BASE]) as check:
+            first.__exit__.assert_called_once()
+            first.stdin.write.assert_not_called()
+            assert check() == check() == proof
+            assert retry.stdin.write.call_count == 2
+    else:
+        with pytest.raises(ValueError):
+            with readiness.ready_batches([BASE]):
+                pytest.fail("invalid replacement guard")
+    assert start.call_count == 2 and start.call_args_list[0] == start.call_args_list[1]
+    first.wait.assert_called_once_with(timeout=5)
+    retry.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("line,code", [("", 0), ("", 1), ("", -9), ("", None), ("\n", 255),
+                                       ("  ", 255), ("{", 255), ("timeout", 255), ("uncertain", 255)])
+def test_ssh_requires_confirmed_transport_exit_and_zero_bytes(monkeypatch, line, code):
+    start = MagicMock()
+    process = start.return_value.__enter__.return_value
+    process.stdout = io.StringIO("" if line == "uncertain" else line)
+    process.wait.return_value = code
+    if line == "timeout":
+        # No completed readline by the deadline. Even a later exit 255 must fail closed.
+        monkeypatch.setattr(readiness, "Thread", MagicMock())
+    if line == "uncertain":
+        process.wait.side_effect = readiness.subprocess.TimeoutExpired("ssh", 5)
+    monkeypatch.setattr(readiness.subprocess, "Popen", start)
+    with pytest.raises(ValueError):
+        with readiness.ready_batches([BASE]):
+            pytest.fail("no guard was proven")
+    assert start.call_count == 1
+    if line == "uncertain":
+        process.kill.assert_called_once()
 
 
 def test_recovery_readiness_requires_its_own_reviewed_family(monkeypatch):

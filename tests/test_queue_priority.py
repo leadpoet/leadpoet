@@ -142,3 +142,38 @@ def test_offline_approval_cannot_select_a_stale_api(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="ambiguous receipt"):
         queue.change_priority('{"slots": [], "slots": []}', 9999, ca, True)
     guard.assert_not_called()
+
+    # Exercise the real SSH guard around this same transaction. An empty 255
+    # before the proof may reconnect, but neither commit ping may retry.
+    import io
+    from lab_arena import ranked_campaign
+    from scripts import collection_evaluation_readiness as readiness
+
+    monkeypatch.setattr(queue, "_ready_batches", readiness.ready_batches)
+    proof = dict(batches=sorted((roster.batch_id(), other.batch_id())), release="a" * 40,
+                 reservations_checked=roster.COUNT + other.COUNT,
+                 wires_sha256=ranked_campaign.digest(readiness._wires([roster, other])))
+    for pongs in (0, 1, 2):
+        connect.reset_mock()
+        cur.fetchone.side_effect = results
+        first, second = MagicMock(), MagicMock()
+        first.__enter__.return_value = first
+        second.__enter__.return_value = second
+        first.stdout = io.StringIO("")
+        second.stdout = io.StringIO(json.dumps(proof) + "\n" + "pong\n" * pongs)
+        first.wait.return_value = second.wait.return_value = 255
+
+        def launch(*args, **kwargs):
+            connect.assert_not_called()
+            return first if pongs == 2 and start.call_count == 1 else second
+
+        start = MagicMock(side_effect=launch)
+        monkeypatch.setattr(readiness.subprocess, "Popen", start)
+        if pongs == 2:
+            assert queue.change_windows(windows, 9999, ca, True) == [r for r, in results]
+        else:
+            with pytest.raises(queue.SelectionCommitted if pongs else ValueError):
+                queue.change_windows(windows, 9999, ca, True)
+        assert bool(conn.__exit__.call_args.args[0]) == (pongs == 0)
+        assert start.call_count == (2 if pongs == 2 else 1) and connect.call_count == 1
+        assert sum("prioritize_registered_draws" in c.args[0] for c in cur.execute.call_args_list) == 2

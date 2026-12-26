@@ -1125,3 +1125,12 @@ def muse_study_rosters(path, existing, *, stem, source, pin, count):
                               MODEL=row["model"], COUNT=len(hashes), MAX_TOKENS=row["tokens"],
                               CAP_MICROUSD=row["cap"], lane=row["lane"], arm=row["arm"], slot_schemas=schemas))
     return tuple(rosters) if sum(r.COUNT for r in rosters) == count else ()
+
+
+# Poet 882. A private roster match alone cannot activate any native window.
+MUSE_IS_SOURCE = "a22f1b81bdc05f22ff058d84d10708c0b0225475"
+MUSE_IS_PIN = "72b1491cda624144e751fe3eeeb0080d933e917445e11105ee7c6c9113fbac25"
+MUSE_IS_FILE = FACILITY_FILE.with_name("muse-is-882-rosters.json")
+MUSE_IS_ROSTERS = muse_study_rosters(
+    MUSE_IS_FILE, ROSTERS, stem="IS", source=MUSE_IS_SOURCE, pin=MUSE_IS_PIN, count=2560)
+ROSTERS += MUSE_IS_ROSTERS

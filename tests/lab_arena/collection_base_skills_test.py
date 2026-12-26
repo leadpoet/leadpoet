@@ -503,9 +503,11 @@ def _installed_private_inventory():
         assert all(item.COUNT == size for item in group)
         suffix += group
     if suffix:
-        end = len(skills.ROSTERS) - len(skills.SALES_POLICY_ROSTERS) - len(skills.SALES_SOURCE_ROSTERS)
+        end = len(skills.ROSTERS) - len(skills.SALES_POLICY_ROSTERS) - len(skills.SALES_SOURCE_ROSTERS) - len(skills.MUSE_IS_ROSTERS)
         assert skills.ROSTERS[end-len(suffix):end] == suffix
-    return suffix
+    assert len(skills.MUSE_IS_ROSTERS) in (0, 128)
+    assert all(r.COUNT == 20 for r in skills.MUSE_IS_ROSTERS)
+    return suffix + skills.MUSE_IS_ROSTERS
 
 
 def test_field_and_journey_scopes_and_inventory(tmp_path):
@@ -1255,7 +1257,7 @@ def test_sales_source_opening_is_disjoint_and_bound_to_the_repaired_reader():
 
     prior, = skills.SALES_POLICY_ROSTERS
     roster, = skills.SALES_SOURCE_ROSTERS
-    assert skills.ROSTERS[-1] is roster
+    assert skills.ROSTERS[-1-len(skills.MUSE_IS_ROSTERS):] == (roster,) + skills.MUSE_IS_ROSTERS
     assert (roster.ID, roster.prefix, roster.SOURCE) == (
         "base-skills-mini-sales-policy-2-a135", "MSP2", "b6b76836ad8fc3e73d6c3f1c17fa278b80c79c18")
     assert roster == replace(prior, ID=roster.ID, prefix=roster.prefix, SOURCE=roster.SOURCE,

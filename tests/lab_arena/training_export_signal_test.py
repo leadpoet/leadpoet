@@ -560,6 +560,164 @@ def test_export_batches_exact_signal_authorities_without_changing_evidence(monke
         export_run(store, values["objects"], values["run_id"])
 
 
+def test_export_batches_exact_company_authorities_across_judges(monkeypatch):
+    from lab_arena import company_judgments, training_reader
+    from lab_arena.store import ArenaStore, ArenaStoreUnavailable
+
+    values = _company_cache_fixture()
+    execution, judge, prior_judge = values["runs"]
+    prior_judge["assignment_id"] = execution["assignment_id"]
+    identities = [("sha256:%064x" % index, index % 3) for index in range(28)]
+
+    def lease_item(identity, company_index):
+        return {
+            "company_index": company_index,
+            "cache_key": identity[0],
+            "company_input_hash": "sha256:%064x" % (1000 + int(identity[0][-8:], 16)),
+            "authority_slot": identity[1],
+        }
+
+    # Keep a duplicate within the first lease and across judges. One requested
+    # authority is absent so the batch path must retain the scalar path's gap.
+    first_lease = [lease_item(identity, index) for index, identity in
+                   enumerate(identities[:26] + [identities[3]])]
+    second_lease = [lease_item(identity, index) for index, identity in
+                    enumerate([identities[3], identities[26], identities[27]])]
+
+    def as_misses(items):
+        return {"schema_version": company_judgments.LEASE_SCHEMA_VERSION,
+                "hits": [], "misses": items}
+
+    judge["claim_response"]["company_judgment_cache"] = as_misses(first_lease)
+    prior_judge.setdefault("claim_response", {})["company_judgment_cache"] = as_misses(second_lease)
+    values["company_judgment_rows"] = [
+        {"cache_key": key, "authority_slot": slot,
+         "source_score_run_id": "judge:source"}
+        for index, (key, slot) in enumerate(identities) if index != 15
+    ]
+    monkeypatch.setattr(
+        training_reader, "assemble_example",
+        lambda **kwargs: kwargs["company_judgment_rows"],
+    )
+
+    store = _CompanyExportStore(values)
+    scalar_calls = []
+    scalar_reader = store.get_company_judgment
+
+    def count_scalar_reads(key, slot):
+        scalar_calls.append((key, slot))
+        return scalar_reader(key, slot)
+
+    store.get_company_judgment = count_scalar_reads
+    expected = export_run(store, values["objects"], values["run_id"])
+    assert len(scalar_calls) == len(first_lease) + len(second_lease)
+
+    calls = []
+
+    class Transport:
+        def select(self, table, *, authority_pairs, limit, columns):
+            assert table == "lab_arena_company_judgments"
+            assert columns == (
+                "cache_key,authority_slot,scope_doc,company_input_hash,evidence_hash,"
+                "evidence_doc,source_score_run_id,source_scored_run_id,"
+                "source_runner_hotkey,created_at"
+            )
+            calls.append(list(authority_pairs))
+            return [row for row in values["company_judgment_rows"]
+                    if (row["cache_key"], row["authority_slot"]) in authority_pairs]
+
+    authority_store = ArenaStore(Transport())
+    store.get_company_judgments_for_export = authority_store.get_company_judgments_for_export
+    scalar_calls.clear()
+    actual = export_run(store, values["objects"], values["run_id"])
+
+    expected_ids = list(dict.fromkeys(
+        [(item["cache_key"], item["authority_slot"])
+         for item in first_lease + second_lease]
+    ))
+    assert actual == expected
+    assert [(row["cache_key"], row["authority_slot"]) for row in actual] == [
+        identity for identity in expected_ids if identity != identities[15]
+    ]
+    assert [len(page) for page in calls] == [25, 3]
+    assert scalar_calls == []
+
+    duplicate_identity = identities[0]
+    judge["claim_response"]["company_judgment_cache"] = as_misses([
+        lease_item(duplicate_identity, 0), lease_item(duplicate_identity, 1),
+    ])
+    prior_judge["claim_response"]["company_judgment_cache"] = as_misses([
+        lease_item(duplicate_identity, 0),
+    ])
+    values["company_judgment_rows"] = [
+        {"cache_key": duplicate_identity[0], "authority_slot": duplicate_identity[1],
+         "source_score_run_id": "judge:source"}
+    ]
+    del store.get_company_judgments_for_export
+    scalar_calls.clear()
+    duplicate_expected = export_run(store, values["objects"], values["run_id"])
+    assert len(scalar_calls) == 3
+    store.get_company_judgments_for_export = authority_store.get_company_judgments_for_export
+    calls.clear()
+    scalar_calls.clear()
+    duplicate_actual = export_run(store, values["objects"], values["run_id"])
+    assert duplicate_actual == duplicate_expected
+    assert calls == [[duplicate_identity]]
+    assert scalar_calls == []
+
+    def unavailable(_identities):
+        raise ArenaStoreUnavailable("offline")
+
+    store.get_company_judgments_for_export = unavailable
+    with pytest.raises(ArenaStoreUnavailable):
+        export_run(store, values["objects"], values["run_id"])
+    assert scalar_calls == []
+
+
+def test_export_preserves_scalar_company_reads_for_legacy_identities(monkeypatch):
+    from lab_arena import company_judgments, training_reader
+
+    values = _company_cache_fixture(signal_policy=False)
+    _, judge, _ = values["runs"]
+    raw_identities = [(17, "0"), ("legacy,key", True)]
+    items = [{
+        "company_index": index,
+        "cache_key": key,
+        "company_input_hash": "sha256:%064x" % (index + 100),
+        "authority_slot": slot,
+    } for index, (key, slot) in enumerate(raw_identities)]
+    judge["claim_response"]["company_judgment_cache"] = {
+        "schema_version": company_judgments.LEASE_SCHEMA_VERSION,
+        "hits": [], "misses": items,
+    }
+    values["company_judgment_rows"] = [
+        {"cache_key": str(key), "authority_slot": int(slot)}
+        for key, slot in raw_identities
+    ]
+    monkeypatch.setattr(
+        training_reader, "assemble_example",
+        lambda **kwargs: kwargs["company_judgment_rows"],
+    )
+    store = _CompanyExportStore(values)
+    scalar_calls, batch_calls = [], []
+
+    def scalar_reader(key, slot):
+        scalar_calls.append((key, slot))
+        normalized = (str(key), int(slot))
+        return next((row for row in values["company_judgment_rows"]
+                     if (row["cache_key"], row["authority_slot"]) == normalized), None)
+
+    def forbidden_batch(identities):
+        batch_calls.append(identities)
+        raise AssertionError("legacy identities must retain scalar reads")
+
+    store.get_company_judgment = scalar_reader
+    store.get_company_judgments_for_export = forbidden_batch
+    assert export_run(store, values["objects"], values["run_id"]) == values["company_judgment_rows"]
+    assert scalar_calls == raw_identities
+    assert batch_calls == []
+
+
 def _add_frozen_catalog(values):
     from lab_arena.training_input import read_input
     from tests.lab_arena.test_deepline_catalog import frozen

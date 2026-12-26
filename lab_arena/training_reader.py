@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import time
 
+from lab_arena import contracts
 from lab_arena.training_export import ExportError, _select_judge, assemble_example
 
 
@@ -83,6 +84,14 @@ def _ledger(store, run_id):
         cursor = next_cursor
 
 
+def _batchable_company_authority(identity):
+    key, slot = identity
+    return (
+        type(key) is str and contracts.SHA256_RE.fullmatch(key) is not None
+        and type(slot) is int and 0 <= slot <= 2147483647
+    )
+
+
 def export_run(store, objects, run_id):
     """Read only the requested round and its referenced accepted authorities."""
     execution = store.get_run(run_id)
@@ -103,7 +112,7 @@ def export_run(store, objects, run_id):
     related = [row for row in runs if row.get("assignment_id") == execution["assignment_id"]
                or row.get("kind") == "score" and row.get("scored_run_id") == run_id]
     ledger = [entry for row in related for entry in _ledger(store, row["run_id"])]
-    caches, company_rows = {}, {}
+    caches, company_rows, company_identities = {}, {}, []
     for row in related:
         if row.get("kind") != "score":
             continue
@@ -114,7 +123,23 @@ def export_run(store, objects, run_id):
                 caches[key] = cached
         lease = (row.get("claim_response") or {}).get("company_judgment_cache") or {}
         for item in list(lease.get("hits") or []) + list(lease.get("misses") or []):
-            identity = (item["cache_key"], item["authority_slot"])
+            company_identities.append((item["cache_key"], item["authority_slot"]))
+
+    company_batch = getattr(store, "get_company_judgments_for_export", None)
+    identities = []
+    if (callable(company_batch) and len(company_identities) > 1
+            and all(_batchable_company_authority(identity) for identity in company_identities)):
+        identities = list(dict.fromkeys(company_identities))
+    if identities:
+        found = company_batch(identities)
+        for identity in identities:
+            cached = found.get(identity)
+            if cached is not None:
+                company_rows[identity] = cached
+    else:
+        # Keep the scalar reader's coercion and error behavior for old or
+        # malformed lease identities and for stores without the batch helper.
+        for identity in company_identities:
             cached = store.get_company_judgment(*identity)
             if cached is not None:
                 company_rows[identity] = cached

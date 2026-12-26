@@ -1296,6 +1296,8 @@ def test_generic_roster_lanes_have_response_types():
     assigned = {"state_repair": "parse_state", "facility_source_packet": "parse_packet",
                 "muse_study": "parse_muse"}
     for roster in skills.ROSTERS:
+        if roster.lane == "facility_source_packet":
+            assert roster in skills.FACILITY_ROSTERS and roster.arm == "A135"
         if type(roster).parse is skills.Roster.parse and roster.lane:
             if roster.lane in assigned:
                 assert callable(getattr(roster, assigned[roster.lane]))

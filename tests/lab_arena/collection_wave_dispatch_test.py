@@ -48,6 +48,43 @@ class Immediate:
         return future
 
 
+def test_frozen_catalog_scan_reuses_the_same_indexes_and_checks_every_match():
+    from lab_arena import collection_base_skills as skills, collection_vault
+
+    first = skills.ROSTERS[0]
+    indexes = [r.request_index() for r in skills.ROSTERS]
+    digests = [r.batch_id() for r in skills.ROSTERS]
+    assert all(r.request_index() is index for r, index in zip(skills.ROSTERS, indexes))
+    assert all(r.batch_id() is digest for r, digest in zip(skills.ROSTERS, digests))
+    assert collection_scorecard.roster_for(digests[-1]) is skills.ROSTERS[-1]
+    with pytest.raises(ValueError, match="ambiguous_base_skill_wire"):
+        collection_vault._base_skill_request((first, first), first.MODEL, first.hashes[0])
+
+
+def test_single_model_skill_and_sales_windows_share_only_the_released_width():
+    from lab_arena import collection_base_skills as skills
+    from lab_arena.collection_sales_index import BATCHES
+
+    batches = [r.batch_id() for r in skills.ROSTERS]
+    assert all(worker._wave_width({batch}) == 20 for batch in [*batches, *BATCHES])
+    sale = next(iter(BATCHES))
+    for packs, expected in (({batches[-1]}, 20), ({sale}, 20), ({sale, batches[-1]}, 40),
+                            ({sale, "pool-" + "9" * 64}, 132)):
+        seen = []
+
+        def tick(args, lane, deadline, *, first_poll):
+            seen.append(lane)
+            return 0
+
+        for shard in range(4):
+            worker.run_governed_lanes(
+                Namespace(max_jobs=64, worker_shard=shard), 128, executor=Immediate(), tick=tick,
+                first_poll=(1, packs), refill_poll=lambda: pytest.fail("no new work while draining"),
+                timer_active=lambda: True, sleep=lambda _: None, checkout_moved=lambda: True,
+            )
+        assert len(set(seen)) == len(seen) == expected
+
+
 @pytest.mark.parametrize("packs,width", [
     ({collection_scorecard.batch_id()}, 20),
     ({panels.batch_id("remainder")}, 20),

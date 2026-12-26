@@ -7577,9 +7577,11 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     one = [r["bid"] for r in rows if r["wave"] == 1]
     if "transcript_prefix_sha256" in later:
         # The worker accepts a cut reply. With the one failure above, three more cut replies pass and four do not.
+        # Jobs can have two dispatches. Cut exactly one reply per affected workflow.
         cut = ("UPDATE public.collection_vault_dispatches SET receipt=receipt#-'{{document,transcript_prefix_sha256}}'"
-               " WHERE job_id IN (SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s)"
-               " AND status='accepted' ORDER BY job_id LIMIT {})")
+               " WHERE (job_id,request_id) IN (SELECT DISTINCT ON (job_id) job_id,request_id"
+               " FROM public.collection_jobs JOIN public.collection_vault_dispatches USING (job_id)"
+               " WHERE batch_id=ANY(%s) AND status='accepted' ORDER BY job_id,request_id LIMIT {})")
         refused(later, "need wave 1 finished", cut.format(4), (one,))
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
             cur.execute("SET LOCAL session_replication_role=replica")
@@ -7688,8 +7690,9 @@ def _check_sales_study_opening(p, claim_eval, settle_eval):
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
             cur.execute("SET LOCAL session_replication_role=replica")
             cur.execute("UPDATE public.collection_vault_dispatches SET receipt=receipt#-'{document,transcript_prefix_sha256}'"
-                        " WHERE job_id IN (SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s)"
-                        " AND status='accepted' ORDER BY job_id LIMIT %s)", (ids, count))
+                        " WHERE (job_id,request_id) IN (SELECT DISTINCT ON (job_id) job_id,request_id"
+                        " FROM public.collection_jobs JOIN public.collection_vault_dispatches USING (job_id)"
+                        " WHERE batch_id=ANY(%s) AND status='accepted' ORDER BY job_id,request_id LIMIT %s)", (ids, count))
             assert cur.rowcount == count
             body = re.sub(r"(?m)^(BEGIN|COMMIT);$", "", later)
             if passes:
@@ -7771,7 +7774,8 @@ def _check_audience_opening(p, batches, grants, operator, *, block=0):
     filename = ("1138-approve-audience-paired-opening.sql",
                 "1144-approve-audience-mini-only.sql",
                 "1149-approve-mini-scope-02-held.sql",
-                "1167-approve-mini-scope-03-held.sql")[block]
+                "1167-approve-mini-scope-03-held.sql",
+                "1195-approve-mini-scope-04-held.sql")[block]
     release = (Path(__file__).resolve().parents[2] / "scripts" / filename).read_text()
     before = p.sql(grants, owner=True)
     ledger = _ledger_fingerprints(p)
@@ -7836,7 +7840,8 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
         name = ("1140-approve-second-precedence-pairs.sql",
                 "1143-approve-precedence-third-pairs.sql",
                 "1148-approve-precedence-03-canary.sql",
-                "1166-approve-precedence-04-canary.sql")[block-1]
+                "1166-approve-precedence-04-canary.sql",
+                "1194-approve-precedence-05-canary.sql")[block-1]
     else:
         size = 2 if block == 1 else 1
         name = ("1142-approve-second-audience-pairs.sql",
@@ -7896,14 +7901,15 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
         assert state(p, row["batch"], row["model"])["eligible_slots"] == [0, 1]
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
             operator((row["prefix"], "held"))
-    with pytest.raises(p.driver.Error, match="receipt is not approved"):
-        operator((batches[2*size]["prefix"], "canary"))
+    if len(batches) > 2*size:
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            operator((batches[2*size]["prefix"], "canary"))
+    else:
+        assert study == "precedence" and block == 5
     with pytest.raises(p.driver.Error, match="next scope or activity differs"):
         migrate(script)
 
-    if block == 4 and study == "audience":
-        with pytest.raises(p.driver.Error, match="receipt is not approved"):
-            operator(("ASN04", "canary"))
+    if block == 5 and study == "precedence":
         return
     if block >= 2 and study == "audience":
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
@@ -7919,11 +7925,10 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
                         other_roster="unrelated", plain_refused=True)
     if study == "precedence":
         _check_precedence_opening(p, batches[3:9], grants, operator, block=block)
-        if block < 4:
-            _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, block=block+1)
+        _check_second_block(p, batches[3:], grants, operator, claim_eval, settle_eval, study, block=block+1)
     else:
         _check_audience_opening(p, batches[size:], grants, operator, block=block)
         if block == 1:
             _check_second_block(p, batches[2::2], grants, operator, claim_eval, settle_eval, study, block=2)
-        else:
+        elif block < 4:
             _check_second_block(p, batches[1:], grants, operator, claim_eval, settle_eval, study, block=block+1)

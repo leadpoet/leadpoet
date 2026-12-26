@@ -1,4 +1,4 @@
-"""Prepare and check private queue receipts offline. Never authorize or enqueue work."""
+"""Check private queue receipts offline or read their progress. Never authorize or enqueue work."""
 import argparse
 from hashlib import sha256
 import json
@@ -86,27 +86,48 @@ def _reject_constant(value):
     raise ValueError("non-finite number in receipt")
 
 
-def review(paths):
+def review(paths, *, progress=None):
     """Read original bytes without re-encoding them or disclosing slot identities."""
     from scripts.collection_review import read_file
 
-    seen, scopes = set(), []
+    seen, scopes, slots = set(), [], []
     for path in paths:
         raw = read_file(path, maximum=MAX_BYTES)
         document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_reject_constant)
-        scopes.append(_summary(document, raw, seen))
-    return {"scopes": scopes, "slot_count": len(seen),
-            "max_spend_microusd": sum(s["max_spend_microusd"] for s in scopes)}
+        scope = _summary(document, raw, seen)
+        scopes.append(scope)
+        if progress is not None:
+            if len(seen) > 4096:
+                raise ValueError("too many draws for live inspection")
+            slots.extend(dict(digest=scope["scope_sha256"], n=scope["slot_count"], cap=scope["max_spend_microusd"],
+                              batch=row[0], slot=row[1], model=row[3]) for row in document["slots"])
+    result = {"scopes": scopes, "slot_count": len(seen),
+              "max_spend_microusd": sum(s["max_spend_microusd"] for s in scopes)}
+    if progress is not None:
+        from scripts.collection_window_progress import observe
+        result["progress"] = observe(scopes, slots, *progress)
+    return result
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipts", type=Path, nargs="+", help="private receipts intended to run together")
+    parser.add_argument("--progress", action="store_true", help="operator-only read of existing assignments")
+    parser.add_argument("--local-port", type=int)
+    parser.add_argument("--ca-file", type=Path)
     args = parser.parse_args(argv)
+    if args.progress:
+        if not args.local_port or not args.ca_file:
+            parser.error("Live progress needs the operator tunnel port and CA file.")
+    elif args.local_port is not None or args.ca_file is not None:
+        parser.error("Connection settings require --progress.")
     try:
-        result = review(args.receipts)
+        result = review(args.receipts, progress=(args.local_port, args.ca_file) if args.progress else None)
     except (OSError, ValueError, RecursionError):
         parser.error("Check private file permissions, receipt structure and overlapping draws.")
+    except Exception as exc:
+        # Database errors can contain query parameters. Never disclose them.
+        parser.exit(1, f"Progress unavailable ({type(exc).__name__}). Do not resubmit.\n")
     print(json.dumps(result, sort_keys=True))
 
 

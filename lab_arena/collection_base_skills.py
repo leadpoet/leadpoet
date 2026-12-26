@@ -1170,7 +1170,16 @@ MUSE_EO_ROSTERS = muse_study_rosters(
     MUSE_EO_FILE, ROSTERS, stem="EO", source=MUSE_EO_SOURCE, pin=MUSE_EO_PIN, count=1920)
 ROSTERS += MUSE_EO_ROSTERS
 
-MUSE_STUDIES = MUSE_IS_ROSTERS + MUSE_IV_ROSTERS + MUSE_SP_ROSTERS + MUSE_EO_ROSTERS
+
+# Poet 908. Private evidence carry assignments, disabled until separately admitted.
+MUSE_PC_SOURCE = "628a360a286bfcc41da999041b4388948843d555"
+MUSE_PC_PIN = "32204a88d1732a19a39eb659df981891c6519aebca278863c7a06492da64c0bd"
+MUSE_PC_FILE = FACILITY_FILE.with_name("muse-pc-908-rosters.json")
+MUSE_PC_ROSTERS = muse_study_rosters(
+    MUSE_PC_FILE, ROSTERS, stem="PC", source=MUSE_PC_SOURCE, pin=MUSE_PC_PIN, count=2040)
+ROSTERS += MUSE_PC_ROSTERS
+
+MUSE_STUDIES = MUSE_IS_ROSTERS + MUSE_IV_ROSTERS + MUSE_SP_ROSTERS + MUSE_EO_ROSTERS + MUSE_PC_ROSTERS
 
 
 # Poet 907. Recognition only. Activation requires a separate approved window.

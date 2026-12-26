@@ -66,7 +66,7 @@ def test_running_api_that_predates_the_pack_blocks_stage(tmp_path, monkeypatch):
     for module in (operator, readiness):
         monkeypatch.setattr(module, "_COLLECTION", tmp_path)
     monkeypatch.setattr(readiness, "CONFIG", tmp_path)
-    monkeypatch.setattr(readiness, "_check_export_reader", lambda *args: None)
+    monkeypatch.setattr(readiness, "_check_export_readers", lambda *args: None)
     monkeypatch.setattr(Roster, "installed", lambda r, _: [{"request": {"max_tokens": r.MAX_TOKENS}}] * r.COUNT)
     monkeypatch.setattr(readiness, "_live_release", lambda: (tmp_path, "a"*40))
     monkeypatch.setattr(readiness, "PYTHON", sys.executable)
@@ -86,7 +86,7 @@ def test_full_request_must_fit_before_staging_or_selection(monkeypatch, tmp_path
     batch = roster.batch_id()
     monkeypatch.setattr(readiness, "OFFERS", tmp_path)
     (tmp_path / (batch + ".json")).write_text(json.dumps(roster.manifest()))
-    monkeypatch.setattr(readiness, "_check_export_reader", lambda *args: None)
+    monkeypatch.setattr(readiness, "_check_export_readers", lambda *args: None)
     monkeypatch.setattr(readiness, "_live_release", lambda: (tmp_path, "a" * 40))
     monkeypatch.setattr(readiness, "_check_api", lambda *args: None)
     body = dict(model=roster.MODEL, max_tokens=roster.MAX_TOKENS, usage={"include": True},
@@ -204,3 +204,33 @@ def test_recovery_readiness_requires_its_own_reviewed_family(monkeypatch):
     assert checked == [batches[0], batches[0]]
     with pytest.raises(operator.QueuePriorityError, match="held"):
         operator._guard(scope(next(iter(original)), "sales468-opening"), True)
+
+def test_one_isolated_reader_checks_all_manifests_in_order(monkeypatch):
+    from pathlib import Path
+    from scripts import collection_scorecard as operator
+
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.setattr(operator, "_COLLECTION", root.parent)
+    offers = root.parent / "pilot/paid/offers"
+    original = operator.subprocess.run
+    calls = []
+
+    def run(*args, **kwargs):
+        assert kwargs["cwd"] == root.parent / "watch-runner"
+        kwargs["cwd"] = root
+        calls.append(kwargs["cwd"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(operator.subprocess, "run", run)
+    manifests = [(r.manifest(), r.batch_id()) for r in FRAGMENT_ROSTERS[:3]]
+    assert len(manifests) >= 2
+    operator._check_export_readers(offers, manifests)
+    assert calls == [root]
+    operator._check_export_readers(offers, [manifests[0]] * 33)
+    assert len(calls) == 3
+    raw, last = manifests[-1]
+    for bad in ((dict(raw, unapproved='private-input'), last),
+                (raw, manifests[0][1]), (manifests[0][0], last)):
+        with pytest.raises(ValueError, match="watch-runner") as exc:
+            operator._check_export_readers(offers, manifests[:-1]+[bad])
+        assert "private-input" not in str(exc.value)

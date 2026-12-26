@@ -179,7 +179,7 @@ def test_one_selection_may_hold_both_studies(study, tmp_path, monkeypatch):
     release.mkdir()
     (release / "lab_arena").symlink_to(Path(sales.__file__).parent)
     monkeypatch.setattr(ready, "_live_release", lambda: (release, "a" * 40))
-    monkeypatch.setattr(ready, "_check_export_reader", lambda *a: None)
+    monkeypatch.setattr(ready, "_check_export_readers", lambda *a: None)
     ids = [next(iter(first["batches"])), *entry["batches"]]
     proof = ready.probe_local(ids, staged=False)
     assert proof["reservations_checked"] == sum((first["batches"] | entry["batches"])[b] for b in ids)

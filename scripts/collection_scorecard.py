@@ -15,7 +15,11 @@ _COLLECTION = Path("/home/ec2-user/.local/share/leadpoet/collection")
 
 
 def _check_export_reader(directory, raw, batch):
-    """A new evaluator must not make the shared training export unreadable."""
+    _check_export_readers(directory, [(raw, batch)])
+
+
+def _check_export_readers(directory, manifests):
+    """Check every public manifest in the isolated watch checkout under the same release locks."""
     if directory.resolve() != (_COLLECTION / "pilot/paid/offers").resolve():
         return
     # Use the independent watch checkout. Its frozen roster may lag the pilot.
@@ -27,17 +31,22 @@ sys.path.insert(0, os.getcwd())
 from lab_arena import collection_experiment as reader
 if Path(reader.__file__).resolve() != Path.cwd() / "lab_arena" / "collection_experiment.py":
     raise ValueError("Reader loaded from outside the watch checkout")
-print(reader.load_experiment(json.load(sys.stdin), "").batch_id)
+for raw in json.load(sys.stdin):
+    print(reader.load_experiment(raw, "").batch_id)
 """
-    try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", check], cwd=_COLLECTION / "watch-runner",
-            input=json.dumps(raw), text=True, capture_output=True, env={"PATH": os.defpath}, timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("Cannot check the collection watch-runner before staging") from exc
-    if result.returncode or result.stdout.strip() != batch:
-        raise ValueError("The collection watch-runner must verify this frozen roster before staging")
+    # Bound requests per process so large packs do not consume the whole readiness timeout.
+    for start in range(0, len(manifests), 32):
+        group = manifests[start:start + 32]
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", check], cwd=_COLLECTION / "watch-runner",
+                input=json.dumps([raw for raw, _ in group]), text=True, capture_output=True,
+                env={"PATH": os.defpath}, timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("Cannot check the collection watch-runner before staging") from exc
+        if result.returncode or result.stdout.splitlines() != [batch for _, batch in group]:
+            raise ValueError("The collection watch-runner must verify every frozen roster before staging")
 
 
 def windows(count=cards.COUNT):

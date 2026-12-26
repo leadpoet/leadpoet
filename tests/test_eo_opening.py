@@ -44,3 +44,21 @@ def test_opening_keeps_both_post_commit_readiness_checks():
                   "NOT EXISTS (SELECT FROM public.collection_selected_slots)"):
         assert check in registration.split("DO $release$")[-1]
         assert check in guard
+
+
+def test_1213_leaves_all_main_and_subsequent_remainders_held():
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    plan = json.loads((scripts / "1208-register-muse-origins-disabled.sql").read_text().split("$pins$")[1])
+    batches = plan["batches"]
+    sql = (scripts / "1213-eo-pilot-after-opening.sql").read_text()
+    def grant_list(name):
+        rows = sql.split(f"{name}_scopes constant text[] := ARRAY[", 1)[1].split("];", 1)[0]
+        return [v.strip().strip("'") for v in rows.split(",")]
+    assert grant_list("prior") == [batches[0]["canary"]["scope_sha256"]]
+    assert grant_list("next") == [batches[0]["held"]["scope_sha256"]] + [
+        b["canary"]["scope_sha256"] for b in batches[1:6]]
+    full = "|".join(f"{b['prefix']}:{name}:{b[name]['scope_sha256']}:{b[name]['slot_count']}:"
+                    f"{b[name]['max_spend_microusd']}" for b in batches for name in ("canary", "held"))
+    assert sha256(full.encode()).hexdigest() in sql
+    assert sha256("|".join(f"{b['prefix']}:{b['batch']}" for b in batches).encode()).hexdigest() in sql
+    assert plan["source"] in sql

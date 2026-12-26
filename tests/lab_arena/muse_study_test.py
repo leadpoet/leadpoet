@@ -144,7 +144,7 @@ def test_full_wire_ceiling_and_schema_guards(tmp_path):
             invalid.validate_muse_request(bad, 0)
 
 
-@pytest.mark.parametrize("stem", ["EO", "IS", "IV", "SP"])
+@pytest.mark.parametrize("stem", ["EO", "IS", "IV", "SP", "TC", "PC", "CL"])
 def test_individual_contracts(tmp_path, stem):
     props = dict(ok={"type": "boolean"}, count={"type": "integer"},
                  sources={"type": "array", "items": {"type": "string", "enum": ["A", "B"]}},

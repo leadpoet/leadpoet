@@ -31,6 +31,9 @@ STUDIES = {
     "IS": "glimmer-investigation-value-2026-12-26",
     "IV": "glimmer-intervention-value-2026-12-26",
     "SP": "glimmer-stakeholder-positioning-2026-12-26",
+    "TC": "glimmer-counteroffer-2026-12-26",
+    "PC": "glimmer-priority-carry-2026-12-26",
+    "CL": "glimmer-contract-read-2026-12-26",
 }
 
 

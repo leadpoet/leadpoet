@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from lab_arena.bounded_io import read_bounded
+
 # Conservative default; large native exports need an explicit byte budget.
 # The bound applies after decompression. Parse only one export at a time.
 MAX_EXAMPLE_BYTES = 256 * 1024 * 1024
@@ -62,9 +64,7 @@ def _examples(paths, *, max_example_bytes=MAX_EXAMPLE_BYTES, max_total_bytes=Non
                 remaining = max_example_bytes if max_total_bytes is None else min(max_example_bytes, max_total_bytes - total_bytes)
                 if remaining < 0:
                     raise ValueError("input_batch_too_large")
-                raw = stream.read(remaining + 1)
-                if len(raw) > remaining:
-                    raise ValueError("example_too_large")
+                raw = read_bounded(stream, remaining, error="example_too_large")
         total_bytes += len(raw)
         document = json.loads(raw)
         del raw

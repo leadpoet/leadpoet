@@ -87,3 +87,72 @@ def test_iv_opening_only(database):
             assert enabled() == {"other", FIRST}
         cur.execute("SELECT batch_id FROM public.collection_selected_slots")
         assert cur.fetchall() == [("unrelated",)]
+
+
+def check_iv_after_canary(p, claim, settle):
+    """Native PG fixture only. Preserve the signed production gate until the simulated pair exists."""
+    from scripts.collection_queue_receipts import prepare
+
+    registration = (SCRIPTS / "1204-register-muse-intervention-disabled.sql").read_text()
+    plan = json.loads(registration.split("$pins$")[1])
+    release = (SCRIPTS / "1210-iv-pilot-after-opening.sql").read_text()
+    batches = plan["batches"]
+
+    def migrate(statement):
+        with closing(p.driver.connect(**p.dsn)) as db, db.cursor() as cur:
+            db.autocommit = True
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(statement)
+
+    def window(i, part, apply=False):
+        b = batches[i]
+        w = b[part]
+        prefix, batch, model = b["prefix"], b["batch"], b["model"]
+        slots = [[batch, j, f"{prefix}-s{j+1}", model, 1, 22500] for j in range(w["start"], w["stop"])]
+        scope = f"base-skills-muse-{prefix.lower()}-{w['start']}-{w['stop']}"
+        doc, summary = prepare(scope, slots)
+        assert summary["scope_sha256"] == w["scope_sha256"]
+        with closing(p.driver.connect(**p.dsn)) as db:
+            with db, db.cursor() as cur:
+                cur.execute("SET LOCAL ROLE arena_queue_priority")
+                cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,%s)",
+                            (json.dumps(doc, sort_keys=True, indent=2)+"\n", apply))
+                return cur.fetchone()[0]
+
+    migrate(registration)
+    migrate((SCRIPTS / "1205-open-iv000-intervention.sql").read_text())
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(release)
+    assert window(0, "canary", True)["changed_count"] == 2
+    first = batches[0]
+    bid, model = first["batch"], first["model"]
+    for j in range(2):
+        job = claim(bid, plan["source"], [f"IV000-s{k+1}" for k in range(20)], [model]*20,
+                    {model:22500}, {model:first["route"]}, model)
+        assert job["slot"] == j and job["attempt"] == 1
+        settle(job, first["route"], f"iv-opening-{j}", roster=bid, other_roster=batches[1]["batch"],
+               plain_refused=True)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(release)
+    # Only simulated signatures and paid amounts differ in this isolated ledger.
+    values = p.sql("SELECT jsonb_agg(d.receipt::text ORDER BY j.slot) FROM public.collection_jobs j "
+                   "JOIN public.collection_vault_dispatches d USING(job_id) WHERE j.batch_id=%s",
+                   (bid,), owner=True)
+    pin = sha256(",".join(sha256(x.encode()).hexdigest() for x in values).encode()).hexdigest()
+    fixture = release.replace("7651b9113e049c01e52bbcb5ded65b48cdc72cdd18a21b44e07bf1761395540e", pin)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(fixture)
+    fixture = fixture.replace("bigint := 2613;", "bigint := 80;").replace("bigint := 3398;", "bigint := 104;")
+    migrate(fixture)
+    migrate(fixture)
+    assert window(0, "held")["action_counts"] == {"add": 18}
+    for i in range(1, 6):
+        assert window(i, "canary")["action_counts"] == {"add": 2}
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            window(i, "held")
+    for i in (6, 95):
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            window(i, "canary")
+    assert window(0, "held", True)["changed_count"] == 18
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(fixture)

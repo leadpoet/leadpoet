@@ -1200,3 +1200,13 @@ MUSE_TC_ROSTERS = muse_study_rosters(
     MUSE_TC_FILE, ROSTERS, stem="TC", source=MUSE_TC_SOURCE, pin=MUSE_TC_PIN, count=1320)
 ROSTERS += MUSE_TC_ROSTERS
 MUSE_STUDIES += MUSE_TC_ROSTERS
+
+
+# Poet 919. No selection or permission to submit from registration alone.
+MUSE_EC_SOURCE = "4c38e7e7fe06213bbd85167d0282113aebb3a1b9"
+MUSE_EC_PIN = "ae97f4606285b7526894e23fb3f3dbeff35afa7e61e10d43d88553d0cce393bd"
+MUSE_EC_FILE = FACILITY_FILE.with_name("muse-ec-919-rosters.json")
+MUSE_EC_ROSTERS = muse_study_rosters(
+    MUSE_EC_FILE, ROSTERS, stem="EC", source=MUSE_EC_SOURCE, pin=MUSE_EC_PIN, count=2600)
+ROSTERS += MUSE_EC_ROSTERS
+MUSE_STUDIES += MUSE_EC_ROSTERS

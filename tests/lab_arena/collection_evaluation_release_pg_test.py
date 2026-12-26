@@ -8054,3 +8054,54 @@ def _check_disabled_muse_studies(p):
                     cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)", (data.decode(),))
         assert _ledger_fingerprints(p) == ledger
         old = new
+
+    _check_investigation_opening(p, migrate, grants)
+
+
+def _check_investigation_opening(p, migrate, grants):
+    """Apply the real IS inventory in the disposable database. No private inputs needed."""
+    from scripts.collection_queue_receipts import prepare
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    register = (scripts / "1202-register-muse-investigation-disabled.sql").read_text()
+    opening = (scripts / "1203-approve-is000-investigation-opening.sql").read_text()
+    batches = json.loads(register.split("$pins$")[1])["batches"]
+
+    def prioritize(index, part, apply=False):
+        batch = batches[index]
+        prefix, scope = batch["prefix"], batch[part]
+        start, stop = scope["start"], scope["stop"]
+        label = f"base-skills-muse-{prefix.lower()}-{start}-{stop}"
+        slots = [[batch["batch"], i, f"{prefix}-s{i+1}", batch["model"], 1, 22500]
+                 for i in range(start, stop)]
+        doc, summary = prepare(label, slots)
+        assert summary["scope_sha256"] == scope["scope_sha256"]
+        raw = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,%s)", (raw, apply))
+            return cur.fetchone()[0]
+
+    with pytest.raises(p.driver.Error, match="IS scope inventory differs"):
+        migrate(opening)
+    ledger = _ledger_fingerprints(p)
+    migrate(register)
+    before = p.sql(grants, owner=True)
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        prioritize(0, "canary", True)
+    for first, other in (("45000", "45001"), ("deepinfra/fp4", "other"), ("a22f1b81b", "b22f1b81b")):
+        with pytest.raises(p.driver.Error, match="IS (scope inventory|batch or route) differs"):
+            migrate(opening.replace(first, other))
+    migrate(opening)
+    migrate(opening)
+    before[batches[0]["canary"]["scope_sha256"]]["enabled"] = True
+    assert p.sql(grants, owner=True) == before
+    assert _ledger_fingerprints(p) == ledger
+    for index, part in ((0, "held"), (1, "canary"), (8, "canary")):
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            prioritize(index, part, True)
+    assert prioritize(0, "canary")["action_counts"] == {"add": 2}
+    assert prioritize(0, "canary", True)["changed_count"] == 2
+    assert prioritize(0, "canary")["action_counts"] == {"already_first": 2}
+    with pytest.raises(p.driver.Error, match="already has activity"):
+        migrate(opening)

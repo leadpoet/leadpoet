@@ -36,6 +36,12 @@ BEGIN
            AND enabled AND scope_sha256<>opening)
   THEN RAISE EXCEPTION 'IS scope inventory differs'; END IF;
 
+  -- 1202 commits its roster before validating the replacement constraint.
+  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.collection_jobs'::regclass
+                  AND conname='collection_synthetic_key_scope' AND contype='c' AND convalidated)
+     OR NOT EXISTS (SELECT FROM public.collection_selected_slots)
+  THEN RAISE EXCEPTION 'IS registration incomplete'; END IF;
+
   SELECT array_agg(batch_id ORDER BY (scenario_ids->>0) COLLATE "C") INTO batches
     FROM public.collection_batches WHERE (scenario_ids->>0) ~ '^IS[0-9]{3}-s1$';
   IF cardinality(batches) IS DISTINCT FROM 128 OR batches[1] IS DISTINCT FROM first_batch

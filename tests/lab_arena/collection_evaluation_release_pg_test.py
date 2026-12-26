@@ -8085,6 +8085,10 @@ def _check_investigation_opening(p, migrate, grants):
     with pytest.raises(p.driver.Error, match="IS scope inventory differs"):
         migrate(opening)
     ledger = _ledger_fingerprints(p)
+    # The inventory commits before validation. A crash here must not allow the opening.
+    migrate(register.split("-- Release the access-exclusive lock", 1)[0])
+    with pytest.raises(p.driver.Error, match="IS registration incomplete"):
+        migrate(opening)
     migrate(register)
     before = p.sql(grants, owner=True)
     with pytest.raises(p.driver.Error, match="receipt is not approved"):

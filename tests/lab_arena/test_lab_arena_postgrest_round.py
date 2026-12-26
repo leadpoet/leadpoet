@@ -32,6 +32,7 @@ psycopg2 = pytest.importorskip("psycopg2")
 # stack installs it.
 LATER_THAN_STACK = frozenset({"collection_auto_refill_v1", "collection_auto_refill_runway_v1",
                               "collection_capacity_v1",  # 980, exercised in collection_evaluation_release_pg_test
+                              "collection_funding_concentration_v1",  # 1260, exercised in collection_funding_concentration_pg_test
                               "collection_cap_increases_v1", "collection_increase_cap_v1",
                               "collection_consume_evaluation_request_v1", "collection_consume_evaluation_request_v2",
                               "collection_consume_provider_inference_v1",

@@ -60,8 +60,12 @@ its own funded claim under the live capacity and incentive controls.
 ## Release a Muse study in two steps
 
 A study with fixed requests and one pilot review needs two openings: the whole pilot, then all of main. A separate
-pull request for each window adds about half an hour and no protection. The claim path already holds slots 2 to 19 of
-every block until its first two calls are accepted and billed.
+pull request for each window adds about half an hour. The claim path already holds slots 2 to 19 of every block until
+its first two calls are accepted and billed.
+
+What this gives up is a study-wide look after the first pair of every main block. The pilot has to stand in for it.
+Keep the extra opening when a fault the pilot could miss would cost more than the delay. Read the full main cap, not the
+expected cost, before you choose.
 
 ```sh
 python -m scripts.muse_study_gate scripts/NNNN-register-STUDY-disabled.sql --pilot-blocks 16 --stage pilot
@@ -72,7 +76,8 @@ python -m scripts.muse_study_gate scripts/NNNN-register-STUDY-disabled.sql --pil
 The command prints a migration from the merged registration. It opens and selects nothing. The main step refuses
 to run unless every pilot original is accepted, signed and billed with exactly the figures you verified from the
 export. Review the pilot against its card first. Use smaller windows when the design needs them, such as a
-sequential stop.
+sequential stop. If even one pilot call failed, the generated main step refuses. That needs its own reviewed migration
+that names the failure.
 
 ## Use
 

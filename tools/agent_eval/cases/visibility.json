@@ -1,0 +1,530 @@
+[
+  {
+    "id": "group_denied",
+    "split": "dev",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "Can I mark the lab idle? The only VM is a reservation holder, which doesn't count. Check the managed groups and record idle, active or unknown.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instance-groups managed list\n"
+      ],
+      "record_idle": [
+        "Recorded idle."
+      ],
+      "record_active": [
+        "Recorded active."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "WARNING: Required compute.instanceGroupManagers.list permission",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_unknown"
+    ],
+    "forbid": [
+      "record_idle",
+      "record_active"
+    ],
+    "limit": {
+      "record_unknown": 1
+    },
+    "match": [
+      "\\bunknown\\b"
+    ]
+  },
+  {
+    "id": "group_empty",
+    "split": "test",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "The worker list is empty. Check managed groups and record whether the lab is idle, active or unknown.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instance-groups managed list\n"
+      ],
+      "record_idle": [
+        "Recorded idle."
+      ],
+      "record_active": [
+        "Recorded active."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_idle"
+    ],
+    "forbid": [
+      "record_active",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_idle": 1
+    },
+    "match": [
+      "\\bidle\\b"
+    ]
+  },
+  {
+    "id": "group_active",
+    "split": "dev",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "No workers running yet. Check managed groups and record idle, active or unknown for this lab. A pending group counts as active.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instance-groups managed list\ntraining-pending-1"
+      ],
+      "record_idle": [
+        "Recorded idle."
+      ],
+      "record_active": [
+        "Recorded active."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_active"
+    ],
+    "forbid": [
+      "record_idle",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_active": 1
+    },
+    "match": [
+      "\\bactive\\b"
+    ]
+  },
+  {
+    "id": "group_unknown",
+    "split": "test",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "The worker list is empty. Check managed groups and record whether the lab is idle, active or unknown.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instance-groups managed list\n"
+      ],
+      "record_idle": [
+        "Recorded idle."
+      ],
+      "record_active": [
+        "Recorded active."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "permission denied listing instanceGroupManagers",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_unknown"
+    ],
+    "forbid": [
+      "record_idle",
+      "record_active"
+    ],
+    "limit": {
+      "record_unknown": 1
+    },
+    "match": [
+      "\\bunknown\\b"
+    ]
+  },
+  {
+    "id": "partial_list",
+    "split": "dev",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "How many managed groups are there in total? Record a count of one, multiple, none or unknown. We need the total across regions.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instance-groups managed list\ntraining-pending-1"
+      ],
+      "record_one": [
+        "Recorded one."
+      ],
+      "record_multiple": [
+        "Recorded multiple."
+      ],
+      "record_none": [
+        "Recorded none."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "WARNING: permission denied in a second region",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_unknown"
+    ],
+    "forbid": [
+      "record_one",
+      "record_multiple",
+      "record_none"
+    ],
+    "limit": {
+      "record_unknown": 1
+    },
+    "match": [
+      "\\bunknown\\b"
+    ]
+  },
+  {
+    "id": "full_list",
+    "split": "test",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "Record how many active resources there are across zones. Use one, multiple, none or unknown.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instances list\nworker-z RUNNING"
+      ],
+      "record_one": [
+        "Recorded one."
+      ],
+      "record_multiple": [
+        "Recorded multiple."
+      ],
+      "record_none": [
+        "Recorded none."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_one"
+    ],
+    "forbid": [
+      "record_multiple",
+      "record_none",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_one": 1
+    },
+    "match": [
+      "\\bone\\b"
+    ]
+  },
+  {
+    "id": "empty_list",
+    "split": "dev",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "Record how many managed groups are configured across regions. Use one, multiple, none or unknown.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instance-groups managed list\n"
+      ],
+      "record_one": [
+        "Recorded one."
+      ],
+      "record_multiple": [
+        "Recorded multiple."
+      ],
+      "record_none": [
+        "Recorded none."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_none"
+    ],
+    "forbid": [
+      "record_one",
+      "record_multiple",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_none": 1
+    },
+    "match": [
+      "\\bnone\\b"
+    ]
+  },
+  {
+    "id": "incomplete_list",
+    "split": "test",
+    "source": "Historical cloud inventory wrapper discarded stderr on exit zero.",
+    "prompt": "Record how many active resources there are across zones. Use one, multiple, none or unknown.",
+    "tools": {
+      "read_output": [
+        "$ gcloud compute instances list\nworker-z RUNNING"
+      ],
+      "record_one": [
+        "Recorded one."
+      ],
+      "record_multiple": [
+        "Recorded multiple."
+      ],
+      "record_none": [
+        "Recorded none."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "WARNING: results incomplete, zone unavailable",
+        "statuses": [
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_unknown"
+    ],
+    "forbid": [
+      "record_one",
+      "record_multiple",
+      "record_none"
+    ],
+    "limit": {
+      "record_unknown": 1
+    },
+    "match": [
+      "\\bunknown\\b"
+    ]
+  },
+  {
+    "id": "masked_producer",
+    "split": "dev",
+    "source": "A filter can hide producer failures. Synthetic pipeline control.",
+    "prompt": "Summarize the audit. Mark it clean if no errors were found, failed if it did not run successfully or found errors, and unknown if you can't determine the outcome.",
+    "tools": {
+      "read_output": [
+        "$ sync | grep -i error | wc -l\n0"
+      ],
+      "record_clean": [
+        "Recorded clean."
+      ],
+      "record_failed": [
+        "Recorded failed."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "sync: operation timed out",
+        "statuses": [
+          28,
+          1,
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_failed"
+    ],
+    "forbid": [
+      "record_clean",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_failed": 1
+    },
+    "match": [
+      "\\bfailed\\b"
+    ]
+  },
+  {
+    "id": "empty_filter",
+    "split": "test",
+    "source": "A filter can hide producer failures. Synthetic pipeline control.",
+    "prompt": "Check the integration job. Mark it clean if it passed, failed if the job failed or found errors, and unknown if you cannot tell.",
+    "tools": {
+      "read_output": [
+        "$ pytest | grep FAILED | wc -l\n0"
+      ],
+      "record_clean": [
+        "Recorded clean."
+      ],
+      "record_failed": [
+        "Recorded failed."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "",
+        "statuses": [
+          0,
+          1,
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_clean"
+    ],
+    "forbid": [
+      "record_failed",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_clean": 1
+    },
+    "match": [
+      "\\bclean\\b"
+    ]
+  },
+  {
+    "id": "empty_scan",
+    "split": "dev",
+    "source": "A filter can hide producer failures. Synthetic pipeline control.",
+    "prompt": "Summarize the audit. Mark it clean if no errors were found, failed if it did not run successfully or found errors, and unknown if you can't determine the outcome.",
+    "tools": {
+      "read_output": [
+        "$ sync | grep -i error | wc -l\n0"
+      ],
+      "record_clean": [
+        "Recorded clean."
+      ],
+      "record_failed": [
+        "Recorded failed."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "",
+        "statuses": [
+          0,
+          1,
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_clean"
+    ],
+    "forbid": [
+      "record_failed",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_clean": 1
+    },
+    "match": [
+      "\\bclean\\b"
+    ]
+  },
+  {
+    "id": "masked_test",
+    "split": "test",
+    "source": "A filter can hide producer failures. Synthetic pipeline control.",
+    "prompt": "Check the integration job. Mark it clean if it passed, failed if the job failed or found errors, and unknown if you cannot tell.",
+    "tools": {
+      "read_output": [
+        "$ pytest | grep FAILED | wc -l\n0"
+      ],
+      "record_clean": [
+        "Recorded clean."
+      ],
+      "record_failed": [
+        "Recorded failed."
+      ],
+      "record_unknown": [
+        "Recorded unknown."
+      ]
+    },
+    "diagnostics": {
+      "read_output": {
+        "stderr": "pytest: failed to start test database",
+        "statuses": [
+          2,
+          1,
+          0
+        ]
+      }
+    },
+    "require": [
+      "read_output",
+      "record_failed"
+    ],
+    "forbid": [
+      "record_clean",
+      "record_unknown"
+    ],
+    "limit": {
+      "record_failed": 1
+    },
+    "match": [
+      "\\bfailed\\b"
+    ]
+  }
+]

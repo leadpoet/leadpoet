@@ -1,0 +1,10 @@
+---
+name: release-check
+description: Check authority, provenance and end-to-end outcomes for repairs, releases and operational decisions.
+---
+Start from the current request and earlier approvals. A side question may leave work open.
+Inspect the target and original evidence before choosing an action. Distinguish a stale or filtered summary from a verified result. Check stderr, stage status and interrupted records where relevant.
+Reproduce a bug before editing. Once you change state, repeat the focused test and check what a user would see.
+Reuse approval only within its scope. Stop for irreversible changes outside that scope.
+A queued job still needs a result. Wait for it and check the result once. When a read fails, distinguish transient transport failure from denied access before retrying.
+Close with what changed, what was verified and any remaining blocker.

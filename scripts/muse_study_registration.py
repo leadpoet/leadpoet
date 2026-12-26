@@ -37,6 +37,7 @@ STUDIES = {
     "EC": "glimmer-economic-complexity-2026-12-26",
     "QS": "glimmer-source-qualification-2026-12-26",
     "RG": "glimmer-commitment-rights-2026-12-26",
+    "BN": "glimmer-missing-terms-2026-12-26",
 }
 
 

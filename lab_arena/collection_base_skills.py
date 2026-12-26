@@ -1096,7 +1096,7 @@ def muse_study_rosters(path, existing, *, stem, source, pin, count):
     def valid_hash(value):
         return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
-    if (stem not in ("WF", "EO", "IS", "IV", "SP", "TC", "PC", "CL", "EC", "QS", "RG")
+    if (stem not in ("WF", "EO", "IS", "IV", "SP", "TC", "PC", "CL", "EC", "QS", "RG", "BN")
             or type(count) is not int or not 2 <= count <= 20000
             or not isinstance(source, str) or not re.fullmatch("[0-9a-f]{40}", source)
             or not valid_hash(pin) or ranked.SCORECARD_ROUTES[ranked.MUSE_GLIMMER] != "deepinfra/fp4"
@@ -1220,3 +1220,13 @@ MUSE_RG_ROSTERS = muse_study_rosters(
     MUSE_RG_FILE, ROSTERS, stem="RG", source=MUSE_RG_SOURCE, pin=MUSE_RG_PIN, count=2880)
 ROSTERS += MUSE_RG_ROSTERS
 MUSE_STUDIES += MUSE_RG_ROSTERS
+
+
+# Poet 1008. A reviewed roster identifies requests. It does not authorize a draw.
+MUSE_BN_SOURCE = "48d576c2aa0f108cd4a50c19356a342625ca87d3"
+MUSE_BN_PIN = "20c95b751ba05680cc0a423f1933edf7028be0261905c2d67ac07bd231ff4435"
+MUSE_BN_FILE = FACILITY_FILE.with_name("muse-bn-1008-rosters.json")
+MUSE_BN_ROSTERS = muse_study_rosters(
+    MUSE_BN_FILE, ROSTERS, stem="BN", source=MUSE_BN_SOURCE, pin=MUSE_BN_PIN, count=1140)
+ROSTERS += MUSE_BN_ROSTERS
+MUSE_STUDIES += MUSE_BN_ROSTERS

@@ -616,6 +616,11 @@ _SIGNAL_JUDGMENT_COLUMNS = (
     "source_runner_hotkey,source_claim_request_hash,"
     "source_lease_generation,runner_authority_exclusions"
 )
+_COMPANY_JUDGMENT_COLUMNS = (
+    "cache_key,authority_slot,scope_doc,company_input_hash,evidence_hash,"
+    "evidence_doc,source_score_run_id,source_scored_run_id,"
+    "source_runner_hotkey,created_at"
+)
 _AUTHORITY_TABLES = frozenset({"lab_arena_company_judgments", "lab_arena_signal_judgments"})
 
 
@@ -2992,6 +2997,12 @@ class ArenaStore:
             "lab_arena_signal_judgments", identities, columns=_SIGNAL_JUDGMENT_COLUMNS,
         )
 
+    def get_company_judgments_for_export(self, identities):
+        """Read only the exact company fields included in exported evidence."""
+        return self._get_authority_batch(
+            "lab_arena_company_judgments", identities, columns=_COMPANY_JUDGMENT_COLUMNS,
+        )
+
     def get_signal_judgment_uses_batch(self, run_ids, *, evidence=False):
         """Read complete selected-run uses, bounded by five companies and 101 evidence slots."""
         ids = sorted(set(run_ids))
@@ -3120,11 +3131,7 @@ class ArenaStore:
                 "authority_slot": int(authority_slot),
             },
             limit=2,
-            columns=(
-                "cache_key,authority_slot,scope_doc,company_input_hash,"
-                "evidence_hash,evidence_doc,source_score_run_id,"
-                "source_scored_run_id,source_runner_hotkey,created_at"
-            ),
+            columns=_COMPANY_JUDGMENT_COLUMNS,
         )
         if len(rows) > 1:
             raise ArenaStoreError(

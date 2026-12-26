@@ -62,3 +62,21 @@ def test_1213_leaves_all_main_and_subsequent_remainders_held():
     assert sha256(full.encode()).hexdigest() in sql
     assert sha256("|".join(f"{b['prefix']}:{b['batch']}" for b in batches).encode()).hexdigest() in sql
     assert plan["source"] in sql
+
+
+def test_1217_binds_all_30_originals_and_only_finishes_the_pilot():
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    plan = json.loads((scripts / "1208-register-muse-origins-disabled.sql").read_text().split("$pins$")[1])
+    batches = plan["batches"]
+    sql = (scripts / "1217-eo-finish-pilot.sql").read_text()
+    def grants(name):
+        raw = sql.split(f"{name}_scopes constant text[] := ARRAY[", 1)[1].split("];", 1)[0]
+        return [entry.strip().strip("'") for entry in raw.split(",")]
+    assert grants("prior") == [batches[0][part]["scope_sha256"] for part in ("canary", "held")] + [
+        b["canary"]["scope_sha256"] for b in batches[1:6]]
+    assert grants("next") == [b["held"]["scope_sha256"] for b in batches[1:6]]
+    assert len(set(grants("prior") + grants("next"))) == 12
+    assert "signed_jobs<>30 OR signed_slots<>30 OR generations<>30" in sql
+    assert "bigint := 27806;" in sql and "bigint := 36161;" in sql
+    assert "62df80db070a6cb6c31063c9af8b65cba387bd052941f4cb0456859ac9501902" in sql
+    assert plan["source"] in sql

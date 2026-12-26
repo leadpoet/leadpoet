@@ -110,3 +110,22 @@ def test_1225_completes_probes_before_commercial_canaries():
     assert "bigint := 153517;" in sql and "bigint := 199640;" in sql
     assert "81272f075baa1caaef912292e9a3e7e5a82aab0f1dd9c6e547e9e8b99a4bb128" in sql
     assert plan["source"] in sql and "BETWEEN 'EO000' AND 'EO020'" in sql
+
+
+def test_1229_releases_only_original_commercial_remainders():
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    plan = json.loads((scripts / "1208-register-muse-origins-disabled.sql").read_text().split("$pins$")[1])
+    batches = plan["batches"]
+    sql = (scripts / "1229-eo-commercial-remainders.sql").read_text()
+    prior = {b["canary"]["scope_sha256"] for b in batches}
+    prior.update(b["held"]["scope_sha256"] for b in batches[:21])
+    assert len(grants(sql, "prior")) == len(prior) == 117 and set(grants(sql, "prior")) == prior
+    assert grants(sql, "next") == [b["held"]["scope_sha256"] for b in batches[21:]]
+    assert set(grants(sql, "next")).isdisjoint(prior)
+    assert sum(b["held"]["slot_count"] for b in batches[21:]) == 1350
+    assert "signed_jobs<>570 OR signed_slots<>570 OR generations<>570" in sql
+    assert "bigint := 534558;" in sql and "bigint := 695183;" in sql
+    assert "bfc7f0c4e87164015553d3d2413eea48d8021ea403be14758df46f0b231024d1" in sql
+    completed = ",".join("'" + b["prefix"] + "'" for b in batches[:21])
+    assert sql.count(f"=ANY(ARRAY[{completed}]) THEN 19 ELSE 1 END") == 2
+    assert "BETWEEN 'EO000' AND 'EO095'" in sql and plan["source"] in sql

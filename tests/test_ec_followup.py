@@ -47,3 +47,14 @@ def test_second_window():
                2, 36, 6435, 8367,
                "d60d5534ee3d7197b163cc6f761d2b875f59bd2da0197ab21abceee49e2c023f",
                "0f40d767077b23e051ee52db1d99b40b19529f72bccd12d550bca55b92cbb464")
+
+
+def test_excluded_remainders():
+    checks = [(0, "canary"), (0, "held")] + [(i, "canary") for i in range(1, 10)]
+    check_step(1247, checks, [(n, "held") for n in range(1, 10)], 38, 162, 120891, 157176,
+               "373feb30d27fb3ca9d831240e1d70a8bc00d913dbd069a3747fbf18d2712af87",
+               "7afb8cf26394e156e7b47caca5ec67164cfc2a6fd46305bfb3de6a8c15d808f6")
+    sql, = SCRIPTS.glob("1247-*.sql")
+    text = sql.read_text()
+    assert text.count("j.slot BETWEEN 0 AND CASE WHEN b.scenario_ids->>0='EC000-s1' THEN 19 ELSE 1 END") == 2
+    assert "cardinality(observed)<>10" in text

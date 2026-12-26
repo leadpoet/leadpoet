@@ -265,7 +265,7 @@ def test_startup_requires_the_next_day_bank_date_column():
 def test_public_benchmark_stays_private_while_execution_can_continue(status):
     service = object.__new__(ArenaService)
     service._round = lambda _round_id: {"status": status}
-    service.benchmark_icps = lambda _round_id: pytest.fail("private benchmark was read")
+    service._benchmark_icps_from_row = lambda _round_id, _row: pytest.fail("private benchmark was read")
 
     with pytest.raises(ServiceError, match="benchmark_not_public"):
         service.public_benchmark("arena-2026-09-09")
@@ -274,7 +274,7 @@ def test_public_benchmark_stays_private_while_execution_can_continue(status):
 def test_cancelled_round_without_a_benchmark_does_not_invent_one():
     service = object.__new__(ArenaService)
     service._round = lambda _round_id: {"status": "cancelled", "benchmark_ref": None}
-    service.benchmark_icps = lambda _round_id: pytest.fail("undisclosed benchmark was read")
+    service._benchmark_icps_from_row = lambda _round_id, _row: pytest.fail("undisclosed benchmark was read")
 
     with pytest.raises(ServiceError, match="benchmark_not_public"):
         service.public_benchmark("arena-2026-09-09")

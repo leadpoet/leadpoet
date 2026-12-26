@@ -10431,7 +10431,7 @@ class ArenaService:
         disclosure = self._public_icp_disclosure(row)
         if disclosure is None:
             raise ServiceError("benchmark_not_public", 403)
-        icps = self.benchmark_icps(round_id)
+        icps = self._benchmark_icps_from_row(round_id, row)
         result = {
             "round_id": round_id,
             "icps": [

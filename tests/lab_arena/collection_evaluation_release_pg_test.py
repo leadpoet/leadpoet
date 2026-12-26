@@ -7227,6 +7227,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
         _check_sales_arm_opening(p, claim_eval, settle_eval, label, f"{number}-register-sales-{tag}-opening.sql",
                                  model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",
                                                      f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
+    _check_sales_study_opening(p, claim_eval, settle_eval)
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -7600,6 +7601,108 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     migrate(rest)
     assert enabled() - was == ids({1, 2, 3}) - opening and _ledger_fingerprints(p) == ledger
     assert choose(receipts[unpaid, 0])["changed_count"] == 2
+
+
+def _check_sales_study_opening(p, claim_eval, settle_eval):
+    """Two models on the same toy cases, through the migrations scripts/prepare_sales_study.py writes."""
+    import re
+
+    from scripts import prepare_sales_study as prepare
+    from scripts.collection_queue_receipts import prepare as receipt
+    from scripts.collection_scorecard import windows
+    from tests.lab_arena.collection_sales_study_test import NAME, SOURCE, bundle
+
+    entry, rows, scopes = prepare.pin(NAME, SOURCE, *bundle())
+    register, rest, later = prepare.migrations("sales-fresh-toy", "Fresh toy", entry, rows, scopes, 1188).values()
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    enabled = lambda: {k for k, v in p.sql(grants, owner=True).items() if v["enabled"]}
+    first = [r for r in rows if r["wave"] == 1]
+    assert len(first) == 4 and {r["model"] for r in first} == set(entry["models"])
+
+    def migrate(sql):
+        with closing(p.driver.connect(**p.dsn)) as conn:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE rate_test_migrator")
+                cur.execute(sql)
+
+    def choose(r, part):
+        start, stop = list(windows(r["slots"]))[part]
+        doc, _ = receipt(f"sales-1000-dev1-{r['bid'][5:21]}-{start}-{stop}", [
+            [r["bid"], i, f"{entry['prefix']}w{r['wave']}d{r['depth']}-s{i+1}", r["model"], 1, r["cap"]]
+            for i in range(start, stop)])
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                        (json.dumps(doc, sort_keys=True, indent=2) + "\n",))
+            assert cur.fetchone()[0]["changed_count"] == stop - start
+        return range(start, stop)
+
+    def play(r, slots, **how):
+        b = _registrations(p, [r["bid"]])[r["bid"]]["batch"]
+        for slot in slots:
+            job = claim_eval(r["bid"], b["harness_commit"], b["scenario_ids"], b["models"], b["budgets"],
+                             {r["model"]: r["route"]}, r["model"])
+            assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, r["cap"])
+            settle_eval(job, r["route"], f"fresh-{r['bid'][5:13]}-{slot}", roster=r["bid"], other_roster="unrelated",
+                        **{k: v == slot for k, v in how.items()})
+
+    before, ledger = p.sql(grants, owner=True), _ledger_fingerprints(p)
+    old = _registrations(p, list(p.sql("SELECT jsonb_agg(batch_id) FROM collection_evaluation_rosters", owner=True)))
+    with pytest.raises(p.driver.Error, match="Fresh toy registration digest differs"):
+        migrate(register.replace(f'"cap":{first[0]["cap"]}', f'"cap":{first[0]["cap"] + 1}'))
+    migrate(register)
+    migrate(register)
+    after = p.sql(grants, owner=True)
+    assert {k: after[k] for k in before} == before and len(after) == len(before) + len(scopes)
+    assert {k for k in after.keys() - before.keys() if after[k]["enabled"]} == {
+        s["scope_sha256"] for s in scopes if s["opening"]}
+    assert _ledger_fingerprints(p) == ledger and _registrations(p, list(old)) == old
+    new = _registrations(p, [r["bid"] for r in rows])
+    assert {b: (v["batch"]["harness_commit"], v["roster"]["route_map"]) for b, v in new.items()} == {
+        r["bid"]: (SOURCE, {r["model"]: r["route"]}) for r in rows}
+
+    for i, r in enumerate(first):
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            choose(r, 1)
+        with pytest.raises(p.driver.Error, match="every opening pair"):
+            migrate(rest)
+        play(r, choose(r, 0))
+    with pytest.raises(p.driver.Error, match="prior activity"):
+        migrate(register)
+    with pytest.raises(p.driver.Error, match="open windows differ"):
+        migrate(later)
+    migrate(rest)
+    migrate(rest)
+    assert enabled() - {k for k, v in before.items() if v["enabled"]} == {
+        s["scope_sha256"] for s in scopes if s["wave"] == 1}
+    for i, r in enumerate(first):
+        for part in range(1, len(r["scopes"])):
+            with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+                migrate(later)
+            play(r, choose(r, part), **(dict(length_stop=2) if i == 0 else {}))
+
+    # One workflow has failed. One more cut reply passes, two do not.
+    ids = [r["bid"] for r in first]
+    for count, passes in ((2, False), (1, True)):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            cur.execute("UPDATE public.collection_vault_dispatches SET receipt=receipt#-'{document,transcript_prefix_sha256}'"
+                        " WHERE job_id IN (SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s)"
+                        " AND status='accepted' ORDER BY job_id LIMIT %s)", (ids, count))
+            assert cur.rowcount == count
+            body = re.sub(r"(?m)^(BEGIN|COMMIT);$", "", later)
+            if passes:
+                cur.execute(body)
+            else:
+                with pytest.raises(p.driver.Error, match="need wave 1 finished"):
+                    cur.execute(body)
+            conn.rollback()
+    migrate(later)
+    migrate(later)
+    assert enabled() - {k for k, v in before.items() if v["enabled"]} == {s["scope_sha256"] for s in scopes}
+    second = next(r for r in rows if r["wave"] == 2)
+    play(second, choose(second, 0))
 
 
 def _check_precedence_opening(p, batches, grants, operator, block=0):

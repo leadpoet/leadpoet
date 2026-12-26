@@ -131,7 +131,7 @@ def _probe_sales(ids, expected, staged):
     if linked:
         from lab_arena.collection_sales_recovery_runtime import load_held_recovery
         context = load_held_recovery(INPUTS / "sales-recovery32", reviewed_plan_sha256=REVIEWED_PLAN_SHA256)
-        study = context.study
+        studies = dict.fromkeys(ids, context.study)
         manifests = {spec.batch_id: spec.raw for spec in (*context.offers, *context.history_offers)}
         if set(ids).intersection(HISTORY_BATCHES):
             from lab_arena.collection_sales_recovery import build_recovery_request
@@ -143,13 +143,20 @@ def _probe_sales(ids, expected, staged):
                        for r in context.plan["rows"] if r["prior_turns"] > 0}
         _check(set(ids) <= manifests.keys(), "Recovery offer unavailable")
     else:
-        study = sales.installed(INPUTS, sales.arm_of(ids))
-        manifests = {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
+        # Matched studies may open together. Everything else is one arm, and `arm_of` refuses any other mix.
+        parts = [part for pins in sales.STUDIES.values() if (part := set(ids) & pins["batches"].keys())]
+        parts = parts if set().union(*parts) == set(ids) else [set(ids)]
+        studies, manifests = {}, {}
+        for part in parts:
+            study = sales.installed(INPUTS, sales.arm_of(part))
+            studies.update(dict.fromkeys(part, study))
+            manifests |= {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
     checked = []
     for batch in sorted(ids):
         raw = json.loads((OFFERS / (batch + ".json")).read_bytes()) if staged else manifests[batch]
         _check(load_experiment(raw, "").batch_id == batch and raw == manifests[batch], "Sales offer drift")
         _check_export_reader(OFFERS, raw, batch)
+        study = studies[batch]
         model, = raw["routes"]
         rates = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
         rates.update(collection_prices.ranked_reservation_rates(model, raw["routes"][model]))
@@ -179,6 +186,7 @@ def _probe_sales(ids, expected, staged):
     _check(checked == expected, "Sales coverage differs")
     archive, release = _live_release()
     for name in ("collection_vault.py", "collection_sales_workflows.py", "collection_sales_index.py",
+                 "collection_sales_studies.py",
                  "collection_prices.py", "ranked_campaign.py", "broker.py"):
         actual = archive / "lab_arena" / name
         _check(actual.is_file() and not actual.is_symlink()

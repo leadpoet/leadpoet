@@ -105,7 +105,8 @@ def test_sales_readiness_cannot_be_bypassed_by_renaming_the_scope(monkeypatch):
     from lab_arena.collection_sales_index import BATCHES
 
     from lab_arena.collection_sales_index import PILOT, ORIGINAL_LATER, CORRECTED_LATER, LATER_ARMS, STOPPED_GLM
-    assert len(BATCHES) == 150 + 15 * (len(LATER_ARMS) + 1)
+    studies = [pins["batches"] for pins in sales.STUDIES.values()]
+    assert len(BATCHES) == 150 + 15 * (len(LATER_ARMS) + 1) + sum(map(len, studies))
     # The stopped registration still loads, but no study owns it, so readiness can never select it.
     assert len(STOPPED_GLM) == 15 and sum(STOPPED_GLM.values()) == 1000
     assert all(set(STOPPED_GLM).isdisjoint(pins) for pins in (PILOT, ORIGINAL_LATER, CORRECTED_LATER, *LATER_ARMS.values()))

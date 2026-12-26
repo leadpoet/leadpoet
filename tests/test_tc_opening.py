@@ -9,6 +9,7 @@ import pytest
 from scripts.collection_queue_receipts import prepare
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+TAIL_SIGNED = "25db477a108d6ca197af4e7dd43f0178a1d90fd0568a4992504975e203c1bc86"
 SIGNED = "9079de23bd66567a010c89e5431a40ca59e7cae8137a20a45f6f504dd847f26d"
 
 
@@ -149,3 +150,69 @@ def check_tc_pilot(p, claim, settle, ledger_fingerprints):
     assert window(0, "held", True)["changed_count"] == 18
     with pytest.raises(p.driver.Error, match="approved original activity"):
         migrate(fixture)
+
+    # Migration 1245 requires the original TC000 block and all five other pilot pairs.
+    tail = (SCRIPTS / "1245-tc-finish-pilot.sql").read_text()
+    for i in range(6):
+        b = rows[i]
+        if i:
+            assert window(i, "canary", True)["changed_count"] == 2
+        with pytest.raises(p.driver.Error, match="approved original activity"):
+            migrate(tail)
+        for slot in (range(2, 20) if i == 0 else range(2)):
+            job = claim(b["batch"], plan["source"], [f"{b['prefix']}-s{j+1}" for j in range(20)],
+                        [model]*20, {model: 22500}, {model: b["route"]}, model)
+            assert job["slot"] == slot and job["attempt"] == 1
+            settle(job, b["route"], f"tc-pilot-{i}-{slot}", roster=b["batch"],
+                   other_roster=rows[6]["batch"], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="TC signed evidence"):
+        migrate(tail)
+    values = p.sql('SELECT jsonb_agg(d.receipt::text ORDER BY j.batch_id COLLATE "C",j.slot) '
+                   'FROM public.collection_jobs j JOIN public.collection_vault_dispatches d USING(job_id) '
+                   'WHERE j.batch_id=ANY(%s)', ([r["batch"] for r in rows[:6]],), owner=True)
+    assert len(values) == 30
+    pin = sha256(",".join(sha256(v.encode()).hexdigest() for v in values).encode()).hexdigest()
+    # Only the disposable ledger's signatures and simulated charges differ.
+    fixture = tail.replace(TAIL_SIGNED, pin)
+    with pytest.raises(p.driver.Error, match="TC signed evidence"):
+        migrate(fixture)
+    fixture = fixture.replace("bigint := 62499;", "bigint := 1200;")
+    with pytest.raises(p.driver.Error, match="TC signed evidence"):
+        migrate(fixture)
+    fixture = fixture.replace("bigint := 81263;", "bigint := 1560;")
+    ledger = ledger_fingerprints(p)
+    for r in rows[1:6]:
+        expected[r["held"]["scope_sha256"]]["enabled"] = True
+    for _ in range(2):
+        migrate(fixture)
+        assert p.sql(grants, owner=True) == expected
+    assert ledger_fingerprints(p) == ledger
+    for i in range(1, 6):
+        assert window(i, "held")["action_counts"] == {"add": 18}
+    for i in (6, 65):
+        for part in ("canary", "held"):
+            with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                window(i, part)
+    assert window(1, "held", True)["changed_count"] == 18
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(fixture)
+
+
+def test_tc_tail_only_releases_the_90_pilot_remainders():
+    registration = (SCRIPTS / "1236-register-muse-counteroffer-disabled.sql").read_bytes()
+    review = registration.split(b"$pins$")[1]
+    rows = json.loads(review)["batches"]
+    sql = (SCRIPTS / "1245-tc-finish-pilot.sql").read_text()
+    assert sha256(registration).hexdigest() in sql and sha256(review).hexdigest() in sql
+    assert "460df8032cd4f44a7e302f0238152d1fde9a3c972bc286496393ffb47923da24" in sql and sql.count(TAIL_SIGNED) == 1
+    assert "signed_jobs<>30 OR signed_slots<>30 OR generations<>30" in sql
+    assert "verified_provider constant bigint := 62499;" in sql
+    assert "verified_target constant bigint := 81263;" in sql
+    prior = [rows[0]["canary"], rows[0]["held"]] + [r["canary"] for r in rows[1:6]]
+    next_scopes = [r["held"] for r in rows[1:6]]
+    assert sum(w["slot_count"] for w in prior) == 30
+    assert sum(w["slot_count"] for w in next_scopes) == 90
+    assert sum(w["max_spend_microusd"] for w in next_scopes) == 2025000
+    for name, scopes in (("prior", prior), ("next", next_scopes)):
+        body = sql.split(f"{name}_scopes constant text[] := ARRAY[")[1].split("];")[0]
+        assert [x.strip().strip("'") for x in body.split(",")] == [w["scope_sha256"] for w in scopes]

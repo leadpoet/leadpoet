@@ -179,6 +179,10 @@ def roster_pool(ranked_pool):
     # its own transaction and local role. Migrations keep separate connections.
     with closing(ranked_pool.driver.connect(**ranked_pool.dsn)) as conn:
         ranked_pool.sql_connection = conn
+        # Each canary rechecks both original bills against a growing list of
+        # frozen batch IDs. Bound the planner's frequency comparisons on this
+        # disposable column while retaining the full ledger and every check.
+        ranked_pool.sql("ALTER TABLE public.collection_jobs ALTER COLUMN batch_id SET STATISTICS 5", owner=True)
         yield ranked_pool
 
 

@@ -57,6 +57,23 @@ window again to repair an interrupted launch. For a pack, the operator can use
 A changed window rolls back the whole selection. Each provider call still requires
 its own funded claim under the live capacity and incentive controls.
 
+## Release a Muse study in two steps
+
+A study with fixed requests and one pilot review needs two openings: the whole pilot, then all of main. A separate
+pull request for each window adds about half an hour and no protection. The claim path already holds slots 2 to 19 of
+every block until its first two calls are accepted and billed.
+
+```sh
+python -m scripts.muse_study_gate scripts/NNNN-register-STUDY-disabled.sql --pilot-blocks 16 --stage pilot
+python -m scripts.muse_study_gate scripts/NNNN-register-STUDY-disabled.sql --pilot-blocks 16 --stage main \
+  --export SHA256 --receipts SHA256 --provider MICROUSD --target MICROUSD
+```
+
+The command prints a migration from the merged registration. It opens and selects nothing. The main step refuses
+to run unless every pilot original is accepted, signed and billed with exactly the figures you verified from the
+export. Review the pilot against its card first. Use smaller windows when the design needs them, such as a
+sequential stop.
+
 ## Use
 
 From the subnet checkout, with the normal local RDS tunnel, regional CA and the

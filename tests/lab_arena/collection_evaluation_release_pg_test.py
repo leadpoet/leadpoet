@@ -7892,11 +7892,42 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
     with pytest.raises(p.driver.Error, match="signed evidence, bill or target differs"):
         migrate(script.replace(proof, "0"*64))
     assert p.sql(grants, owner=True) == before
+    if study == "precedence" and block == 5:
+        # Exercise the older three-model approval under rollback. Only the
+        # replacement is committed, and the older approval must then fail.
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE rate_test_migrator")
+            cur.execute(re.sub(r"(?m)^(BEGIN|COMMIT);$", "", script))
+            conn.rollback()
+        narrower = "1199-approve-glimmer-precedence-05-only.sql"
+        replacement = (Path(__file__).resolve().parents[2] / "scripts" / narrower).read_text()
+        assert re.findall(r"'(pool-[0-9a-f]{64}|[0-9a-f]{64})'", replacement) == keys
+        # Reuse exactly the same fixture inputs and signed receipts in the narrower release.
+        start = "  FOR arm IN SELECT * FROM (VALUES"
+        end = "  ) AS expected("
+        def fixture_values(text):
+            return text.split(start, 1)[1].split(end, 1)[0]
+        older = script
+        script = replacement.replace(fixture_values(replacement), fixture_values(older))
+        with pytest.raises(p.driver.Error, match="signed evidence, bill or target differs"):
+            migrate(script.replace(proof, "0"*64))
+        assert p.sql(grants, owner=True) == before
+        allowed = {row["canary"]["scope_sha256"] for row in batches[size:2*size] if row["prefix"] == "VPG05"}
+        assert len(allowed) == 1
     migrate(script)
     migrate(script)
     assert p.sql(grants, owner=True) == {k: dict(v, enabled=True) if k in allowed else v for k, v in before.items()}
     assert _ledger_fingerprints(p) == ledger
+    if study == "precedence" and block == 5:
+        with pytest.raises(p.driver.Error, match="wrong window inventory"):
+            migrate(older)
     for row in batches[size:2*size]:
+        if row["canary"]["scope_sha256"] not in allowed:
+            assert row["prefix"] in ("VPM05", "VPN05")
+            for phase in ("canary", "held"):
+                with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                    operator((row["prefix"], phase))
+            continue
         assert operator((row["prefix"], "canary"))["changed_count"] == 2
         assert state(p, row["batch"], row["model"])["eligible_slots"] == [0, 1]
         with pytest.raises(p.driver.Error, match="receipt is not approved"):

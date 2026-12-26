@@ -518,6 +518,9 @@ def _installed_private_inventory():
     assert len(skills.MUSE_PC_ROSTERS) in (0, 102)
     assert all(r.prefix == f"PC{i:03d}" and r.SOURCE == skills.MUSE_PC_SOURCE
                for i, r in enumerate(skills.MUSE_PC_ROSTERS))
+    assert len(skills.MUSE_EC_ROSTERS) in (0, 130)
+    assert all(r.prefix == f"EC{i:03d}" and r.SOURCE == skills.MUSE_EC_SOURCE
+               for i, r in enumerate(skills.MUSE_EC_ROSTERS))
     assert all(r.COUNT == 20 for r in skills.MUSE_STUDIES)
     return suffix + skills.MUSE_STUDIES
 

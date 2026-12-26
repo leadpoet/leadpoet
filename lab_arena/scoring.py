@@ -297,6 +297,7 @@ def build_scoring_plan(
     items: Dict[str, Dict[str, Any]] = {}
     zero_rows: List[Dict[str, Any]] = []
     incomplete_rows: List[Dict[str, Any]] = []
+    attempts_by_assignment: Optional[Dict[Tuple[str, int], List[Mapping[str, Any]]]] = None
     for key in sorted(latest):
         submission_id, position = key
         if position not in positions:
@@ -316,9 +317,15 @@ def build_scoring_plan(
         if cause not in contracts.MODEL_CAUSED_TERMINAL_CAUSES:
             # A confirmed miner-caused failure keeps its ordinary zero when
             # a later infrastructure retry could not produce accepted work.
-            confirmed = [candidate for candidate in runs
-                if (str(candidate.get("submission_id")), int(candidate.get("icp_position") or 0)) == key
-                and candidate.get("terminal_cause") in contracts.MODEL_CAUSED_TERMINAL_CAUSES]
+            # Group once on the first fallback. Preserve input order for tied
+            # attempts and inspect causes only for the assignment being retried.
+            if attempts_by_assignment is None:
+                attempts_by_assignment = {}
+                for candidate in runs:
+                    assignment = (str(candidate.get("submission_id")), int(candidate.get("icp_position") or 0))
+                    attempts_by_assignment.setdefault(assignment, []).append(candidate)
+            confirmed = [candidate for candidate in attempts_by_assignment.get(key, ())
+                         if candidate.get("terminal_cause") in contracts.MODEL_CAUSED_TERMINAL_CAUSES]
             if confirmed:
                 cause = str(max(confirmed, key=lambda candidate: int(candidate.get("attempt") or 0))["terminal_cause"])
             elif latest_run.get("status") == "failed" and cause in (

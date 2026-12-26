@@ -50,6 +50,9 @@ BEGIN
   IF cardinality(batches) IS DISTINCT FROM 128
      OR inventory IS DISTINCT FROM '99e025829d1df9d91539e467f0646648cc47b92fa7055bcf693b0ef0bcd1a003'
      OR (SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE study||'%')<>256
+     OR EXISTS (SELECT FROM public.collection_batches b WHERE b.batch_id<>ALL(batches)
+         AND (b.scenario_ids->>0)=ANY(ARRAY(SELECT 'SP'||lpad(n::text,3,'0')||'-s1'
+                                            FROM generate_series(0,127) n)))
      OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.collection_jobs'::regclass
                     AND conname='collection_synthetic_key_scope' AND contype='c' AND convalidated)
      OR NOT EXISTS (SELECT FROM public.collection_selected_slots)

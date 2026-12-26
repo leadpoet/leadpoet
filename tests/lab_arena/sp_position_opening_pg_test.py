@@ -62,6 +62,8 @@ def check_opening(db, review):
             return {x[0] for x in c.fetchall()}
 
         for fault in (
+            "INSERT INTO public.collection_batches(batch_id,scenario_ids) "
+            "SELECT 'collision',scenario_ids FROM public.collection_batches WHERE scenario_ids->>0='SP000-s1'",
             "UPDATE arena_ops.approved_scopes SET enabled=true WHERE purpose LIKE '%SP127 held'",
             "UPDATE arena_ops.approved_scopes SET scope_sha256=repeat('e',64) WHERE purpose LIKE '%SP127 held'",
             "UPDATE arena_ops.approved_scopes SET max_spend_microusd=44000 WHERE purpose LIKE '%SP000 canary'",

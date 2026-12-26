@@ -509,10 +509,7 @@ def database_with_lab_arena_migration(migrations=DEFAULT_MIGRATIONS):
     if use_local:
         yield from _local_database(migrations)
         return
-    # The Docker harness polls pg_isready with short fixed timeouts; on a loaded
-    # host that first poll can time out before the container answers. Retry the
-    # whole start a bounded number of times so a slow Docker daemon is not
-    # mistaken for a migration failure.
+    # Retry bounded container startup failures on a loaded Docker host.
     last_error: BaseException | None = None
     for _attempt in range(3):
         generator = _database_with_migrations(

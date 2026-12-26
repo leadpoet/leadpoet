@@ -7230,10 +7230,13 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     _check_sales_study_opening(p, claim_eval, settle_eval)
     _check_cancel_fresh_sales(p)
     _check_disabled_muse_studies(p)
+    from tests.lab_arena.iv_opening_pg_test import check_iv_after_canary
+    check_iv_after_canary(p, claim_eval, settle_eval)
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
                  (partner_ids,), owner=True) == 10
+    _check_investigation_continuation(p, claim_eval, settle_eval)
 
 
 def _check_paired_opening(p, claim_eval, settle_eval, *, study):
@@ -8109,3 +8112,69 @@ def _check_investigation_opening(p, migrate, grants):
     assert prioritize(0, "canary")["action_counts"] == {"already_first": 2}
     with pytest.raises(p.driver.Error, match="already has activity"):
         migrate(opening)
+
+
+def _check_investigation_continuation(p, claim, settle):
+    """Only the two simulated opening signatures can release the next 32 test positions."""
+    from scripts.collection_queue_receipts import prepare
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    plan = json.loads((scripts / "1202-register-muse-investigation-disabled.sql").read_text().split("$pins$")[1])
+    batches = plan["batches"]
+    release = (scripts / "1211-is-pilot-after-opening.sql").read_text()
+
+    def migrate(sql):
+        with closing(p.driver.connect(**p.dsn)) as db, db.cursor() as cur:
+            db.autocommit = True
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(sql)
+
+    def window(i, part, apply=False):
+        b = batches[i]
+        w = b[part]
+        prefix, batch, model = b["prefix"], b["batch"], b["model"]
+        slots = [[batch, j, f"{prefix}-s{j+1}", model, 1, 22500] for j in range(w["start"], w["stop"])]
+        scope = f"base-skills-muse-{prefix.lower()}-{w['start']}-{w['stop']}"
+        doc, summary = prepare(scope, slots)
+        assert summary["scope_sha256"] == w["scope_sha256"]
+        with p.driver.connect(**p.dsn) as db, db.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,%s)",
+                        (json.dumps(doc, sort_keys=True, indent=2)+"\n", apply))
+            return cur.fetchone()[0]
+
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(release)
+    first = batches[0]
+    bid, model = first["batch"], first["model"]
+    for j in range(2):
+        job = claim(bid, plan["source"], [f"IS000-s{k+1}" for k in range(20)], [model]*20,
+                    {model:22500}, {model:first["route"]}, model)
+        assert job["slot"] == j and job["attempt"] == 1
+        settle(job, first["route"], f"is-opening-{j}", roster=bid, other_roster=batches[1]["batch"],
+               plain_refused=True)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(release)
+    values = p.sql("SELECT jsonb_agg(d.receipt::text ORDER BY j.slot) FROM public.collection_jobs j "
+                   "JOIN public.collection_vault_dispatches d USING(job_id) WHERE j.batch_id=%s",
+                   (bid,), owner=True)
+    pin = sha256(",".join(sha256(x.encode()).hexdigest() for x in values).encode()).hexdigest()
+    fixture = release.replace("e784442d419c863f55f1b8d023ec8a14340da070e3a89a3adbb1e740f8e80c42", pin)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(fixture)
+    fixture = fixture.replace("bigint := 11564;", "bigint := 80;").replace("bigint := 15034;", "bigint := 104;")
+    ledger = _ledger_fingerprints(p)
+    migrate(fixture)
+    migrate(fixture)
+    assert _ledger_fingerprints(p) == ledger
+    assert window(0, "held")["action_counts"] == {"add": 18}
+    for i in range(1, 8):
+        assert window(i, "canary")["action_counts"] == {"add": 2}
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            window(i, "held")
+    for i in (8, 127):
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            window(i, "canary")
+    assert window(0, "held", True)["changed_count"] == 18
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(fixture)

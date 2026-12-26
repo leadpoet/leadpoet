@@ -239,14 +239,42 @@ def host_guard(ids, *, staged=True):
         yield probe_local(ids, staged=staged)
 
 
-def _readline(process, timeout):
+def _readline(process, timeout, *, allow_eof=False):
     # Windows operator sessions cannot use select on an SSH pipe.
     lines = []
     thread = Thread(target=lambda: lines.append(process.stdout.readline()), daemon=True)
     thread.start()
     thread.join(timeout)
+    if allow_eof and not thread.is_alive() and lines == [""]:
+        return None  # EOF before any bytes. A blank line is still a response.
     _check(lines and lines[0], "Gateway readiness channel lost or timed out")
     return lines[0].strip()
+
+
+@contextmanager
+def _probe_channel(argv):
+    """Reconnect once only after a silent SSH exit, before exposing any guard."""
+    for first in (True, False):
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, bufsize=1) as process:
+            early_eof = False
+            try:
+                line = _readline(process, 120, allow_eof=first)
+                early_eof = line is None
+                if not early_eof:
+                    yield process, line
+                    return
+            finally:
+                try:
+                    # EOF may race process exit. Confirm the exit before closing
+                    # stdin in that case. Popen closes the pipe on context exit.
+                    if not early_eof:
+                        process.stdin.close()
+                    status = process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    process.kill()
+                    status = None
+        _check(status == 255, "Gateway readiness channel lost or timed out")
 
 
 @contextmanager
@@ -260,30 +288,22 @@ def ready_batches(ids):
     command = f"cd {_COLLECTION}/pilot/runner && exec {shlex.join(args)}"
     argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ForwardAgent=no", "-o", "ConnectTimeout=25", "leadpoet-gateway-ssm", command]
-    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          text=True, bufsize=1) as process:
-        try:
-            payload = json.loads(_readline(process, 120))
-            if payload == {"status": "deployment_in_progress"}:
-                raise DeploymentInProgress("Wait for gateway and reader deployment to finish")
-            _check(payload.get("batches") == list(ids) and re.fullmatch("[a-f0-9]{40}", payload.get("release", ""))
-                   and payload.get("wires_sha256") == digest(expected)
-                   and type(payload.get("reservations_checked")) is int
-                   and payload["reservations_checked"] == len(expected), "Invalid gateway probe")
+    with _probe_channel(argv) as (process, line):
+        payload = json.loads(line)
+        if payload == {"status": "deployment_in_progress"}:
+            raise DeploymentInProgress("Wait for gateway and reader deployment to finish")
+        _check(payload.get("batches") == list(ids) and re.fullmatch("[a-f0-9]{40}", payload.get("release", ""))
+               and payload.get("wires_sha256") == digest(expected)
+               and type(payload.get("reservations_checked")) is int
+               and payload["reservations_checked"] == len(expected), "Invalid gateway probe")
 
-            def ensure_live():
-                process.stdin.write("ping\n")
-                process.stdin.flush()
-                _check(_readline(process, 10) == "pong", "Gateway readiness lock lost")
-                return payload
+        def ensure_live():
+            process.stdin.write("ping\n")
+            process.stdin.flush()
+            _check(_readline(process, 10) == "pong", "Gateway readiness lock lost")
+            return payload
 
-            yield ensure_live
-        finally:
-            try:
-                process.stdin.close()
-                process.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                process.kill()
+        yield ensure_live
 
 
 if __name__ == "__main__":

@@ -830,13 +830,23 @@ def _published_submission_records():
 
 def test_per_icp_stage1_uses_frozen_cost_adjusted_baseline_and_miner_scores():
     row = _per_icp_published_round()
-    service = DashboardService(
-        _store=SimpleNamespace(list_runs=lambda *_args, **_kwargs: _stage1_runs())
-    )
+    calls = []
+
+    def list_runs(*args, **kwargs):
+        calls.append((args, kwargs))
+        return _stage1_runs()
+
+    service = DashboardService(_store=SimpleNamespace(list_runs=list_runs))
 
     scores = public_dashboard._stage1_scores(service, row)
 
     assert scores == {"baseline-1": 3.24, "sub-miner": 2.1}
+    assert calls == [((row["round_id"],), {
+        "stage": 1,
+        "kind": "execute",
+        "columns": public_dashboard._STAGE1_SCORE_COLUMNS,
+        "submission_ids": ("baseline-1",),
+    })]
     assert sum(
         run["per_icp_score"]
         for run in _stage1_runs()
@@ -844,11 +854,75 @@ def test_per_icp_stage1_uses_frozen_cost_adjusted_baseline_and_miner_scores():
     ) / 10 == 7.5
 
 
-def test_published_stage1_projection_pages_without_changing_public_scores_or_privacy():
+@pytest.mark.parametrize(
+    "participants, expected_submission_ids, should_read",
+    [
+        (
+            [
+                {"submission_id": "baseline-legacy", "is_king": True},
+                {"submission_id": "baseline-second", "is_baseline": True},
+                {"submission_id": "not-baseline", "is_baseline": False, "is_king": True},
+                {"submission_id": "sub-miner", "is_baseline": False},
+            ],
+            ("baseline-legacy", "baseline-second"),
+            True,
+        ),
+        ([{"submission_id": "sub-miner", "is_baseline": False}], None, False),
+        (
+            [
+                {"submission_id": "legacy,baseline", "is_baseline": True},
+                {"submission_id": "sub-miner", "is_baseline": False},
+            ],
+            None,
+            True,
+        ),
+    ],
+    ids=("multiple-and-legacy-king", "no-baseline", "unfilterable-legacy-id"),
+)
+def test_per_icp_stage1_baseline_filter_legacy_cases(
+    participants, expected_submission_ids, should_read
+):
+    row = _per_icp_published_round()
+    row["publication_doc"]["participants"] = participants
+    calls = []
+
+    def list_runs(*args, **kwargs):
+        calls.append((args, kwargs))
+        return []
+
+    scores = public_dashboard._stage1_scores(
+        DashboardService(_store=SimpleNamespace(list_runs=list_runs)), row
+    )
+
+    assert scores == {"sub-miner": 2.1}
+    if not should_read:
+        assert calls == []
+        return
+    expected_kwargs = {
+        "stage": 1,
+        "kind": "execute",
+        "columns": public_dashboard._STAGE1_SCORE_COLUMNS,
+    }
+    if expected_submission_ids is not None:
+        expected_kwargs["submission_ids"] = expected_submission_ids
+    assert calls == [((row["round_id"],), expected_kwargs)]
+
+
+@pytest.mark.parametrize(
+    "extra_submission_id, expected_cursors",
+    [
+        ("baseline-1", [None, "gt.run-0499"]),
+        ("not-a-participant", [None]),
+    ],
+    ids=("baseline-rows-still-page", "unrelated-rows-are-filtered"),
+)
+def test_published_stage1_projection_reads_baselines_only_without_changing_scores_or_privacy(
+    extra_submission_id, expected_cursors
+):
     row = _per_icp_published_round()
     canary = "private-run-output-canary"
     runs = [
-        {"submission_id": "not-a-participant", "icp_position": 0,
+        {"submission_id": extra_submission_id, "icp_position": 0,
          "attempt": 1, "per_icp_score": None}
         for _ in range(580)
     ] + _stage1_runs() + [
@@ -881,6 +955,7 @@ def test_published_stage1_projection_pages_without_changing_public_scores_or_pri
     # costs and evaluation data. The HTTP mock below really applies SELECT.
     expected = snapshot(lambda *_args, **_kwargs: runs)
     stage_cursors = []
+    stage_filters = []
 
     def respond(request):
         params = request.url.params
@@ -895,13 +970,15 @@ def test_published_stage1_projection_pages_without_changing_public_scores_or_pri
         if "stage" in params:
             assert params["stage"] == "eq.1" and params["kind"] == "eq.execute"
             assert params["select"] == "run_id,submission_id,icp_position,attempt,per_icp_score"
-            stage_cursors.append(params.get("run_id"))
         columns = params["select"].split(",")
         projected = [
             {column.split(":")[0]: run.get(column.split(":")[0]) for column in columns}
             for run in sorted(selected, key=lambda run: run["run_id"])[:500]
         ]
         assert canary not in json.dumps(projected)
+        if "stage" in params:
+            stage_filters.append(params.get("submission_id"))
+            stage_cursors.append(params.get("run_id"))
         return httpx.Response(200, json=projected)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
@@ -910,7 +987,8 @@ def test_published_stage1_projection_pages_without_changing_public_scores_or_pri
         ))
         actual = snapshot(store.list_runs)
 
-    assert stage_cursors == [None, "gt.run-0499"]
+    assert stage_cursors == expected_cursors
+    assert stage_filters == ["in.(baseline-1)"] * len(expected_cursors)
     assert actual == expected
     scores = {item["submission_id"]: item["stage1_score"] for item in actual["submissions"]}
     assert scores == {"baseline-1": 6.48, "sub-miner": 2.1}
@@ -1008,13 +1086,18 @@ def test_successful_calls_policy_round_keeps_historical_raw_stage1_rule():
     row["configuration_doc"]["sourcing_cost_eligibility_policy"] = (
         contracts.SUCCESSFUL_CALLS_COST_POLICY
     )
-    service = DashboardService(
-        _store=SimpleNamespace(list_runs=lambda *_args, **_kwargs: _stage1_runs())
-    )
+    calls = []
+
+    def list_runs(*args, **kwargs):
+        calls.append((args, kwargs))
+        return _stage1_runs()
+
+    service = DashboardService(_store=SimpleNamespace(list_runs=list_runs))
 
     scores = public_dashboard._stage1_scores(service, row)
 
     assert scores == {"baseline-1": 7.5, "sub-miner": 2.1}
+    assert "submission_ids" not in calls[0][1]
 
 
 def test_cancelled_round_never_fabricates_aggregate_scores():

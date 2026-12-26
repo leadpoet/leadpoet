@@ -31,3 +31,16 @@ def test_1209_is_bound_to_the_two_original_probes():
     assert f"opening constant text := '{scopes[0]}'" in release
     for items in (batches, scopes):
         assert sha256(",".join(items).encode()).hexdigest() in release
+
+
+def test_opening_keeps_both_post_commit_readiness_checks():
+    """1208 commits the roster before final constraint and restricted-mode checks."""
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    registration = (scripts / "1208-register-muse-origins-disabled.sql").read_text()
+    opening = (scripts / "1209-approve-eo000-canary.sql").read_text()
+    guard, write = opening.split("UPDATE arena_ops.approved_scopes")
+    assert "SET enabled=true WHERE scope_sha256=opening AND NOT enabled" in write
+    for check in ("conname='collection_synthetic_key_scope' AND contype='c' AND convalidated",
+                  "NOT EXISTS (SELECT FROM public.collection_selected_slots)"):
+        assert check in registration.split("DO $release$")[-1]
+        assert check in guard

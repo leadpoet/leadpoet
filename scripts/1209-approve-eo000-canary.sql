@@ -58,6 +58,7 @@ BEGIN
         'd200a196bab393f43401a052f5b3b81aad3501511309dccc6764e8ec0d0c90ef'
      OR EXISTS (SELECT FROM public.collection_batches WHERE (scenario_ids->>0) ~ '^EO[0-9]{3}-s1$'
                 AND batch_id<>ALL(names))
+     OR NOT EXISTS (SELECT FROM public.collection_selected_slots)
      OR EXISTS (SELECT FROM public.collection_selected_slots WHERE batch_id=ANY(names))
      OR EXISTS (SELECT FROM public.collection_jobs WHERE batch_id=ANY(names))
      OR EXISTS (SELECT FROM public.collection_standing_route_slots

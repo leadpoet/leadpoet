@@ -14,7 +14,12 @@ import math
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from lab_arena import code_review, code_review_policy, contracts, icp_disclosure, source_disclosure, verify
-from lab_arena.store import COMPETITION_CONFIGURATION_FIELDS, PUBLIC_CONFIGURATION_COLUMN
+from lab_arena.store import (
+    ArenaStoreError,
+    COMPETITION_CONFIGURATION_FIELDS,
+    PUBLIC_CONFIGURATION_COLUMN,
+    _check_filter_value,
+)
 
 
 PUBLIC_BASELINE_REPOSITORY = "https://github.com/leadpoet/leadpoet-sales-agent/tree/lab"
@@ -928,10 +933,31 @@ def _stage1_scores(service: Any, row: Mapping[str, Any]) -> Dict[str, float]:
     published_stage1 = _rankings(row, "stage1_ranking") if per_icp_policy else {}
     final_rankings = _rankings(row, "final_ranking") if per_icp_policy else {}
     selected: Dict[tuple[str, int], Mapping[str, Any]] = {}
-    for run in service._store.list_runs(
-        str(row["round_id"]), stage=1, kind="execute",
-        columns=_STAGE1_SCORE_COLUMNS,
-    ):
+    baseline_ids = tuple(dict.fromkeys(
+        str(participant.get("submission_id") or "")
+        for participant in _participants(row)
+        if participant.get("submission_id")
+        and bool(participant.get("is_baseline", participant.get("is_king", False)))
+    )) if per_icp_policy else ()
+    run_filter = {}
+    if per_icp_policy and baseline_ids:
+        try:
+            for submission_id in baseline_ids:
+                _check_filter_value(submission_id)
+        except ArenaStoreError:
+            # Historical ids can contain reserved PostgREST filter characters.
+            # Preserve their scoring path by using the existing unfiltered read.
+            pass
+        else:
+            run_filter["submission_ids"] = baseline_ids
+    runs = (
+        service._store.list_runs(
+            str(row["round_id"]), stage=1, kind="execute",
+            columns=_STAGE1_SCORE_COLUMNS, **run_filter,
+        )
+        if not per_icp_policy or baseline_ids else []
+    )
+    for run in runs:
         if run.get("per_icp_score") is None:
             continue
         submission_id = str(run.get("submission_id") or "")

@@ -24,6 +24,20 @@ eligibility, holds and prior work.
 
 ## Base-skill launch check
 
+On the gateway, stage sibling offers together only when they belong to the
+same approved step. Supply each roster and its exact batch ID explicitly.
+
+```sh
+python -m scripts.prepare_collection_experiment stage-base-skills \
+  --inputs "$INPUTS" --directory "$OFFERS" \
+  --batch "$ROSTER_A" "$BATCH_A" --batch "$ROSTER_B" "$BATCH_B"
+```
+
+The command checks every installed request under the deployment locks before
+publishing the offers. It cannot enable scopes or select slots. After an
+interruption, repeat the same staging command to verify existing files and
+publish any missing offers. Keep later approvals and their checks separate.
+
 On apply, the operator checks the current gateway over `leadpoet-gateway-ssm`.
 The same gateway process must confirm both deployment locks immediately before
 and after the native transaction commits. A failed first check rolls back selection.

@@ -62,7 +62,7 @@ def test_disabled_windows_match_native_plan(tmp_path, monkeypatch):
     assert sql.count("WHERE a.enabled)<>0") == 2
 
 
-@pytest.mark.parametrize("stem", ["WF", "EO", "IS", "IV", "SP"])
+@pytest.mark.parametrize("stem", ["WF", "EO", "IS", "IV", "SP", "TC", "PC", "CL"])
 def test_each_study_pins_one_independent_request_pack(tmp_path, stem, monkeypatch):
     # Simulate an unregistered study even on an operator with that private pack installed.
     monkeypatch.setattr(skills, "ROSTERS", tuple(r for r in skills.ROSTERS if r not in skills.MUSE_STUDIES))
@@ -70,6 +70,11 @@ def test_each_study_pins_one_independent_request_pack(tmp_path, stem, monkeypatc
     _, files, sql = registration.plan(tmp_path, **settings)
     assert list(files) == [stem + "000-0-2.json"]
     assert "sum(slot_count) FROM pg_temp.eval_muse_windows)<>2\n" in sql
+    assert "UPDATE arena_ops.approved_scopes" not in sql and "SET enabled" not in sql
+    for other, card in registration.STUDIES.items():
+        if other != stem:
+            with pytest.raises(ValueError, match="invalid study"):
+                registration.plan(tmp_path, **(settings | dict(card=card)))
     for change in [dict(card="other-card"), dict(card="x' OR true --"), dict(source="bad"),
                    dict(pin="0" * 64), dict(count=3), dict(stem="ZZ")]:
         with pytest.raises(ValueError):

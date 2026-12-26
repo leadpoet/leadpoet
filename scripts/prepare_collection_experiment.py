@@ -346,6 +346,9 @@ def main(argv=None):
         from lab_arena import collection_qualification
         from scripts.collection_scorecard import cli
         return cli(argv[1:], roster=collection_qualification)
+    if argv and argv[0] == "stage-base-skills":
+        from scripts.collection_scorecard import stage_base_skills
+        return stage_base_skills(argv[1:])
     if argv and argv[0].startswith("base-skills-"):
         from lab_arena.collection_base_skills import ROSTERS
         from scripts.collection_scorecard import cli

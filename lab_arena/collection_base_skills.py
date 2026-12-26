@@ -4,6 +4,7 @@ from functools import cached_property
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from lab_arena import collection_scorecard as cards
 from lab_arena import ranked_campaign as ranked
@@ -159,7 +160,12 @@ class Roster:
         rows = self.read_block(self.inputs_directory(inputs))
         if tuple(self.freeze(rows)) != self.hashes:
             raise ValueError("skill requests changed")
-        if self.lane == "facility_source_packet":
+        if self.lane == "muse_study":
+            for i, row in enumerate(rows):
+                if set(row) != {"id", "request"} or row["id"] != f"{self.prefix}-s{i:02d}":
+                    raise ValueError("unexpected Muse request identity")
+                self.validate_muse_request(row["request"], i)
+        elif self.lane == "facility_source_packet":
             for i, row in enumerate(rows):
                 self.validate_packet_request(self.request_for(row), i)
         elif self.arm:
@@ -190,8 +196,8 @@ class Roster:
                 raise ValueError("supplemental judge conversations differ")
         return rows
 
-    def parse(self, reply, *, state_fields=None):
-        from lab_arena.collection_gtm_workflows import RESPONSE_SCHEMA_SHA256, parse_decision
+    @staticmethod
+    def _answer(reply):
         pick, = reply["choices"]
         message = pick["message"]
         if (pick["finish_reason"] != "stop" or message.get("role") != "assistant"
@@ -199,7 +205,13 @@ class Roster:
                 or any(message.get(k) for k in ("refusal", "tool_calls", "function_call"))
                 or reply.get("error") or pick.get("error")):
             raise ValueError("incomplete skill decision")
-        raw = message["content"]
+        return message["content"]
+
+    def parse(self, reply, *, state_fields=None):
+        from lab_arena.collection_gtm_workflows import RESPONSE_SCHEMA_SHA256, parse_decision
+        if self.lane == "muse_study":
+            raise ValueError("Muse response requires the assigned request and slot")
+        raw = self._answer(reply)
         answer = json.loads(raw, object_pairs_hook=_unique)
         if self.lane == "state_repair":
             if (not isinstance(answer, dict) or answer.keys() != state_fields
@@ -255,6 +267,26 @@ class Roster:
                 or ranked.digest(body["response_format"]) != EMAIL_REVISION_SCHEMA):
             raise ValueError("unassigned email response")
         return self.parse(reply)
+
+    def validate_muse_request(self, body, slot):
+        """Validate the pinned, single-turn request before a claim and again before parsing."""
+        from lab_arena.muse_study import request_fields
+
+        self.scenario_for(slot)
+        if (self.lane != "muse_study" or self.arm != "ED" or not isinstance(body, dict)
+                or ranked.digest(body) != self.hashes[slot]
+                or ranked.digest(body.get("response_format")) != self.schema_for(slot)):
+            raise ValueError("unassigned Muse request")
+        return request_fields(self, body)
+
+    def parse_muse(self, reply, body, slot):
+        """Validate shape only. Readers independently check the source and commercial meaning."""
+        from lab_arena.muse_study import check_answer
+
+        fields = self.validate_muse_request(body, slot)
+        answer = json.loads(self._answer(reply), object_pairs_hook=_unique)
+        check_answer(fields, answer)
+        return answer
 
     def parse_partner(self, reply, body, slot):
         """Bind every reply to its assigned wire. The private grader handles blank fields."""
@@ -1057,3 +1089,46 @@ def sales_source_rosters(existing):
 
 SALES_SOURCE_ROSTERS = sales_source_rosters(ROSTERS)
 ROSTERS += SALES_SOURCE_ROSTERS
+
+
+def muse_study_rosters(path, existing, *, stem, source, pin, count):
+    """Check a single privately pinned study. Admission still needs a reviewed registration."""
+    def valid_hash(value):
+        return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+    if (stem not in ("WF", "EO", "IS", "IV", "SP") or type(count) is not int or not 2 <= count <= 20000
+            or not isinstance(source, str) or not re.fullmatch("[0-9a-f]{40}", source)
+            or not valid_hash(pin) or ranked.SCORECARD_ROUTES[ranked.MUSE_GLIMMER] != "deepinfra/fp4"
+            or ranked.REVISIONS[ranked.MUSE_GLIMMER] != "meta/muse-glimmer-1.5-20261218"):
+        return ()
+    pins = _private_roster(path, pin, 4 << 20)
+    if not isinstance(pins, list) or not 1 <= len(pins) <= 1000:
+        return ()
+    names = {r.ID for r in existing}
+    prefixes = {r.prefix for r in existing}
+    blocks = {r.BLOCK_SHA for r in existing}
+    seen = {h for r in existing for h in r.hashes}
+    rosters = []
+    for wave, row in enumerate(pins):
+        prefix = f"{stem}{wave:03d}"
+        name = "base-skills-muse-" + prefix.lower()
+        if (not isinstance(row, dict) or set(row) != {
+                "ID", "prefix", "block", "hashes", "schemas", "model", "tokens", "cap", "lane", "arm"}
+                or row["ID"] != name or row["prefix"] != prefix or name in names or prefix in prefixes
+                or not valid_hash(row["block"]) or row["block"] in blocks
+                or row["model"] != ranked.MUSE_GLIMMER or row["lane"] != "muse_study" or row["arm"] != "ED"
+                or type(row["cap"]) is not int or row["cap"] != 22500
+                or type(row["tokens"]) is not int or row["tokens"] != 16384
+                or not isinstance(row["hashes"], list) or not isinstance(row["schemas"], list)):
+            return ()
+        hashes, schemas = tuple(row["hashes"]), tuple(row["schemas"])
+        if (not 2 <= len(hashes) <= 20 or len(schemas) != len(hashes)
+                or not all(map(valid_hash, hashes + schemas))
+                or len(set(hashes)) != len(hashes) or not seen.isdisjoint(hashes)):
+            return ()
+        seen.update(hashes)
+        blocks.add(row["block"])
+        rosters.append(Roster(name, prefix, row["block"], schemas[0], hashes, SOURCE=source,
+                              MODEL=row["model"], COUNT=len(hashes), MAX_TOKENS=row["tokens"],
+                              CAP_MICROUSD=row["cap"], lane=row["lane"], arm=row["arm"], slot_schemas=schemas))
+    return tuple(rosters) if sum(r.COUNT for r in rosters) == count else ()

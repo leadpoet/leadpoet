@@ -225,6 +225,7 @@ def run(spec, inputs, intake, database, objects, transport, pricing, owner_looku
                         roster.parse_email if getattr(roster, "lane", "") == "email_revision" else
                         roster.parse_partner if getattr(roster, "lane", "") == "partner_binding" else
                         roster.parse_precedence if getattr(roster, "lane", "") == "precedence_pair" else
+                        roster.parse_muse if getattr(roster, "lane", "") == "muse_study" else
                         roster.parse_audience if getattr(roster, "lane", "") == "audience_scope" else
                         roster.parse_state if getattr(roster, "lane", "") == "state_repair" else None),
     )
@@ -262,7 +263,7 @@ def export_attempts(jobs, objects, inputs, roster):
                 row.update(response=artifact["response"], response_sha256=artifact["response_sha256"],
                            generation_id=artifact["generation_id"], elapsed_ms=artifact["elapsed_ms"])
                 if getattr(roster, "lane", "") in ("facility_source_packet", "email_revision", "partner_binding",
-                                                     "precedence_pair", "audience_scope"):
+                                                     "precedence_pair", "audience_scope", "muse_study"):
                     # Private attempts only. The recipient verifies the original signature.
                     exchange = WorkflowJournal(objects, spec.batch_id, job["job_id"]).read_decision_exchange(
                         "eval-0", row["request_sha256"])
@@ -271,7 +272,7 @@ def export_attempts(jobs, objects, inputs, roster):
                                    ("response", "response_sha256", "generation_id", "cost_microusd"))):
                         label = {"facility_source_packet": "facility packet", "email_revision": "email",
                                  "partner_binding": "partner", "precedence_pair": "precedence",
-                                 "audience_scope": "audience"}[roster.lane]
+                                 "audience_scope": "audience", "muse_study": "muse"}[roster.lane]
                         raise ValueError(f"missing or inconsistent {label} evidence")
                     row.update(vault_receipt=exchange["vault_receipt"], miner_hotkey=job["miner_hotkey"])
             row.update(error=artifact["error"])

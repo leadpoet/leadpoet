@@ -7229,6 +7229,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
                                                      f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
     _check_sales_study_opening(p, claim_eval, settle_eval)
     _check_cancel_fresh_sales(p)
+    _check_disabled_muse_studies(p)
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -8003,3 +8004,53 @@ def _check_cancel_fresh_sales(p):
     for later in (1189, 1190, 1192, 1193):
         with pytest.raises(p.driver.Error, match="open windows differ"):
             migrate(later)
+
+
+def _check_disabled_muse_studies(p):
+    """Freeze two invented Muse scopes after 1201 and check every opening stays disabled."""
+    from scripts import muse_study_registration as registration
+    from tests.test_muse_study_registration import synthetic
+
+    def migrate(sql):
+        with closing(p.driver.connect(**p.dsn)) as conn:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE rate_test_migrator")
+                cur.execute(sql)
+
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    old = p.sql(grants, owner=True)
+    ledger = _ledger_fingerprints(p)
+    for stem, sizes in (("WF", (4, 16) + (20,) * 23), ("EO", (2, 4, 20, 6))):
+        with TemporaryDirectory() as tmp:
+            options = synthetic(Path(tmp), sizes=sizes, stem=stem)
+            raw, files, sql = registration.plan(Path(tmp), **options)
+            _, _, different_source = registration.plan(Path(tmp), **dict(options, source="c" * 40))
+        rows = json.loads(raw)["batches"]
+        with pytest.raises(p.driver.Error, match="registration digest mismatch"):
+            migrate(sql.replace('"repeat":1', '"repeat":2', 1))
+        with pytest.raises(p.driver.Error, match="registration differs"):
+            migrate(sql.replace(options["source"], "c" * 40, 1))
+        migrate(sql)
+        migrate(sql)
+        with pytest.raises(p.driver.Error, match="conflicting scenario identity"):
+            migrate(different_source)
+        new = p.sql(grants, owner=True)
+        assert {k: new[k] for k in old} == old
+        assert new.keys() - old.keys() == {sha256(v).hexdigest() for v in files.values()}
+        assert all(not new[k]["enabled"] for k in new.keys() - old.keys())
+        native = _registrations(p, [r["batch"] for r in rows])
+        for r in rows:
+            registered = native[r["batch"]]
+            assert registered["batch"]["harness_commit"] == options["source"]
+            assert registered["batch"]["scenario_ids"] == [f"{r['prefix']}-s{i+1}" for i in range(r["slots"])]
+            assert registered["roster"]["route_map"] == {registration.MODEL: registration.ROUTE}
+            assert registered["roster"]["slot_caps"] == {registration.MODEL: registration.CAP}
+            assert state(p, r["batch"], registration.MODEL)["eligible_slots"] == []
+        for data in files.values():
+            with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+                    cur.execute("SET LOCAL ROLE arena_queue_priority")
+                    cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)", (data.decode(),))
+        assert _ledger_fingerprints(p) == ledger
+        old = new

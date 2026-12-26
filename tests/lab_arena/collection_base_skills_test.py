@@ -1291,14 +1291,16 @@ def test_sales_policy_response_shape(roster):
 
 
 def test_generic_roster_lanes_have_response_types():
-    # The optional pinned facility roster uses the assigned request and
-    # parse_packet, never the generic response shape. Check its binding too.
-    for r in skills.ROSTERS:
-        if r.lane == "facility_source_packet":
-            assert r in skills.FACILITY_ROSTERS and r.arm == "A135" and callable(r.parse_packet)
-    generic = {r.lane for r in skills.ROSTERS if type(r).parse is skills.Roster.parse
-               and r.lane and r.lane not in ("state_repair", "facility_source_packet")}
-    assert generic <= skills._DOMAIN_TYPES.keys()
+    assigned = {"state_repair": "parse_state", "facility_source_packet": "parse_packet",
+                "muse_study": "parse_muse"}
+    for roster in skills.ROSTERS:
+        if roster.lane == "facility_source_packet":
+            assert roster in skills.FACILITY_ROSTERS and roster.arm == "A135"
+        if type(roster).parse is skills.Roster.parse and roster.lane:
+            if roster.lane in assigned:
+                assert callable(getattr(roster, assigned[roster.lane]))
+            else:
+                assert roster.lane in skills._DOMAIN_TYPES
 
 
 def test_email_revision_authority_is_private_disjoint_and_closed(tmp_path, monkeypatch):

@@ -54,7 +54,9 @@ def _examples(paths, *, max_example_bytes=MAX_EXAMPLE_BYTES, max_total_bytes=Non
     if isinstance(max_example_bytes, bool) or not isinstance(max_example_bytes, int) or max_example_bytes <= 0:
         raise ValueError("invalid_max_example_bytes")
     total_bytes = 0
-    for path in _example_paths(paths):
+
+    def read_example(path):
+        nonlocal total_bytes
         compressed = path.name.endswith(".gz")
         with path.open("rb") as source:
             if not compressed and os.fstat(source.fileno()).st_size > max_example_bytes:
@@ -66,8 +68,11 @@ def _examples(paths, *, max_example_bytes=MAX_EXAMPLE_BYTES, max_total_bytes=Non
                     raise ValueError("input_batch_too_large")
                 raw = read_bounded(stream, remaining, error="example_too_large")
         total_bytes += len(raw)
-        document = json.loads(raw)
-        del raw
+        return raw
+
+    for path in _example_paths(paths):
+        # Let the decoder release the byte buffer once it has decoded the text.
+        document = json.loads(read_example(path))
         if not isinstance(document, dict):
             raise ValueError("example_not_object")
         yield document
@@ -104,11 +109,8 @@ def _review_decisions(path: Path):
     if path.stat().st_size > MAX_REVIEW_BYTES:
         raise ValueError("review_decisions_too_large")
     with path.open("rb") as stream:
-        raw = stream.read(MAX_REVIEW_BYTES + 1)
-    if len(raw) > MAX_REVIEW_BYTES:
-        raise ValueError("review_decisions_too_large")
-    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
-    return rows
+        lines = read_bounded(stream, MAX_REVIEW_BYTES, error="review_decisions_too_large").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
 
 
 def main(argv=None):

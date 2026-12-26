@@ -1,10 +1,31 @@
 import gzip
 import json
+import weakref
 
 import pytest
 
 from scripts import prepare_arena_training_dataset as training
 from scripts import prepare_collection_research_index as research
+
+
+def test_research_index_releases_excluded_export_before_next_read():
+    class Export(dict):
+        pass
+
+    refs = []
+    runs = [{"run_id": str(i), "icp_id": str(i), "source": "arena", "split": "train", "used": True}
+            for i in range(3)]
+
+    def load(row):
+        assert all(ref() is None for ref in refs)
+        example = Export(run_id=row["run_id"], icp={"icp_id": row["icp_id"]})
+        refs.append(weakref.ref(example))
+        return example
+
+    inventory = {"seed": 1, "runs": runs}
+    assert research.build_index(inventory, {"0", "1", "2"}, load) == (
+        {}, {"example_schema_unsupported": 3}
+    )
 
 
 def test_small_gzip_reads_never_request_the_full_export_limit(tmp_path, monkeypatch):

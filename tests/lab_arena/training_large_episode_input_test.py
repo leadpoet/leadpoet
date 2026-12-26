@@ -65,6 +65,30 @@ def test_decompressed_limit_is_exact_and_source_untouched(tmp_path, compressed):
     assert path.read_bytes() == original
 
 
+def test_review_decisions_read_incrementally_and_preserve_jsonl(tmp_path, monkeypatch):
+    path = tmp_path / "review.jsonl"
+    raw = b'{"review":"one"}\r\n\n' + b' ' * 70000 + b'{"review":"two"}'
+    path.write_bytes(raw)
+    original = type(path).open
+
+    def open_review(*args, **kwargs):
+        stream = original(*args, **kwargs)
+        read = stream.read
+
+        def bounded_read(size=-1):
+            assert 0 < size <= 64 * 1024
+            return read(size)
+
+        stream.read = bounded_read
+        return stream
+
+    monkeypatch.setattr(type(path), "open", open_review)
+    assert cli._review_decisions(path) == [{"review": "one"}, {"review": "two"}]
+    monkeypatch.setattr(cli, "MAX_REVIEW_BYTES", len(raw) - 1)
+    with pytest.raises(ValueError, match="review_decisions_too_large"):
+        cli._review_decisions(path)
+
+
 @pytest.mark.parametrize("payload", [b'{"text":', b'{} {}', b'[]'])
 def test_rejects_incomplete_multiple_or_nonobject_json(tmp_path, payload):
     path = tmp_path / "example.json.gz"

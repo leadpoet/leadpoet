@@ -7,7 +7,8 @@ import pytest
 
 from lab_arena.store import (
     ArenaStore, ArenaStoreError, ArenaStoreUnavailable,
-    BULK_ROUND_RPC_READ_TIMEOUT_SECONDS, PUBLICATION_RPC_READ_TIMEOUT_SECONDS,
+    BULK_ROUND_RPC_READ_TIMEOUT_SECONDS, COLLECTION_MINERS_READ_TIMEOUT_SECONDS,
+    PUBLICATION_RPC_READ_TIMEOUT_SECONDS,
     PostgrestTransport,
 )
 
@@ -25,6 +26,11 @@ from lab_arena.store import (
         ("lab_arena_close_scoring", {}, BULK_ROUND_RPC_READ_TIMEOUT_SECONDS),
         ("lab_arena_cancel_round", {}, BULK_ROUND_RPC_READ_TIMEOUT_SECONDS),
         ("lab_arena_transition_round", {"p_expected_status": "scored", "p_next_status": "published"}, PUBLICATION_RPC_READ_TIMEOUT_SECONDS),
+        # The miners roster is NOT budgeted by function name: the same RPC runs inline on
+        # a request thread when a cursor has no servable reading, and that path must keep
+        # the ordinary budget. The long budget is passed per call by the refresh thread.
+        ("collection_public_miners_v1", {"p_after": None}, 8.0),
+        ("collection_public_miners_v1", {"p_after": "5f1c"}, 8.0),
         ("collection_participation_v1", {}, 25.0),
         ("collection_participation_work_v1", {}, 8.0),
         ("lab_arena_whoami", {}, 8.0),
@@ -47,6 +53,51 @@ def test_round_rpc_read_timeout_preserves_other_timeouts(function, params, expec
     )
     assert store.rpc(function, params) == {"status": "ok"}
     assert observed == [{"connect": 1.5, "read": expected_read, "write": 2.5, "pool": 3.5}]
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("read_timeout", "expected_read"),
+    [(None, 8.0), (COLLECTION_MINERS_READ_TIMEOUT_SECONDS, COLLECTION_MINERS_READ_TIMEOUT_SECONDS)],
+)
+def test_rpc_read_timeout_override_only_applies_when_passed(read_timeout, expected_read):
+    """An inline miners read keeps the 8s budget; only the background refresh buys 25s."""
+    observed = []
+
+    def handle(request):
+        observed.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handle),
+        timeout=httpx.Timeout(connect=1.5, read=8.0, write=2.5, pool=3.5),
+    )
+    store = PostgrestTransport(
+        "https://db.example", service_key="sb_secret_test", http_client=client,
+    )
+    kwargs = {} if read_timeout is None else {"read_timeout": read_timeout}
+    assert store.rpc("collection_public_miners_v1", {"p_after": "5f1c"}, **kwargs) == {"status": "ok"}
+    assert observed == [{"connect": 1.5, "read": expected_read, "write": 2.5, "pool": 3.5}]
+    store.close()
+
+
+def test_rpc_read_timeout_override_wins_over_the_per_function_table():
+    """An explicit budget beats the function table, so one function can have both."""
+    observed = []
+
+    def handle(request):
+        observed.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handle),
+        timeout=httpx.Timeout(connect=1.5, read=8.0, write=2.5, pool=3.5),
+    )
+    store = PostgrestTransport(
+        "https://db.example", service_key="sb_secret_test", http_client=client,
+    )
+    assert store.rpc("lab_arena_open_stage", {}, read_timeout=4.0) == {"status": "ok"}
+    assert observed == [{"connect": 1.5, "read": 4.0, "write": 2.5, "pool": 3.5}]
     store.close()
 
 

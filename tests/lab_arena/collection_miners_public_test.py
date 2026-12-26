@@ -131,7 +131,7 @@ def test_private_statement_binds_actual_payment_to_signed_quote(tmp_path, monkey
         save(watch / "settlements" / f"{epoch}.json", {**valid,"quote_epoch":epoch,"distribution_epoch":epoch+1,**changes})
     class DB:
         @staticmethod
-        def rpc(name, params):
+        def rpc(name, params, **_):
             if name == "collection_statement_v1":
                 return {"jobs":[],"enrollments":[]}
             assert name=="collection_reward_statement_v1" and params=={"p_hotkey":HOTKEY}
@@ -335,7 +335,7 @@ def test_public_page_shares_missing_proof_only_until_the_next_request(tmp_path, 
 
     calls = []
     monkeypatch.setattr(contributors, "read_file", count)
-    service = _miners_service(lambda name, args: calls.append(name) or rows, tmp_path, monkeypatch)
+    service = _miners_service(lambda name, args, **_: calls.append(name) or rows, tmp_path, monkeypatch)
     with TestClient(create_app(service)) as client:
         def get_page():
             reads.clear()
@@ -414,7 +414,7 @@ def _wait_until(predicate, timeout=5.0):
 def test_miners_rows_are_cached_and_the_page_is_rebuilt_each_read(tmp_path, monkeypatch):
     calls = []
     rows = [dict(_miner(str(i)), coldkey="private") for i in range(26)]
-    service = _miners_service(lambda name, args: calls.append((name, args)) or rows,
+    service = _miners_service(lambda name, args, **_: calls.append((name, args)) or rows,
                               tmp_path, monkeypatch)
     first = service.public_collection_miners()
     assert first["next"] == "24" and len(first["miners"]) == 25
@@ -490,7 +490,7 @@ def test_roster_only_reconciles_new_quotes_and_retries_missing_evidence(tmp_path
 def test_invalid_public_field_is_never_cached_or_forwarded(tmp_path, monkeypatch):
     bad = dict(_miner(HOTKEY), joined_at={"coldkey": "private"})
     answers = iter([[bad], [_miner(HOTKEY)]])
-    service = _miners_service(lambda name, args: next(answers), tmp_path, monkeypatch)
+    service = _miners_service(lambda name, args, **_: next(answers), tmp_path, monkeypatch)
     with TestClient(create_app(service)) as client:
         response = client.get("/arena/v1/collection/miners")
         assert response.status_code == 503 and "private" not in response.text
@@ -502,7 +502,7 @@ def test_malformed_roster_cannot_replace_a_good_reading(tmp_path, monkeypatch):
     from lab_arena.service import COLLECTION_MINERS_TTL
 
     answers = iter([[_miner(HOTKEY)], [dict(_miner(HOTKEY), epochs={"bad": 1})]])
-    service = _miners_service(lambda name, args: next(answers), tmp_path, monkeypatch)
+    service = _miners_service(lambda name, args, **_: next(answers), tmp_path, monkeypatch)
     service.public_collection_miners()
     _age(service, None, COLLECTION_MINERS_TTL + 1)
     cached = service._collection_miners_cache[None]
@@ -519,7 +519,7 @@ def test_stale_rows_are_served_while_one_background_refresh_runs(tmp_path, monke
     release, started = threading.Event(), []
     answers = iter([[_miner("old")], [_miner("new")]])
 
-    def rpc(name, args):
+    def rpc(name, args, **_):
         started.append(args)
         if len(started) > 1:
             assert release.wait(5)
@@ -544,7 +544,7 @@ def test_cold_reads_share_one_store_call(tmp_path, monkeypatch):
 
     release, started = threading.Event(), []
 
-    def rpc(name, args):
+    def rpc(name, args, **_):
         started.append(args)
         assert release.wait(5)
         return [_miner(HOTKEY)]
@@ -567,7 +567,7 @@ def test_cursor_cache_is_bounded_least_recently_used_first(tmp_path, monkeypatch
     from lab_arena.service import COLLECTION_MINERS_CACHE_KEYS
 
     calls = []
-    service = _miners_service(lambda name, args: calls.append(args["p_after"]) or [], tmp_path, monkeypatch)
+    service = _miners_service(lambda name, args, **_: calls.append(args["p_after"]) or [], tmp_path, monkeypatch)
     cursors = ["5" + format(i, "047d").replace("0", "A") for i in range(COLLECTION_MINERS_CACHE_KEYS + 6)]
     service.public_collection_miners(None)
     for cursor in cursors:
@@ -592,7 +592,7 @@ def test_store_error_serves_stale_rows_for_an_hour_then_fails(tmp_path, monkeypa
     state = {"fail": False, "calls": 0}
     stale_notes = []
 
-    def rpc(name, args):
+    def rpc(name, args, **_):
         state["calls"] += 1
         if state["fail"]:
             raise ArenaStoreUnavailable("collection miners unavailable")
@@ -641,7 +641,7 @@ def test_store_error_without_rows_reaches_every_waiting_reader(tmp_path, monkeyp
 
     release, started = threading.Event(), []
 
-    def rpc(name, args):
+    def rpc(name, args, **_):
         started.append(args)
         assert release.wait(5)
         raise ArenaStoreUnavailable("collection miners unavailable")
@@ -676,7 +676,7 @@ def test_refresh_that_cannot_start_a_thread_keeps_serving_and_retries(tmp_path, 
 
     real_thread = threading.Thread
     calls = []
-    service = _miners_service(lambda name, args: calls.append(args) or [_miner(HOTKEY)],
+    service = _miners_service(lambda name, args, **_: calls.append(args) or [_miner(HOTKEY)],
                               tmp_path, monkeypatch)
     service.public_collection_miners()
     _age(service, None, service_module.COLLECTION_MINERS_TTL + 1)
@@ -703,13 +703,42 @@ def test_waiting_reader_gives_up_after_the_bounded_wait(tmp_path, monkeypatch):
     import lab_arena.service as service_module
     from lab_arena.service import ArenaStoreUnavailable
 
-    service = _miners_service(lambda name, args: [], tmp_path, monkeypatch)
+    service = _miners_service(lambda name, args, **_: [], tmp_path, monkeypatch)
     stuck = service_module._MinersFlight()
     service._collection_miners_flights[None] = stuck
     monkeypatch.setattr(service_module, "COLLECTION_MINERS_WAIT", 0.05)
     with pytest.raises(ArenaStoreUnavailable):
         service.public_collection_miners()
     assert service._collection_miners_flights[None] is stuck
+
+def test_only_the_background_refresh_buys_the_long_read_budget(tmp_path, monkeypatch):
+    """An inline cold read holds a public read slot, so it keeps the ordinary 8s budget.
+
+    The refresh thread runs off the request and is the path the 25s budget is for. Both
+    run the same RPC, so the budget has to be chosen per call and not by function name:
+    keying it on the name would let fabricated cursors hold all eight public read slots
+    for 25s apiece and stall the other public object reads.
+    """
+    from lab_arena.service import COLLECTION_MINERS_READ_TIMEOUT_SECONDS, COLLECTION_MINERS_TTL
+
+    budgets = []
+
+    def rpc(name, args, **kwargs):
+        budgets.append(kwargs.get("read_timeout"))
+        return [_miner(HOTKEY)]
+
+    service = _miners_service(rpc, tmp_path, monkeypatch)
+
+    # Cold: no reading for this cursor, so the read runs inline on the request thread.
+    service.public_collection_miners()
+    assert budgets == [None]
+
+    # Stale: the page answers from the reading in hand and refreshes in the background.
+    _age(service, None, COLLECTION_MINERS_TTL + 1)
+    service.public_collection_miners()
+    _wait_until(lambda: len(budgets) == 2 and not service._collection_miners_flights)
+    assert budgets == [None, COLLECTION_MINERS_READ_TIMEOUT_SECONDS]
+
 
 def test_pending_statement_exposes_only_observed_gross_until_validator_receipt(tmp_path):
     from lab_arena.collection_contributors import statement_payments

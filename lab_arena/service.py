@@ -43,6 +43,7 @@ from lab_arena.store import (
     ArenaStore,
     ArenaStoreError,
     ArenaStoreUnavailable,
+    COLLECTION_MINERS_READ_TIMEOUT_SECONDS,
     CURRENT_CONFIGURATION_FIELDS,
     PUBLIC_CONFIGURATION_COLUMN,
     PUBLIC_CONFIGURATION_FIELDS,
@@ -2965,6 +2966,7 @@ class ArenaService:
             if leader:
                 try:
                     threading.Thread(target=self._refresh_collection_miners, args=(after, flight),
+                                     kwargs={"background": True},
                                      name="collection-miners-refresh", daemon=True).start()
                 except RuntimeError:
                     # No thread for the refresh: release the flight and keep serving the
@@ -2984,7 +2986,8 @@ class ArenaService:
             raise flight.error
         return flight.rows
 
-    def _refresh_collection_miners(self, after: Optional[str], flight: "_MinersFlight") -> None:
+    def _refresh_collection_miners(self, after: Optional[str], flight: "_MinersFlight",
+                                   *, background: bool = False) -> None:
         from lab_arena.collection_contributors import MinerRoster
 
         # Since the page began answering from the reading in hand, this refresh is
@@ -2996,7 +2999,14 @@ class ArenaService:
         start_ns = time.time_ns()
         start = time.monotonic()
         try:
-            raw = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
+            # Only the background refresh gets the long budget. Run inline -- no servable
+            # reading for this cursor -- this holds one of the eight public read slots, so
+            # it keeps the ordinary store budget and refuses rather than occupying a slot
+            # for half a minute.
+            raw = self._store._transport.rpc(
+                "collection_public_miners_v1", {"p_after": after},
+                read_timeout=COLLECTION_MINERS_READ_TIMEOUT_SECONDS if background else None,
+            )
             rows = MinerRoster(raw)
         except Exception as exc:  # noqa: BLE001 - handed to every caller waiting on this read
             flight.error = exc

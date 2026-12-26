@@ -168,7 +168,7 @@
 "tests/lab_arena/collection_distinct_floors_pg_test.py": 11616,
 "tests/lab_arena/collection_distribution_watch_test.py": 35,
 "tests/lab_arena/collection_email_rl_test.py": 517,
-"tests/lab_arena/collection_evaluation_release_pg_test.py": 51956,
+"tests/lab_arena/collection_evaluation_release_pg_test.py": 1337632,
 "tests/lab_arena/collection_evaluation_vault_test.py": 80,
 "tests/lab_arena/collection_evidence_lookup_current_rate_pg_test.py": 6996,
 "tests/lab_arena/collection_evidence_lookup_e2e_pg_test.py": 4645,

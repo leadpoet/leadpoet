@@ -69,3 +69,17 @@ def test_original_main_pairs_only():
     text = sql.read_text()
     assert text.count("j.slot BETWEEN 0 AND 19")==2
     assert "cardinality(observed)<>10" in text
+
+
+def test_only_after_full_pilot_and_every_original_pair():
+    pilot = [(0,"canary"),(0,"held")] + [(i,"canary") for i in range(1,10)] + [(i,"held") for i in range(1,10)]
+    previous = pilot + [(i,"canary") for i in range(10,130)]
+    check_step(1255, previous, [(n,"held") for n in range(10,130)], 440, 2160, 1362096, 1770924,
+               "0bbcc6ebf5f8ea01056e14ce1aa2d29a318c63a349206852c0dcc20408e95197",
+               "a6e458fbcd8b993d448e819a974028593a185eb5f8056c2bda6a057e513c6252")
+    sql, = SCRIPTS.glob("1255-*.sql")
+    text = sql.read_text()
+    pilot_names=",".join(f"'EC{i:03d}'" for i in range(10))
+    assert text.count(f"j.slot BETWEEN 0 AND CASE WHEN left(b.scenario_ids->>0,5) IN ({pilot_names}) THEN 19 ELSE 1 END")==2
+    assert "cardinality(observed)<>130" in text
+    assert "scope_sha256=ANY(next_scopes))<>2160" in text

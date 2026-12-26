@@ -56,6 +56,9 @@ def correction_scenario(builders, source):
     if spec["task"] in ("P12", "P13", "P14", "P15"):
         from lab_arena.collection_v4 import enable_chains
         enable_chains(builders, spec["task"])
+    elif spec["task"] in ("P16", "P17", "P18", "P19"):
+        from lab_arena.collection_v5 import enable_frontier_v5
+        enable_frontier_v5(builders, spec["task"])
     task = builders.build(
         spec["task"], spec["seed"], spec.get("shape"), spec.get("product")
     )

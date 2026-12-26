@@ -132,7 +132,7 @@ def test_public_benchmark_returns_all_twenty_and_nullable_baseline_scores():
     service = ArenaService.__new__(ArenaService)
     service._round = lambda _: row
     service._public_icp_disclosure = lambda _: disclosure
-    service.benchmark_icps = lambda _: [
+    service._benchmark_icps_from_row = lambda _round_id, _row: [
         {"icp_id": f"icp-{position}", "prompt": f"PROMPT-{position:02d}!"}
         for position in range(20)
     ]

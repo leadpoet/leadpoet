@@ -91,7 +91,7 @@ def test_delayed_cancelled_round_reveals_only_its_committed_benchmark():
     service._round = lambda _round_id: row
     service._store = SimpleNamespace(list_runs=lambda *_args, **_kwargs: [])
     service._clock = lambda: PUBLIC_AT
-    service.benchmark_icps = lambda _round_id: [
+    service._benchmark_icps_from_row = lambda _round_id, _row: [
         {"icp_id": "icp-%02d" % position}
         for position in range(contracts.BENCHMARK_ICP_COUNT)
     ]
@@ -355,7 +355,7 @@ def test_cutoff_policy_is_consistent_across_service_round_bank_and_source_endpoi
     service._objects = objects
     service._clock = lambda: CUTOFF
     service.completed_submission_scores = lambda _round: {}
-    service.benchmark_icps = lambda _round_id: [
+    service._benchmark_icps_from_row = lambda _round_id, _row: [
         {"icp_id": "icp-%02d" % position}
         for position in range(contracts.BENCHMARK_ICP_COUNT)
     ]

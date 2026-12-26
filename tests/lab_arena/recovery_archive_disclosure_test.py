@@ -46,8 +46,10 @@ def _service(*, status="cancelled", mode="live", reason="capacity:stage1:20",
             "icps": [{"icp_id": "icp-%02d" % n} for n in range(20)],
         }).encode()
 
+    round_reads = []
     service = object.__new__(ArenaService)
-    service._round = lambda _round_id: row
+    service._round = lambda round_id: (round_reads.append(round_id), row)[1]
+    service._round_reads = round_reads
     service._store = SimpleNamespace()
     service._objects = SimpleNamespace(get=get)
     service._clock = lambda: PUBLIC_AT
@@ -63,6 +65,20 @@ def test_real_round_benchmark_disclosure_remains_available(mode, status):
 
     assert len(result["icps"]) == 20
     assert reads == [row["benchmark_ref"]]
+    assert service._round_reads == [ROUND_ID]
+    assert json.dumps(result, sort_keys=True, separators=(",", ":")).encode() == json.dumps({
+        "round_id": ROUND_ID,
+        "icps": [
+            {"icp_id": "icp-%02d" % position, "icp_position": position, "baseline_score": None}
+            for position in range(20)
+        ],
+        "icp_set_date": "2026-09-12",
+        "public_at": "2026-09-13T00:00:00Z",
+        "public_icp_count": 20,
+        "benchmark_icp_count": 20,
+        "private_icp_count": 0,
+        "disclosure_policy": icp_disclosure.CUTOFF_PUBLIC_POLICY,
+    }, sort_keys=True, separators=(",", ":")).encode()
 
 
 @pytest.mark.parametrize("mode", ["live", "shadow"])

@@ -5,6 +5,7 @@
 It reads start time, finish time, reservation and bill for each real start. It then asks who would
 have paid under the live order and under each alternative, if a second billing account had held a
 given amount. It also counts the starts that fail when the main account stops, before anyone notices.
+Only priced OpenRouter calls count as bills. Unpriced calls keep their reserved amounts in the replay.
 A payer here is a billing account. More keys on one account add no money and no turns.
 """
 import argparse
@@ -15,9 +16,17 @@ import json
 READ = """
 SELECT (extract(epoch FROM j.created_at)*1000)::bigint,
        (extract(epoch FROM coalesce(j.finished_at,j.lease_expires_at,j.created_at))*1000)::bigint,
-       j.budget_microusd::bigint, coalesce(j.price_microusd,0)::bigint,
-       dense_rank() OVER (ORDER BY c.account)::integer, c.account IS NOT NULL
+       j.budget_microusd::bigint, usage.billed,
+       dense_rank() OVER (ORDER BY c.account)::integer, c.account IS NOT NULL, usage.held
 FROM public.collection_jobs j LEFT JOIN public.collection_provider_credit c ON c.key_id=j.openrouter_key_id
+-- Job price is a reward target. One start can include several calls, an interruption or a second payer.
+CROSS JOIN LATERAL (
+    SELECT coalesce(sum(r.cost_microusd), 0)::bigint AS billed,
+           coalesce(sum(a.reserved_microusd) FILTER (WHERE r.cost_microusd IS NULL), 0)::bigint AS held
+    FROM public.collection_calls a
+    LEFT JOIN public.collection_call_receipts r USING (job_id, request_id)
+    WHERE a.job_id=j.job_id AND a.key_id=j.openrouter_key_id AND a.provider='openrouter'
+) usage
 WHERE j.mode='live' AND j.network='finney' AND j.netuid=71 AND j.openrouter_key_id IS NOT NULL
   AND j.created_at>=statement_timestamp()-make_interval(days=>%s)
 ORDER BY j.created_at,j.job_id
@@ -71,7 +80,7 @@ def peak_reserved(starts):
 
 
 def report(rows, second_usd, main_usd=1000):
-    starts = [tuple(map(int, r[:4])) for r in rows]
+    starts = [(r[0], r[1], r[2], r[3] + r[6]) for r in rows]
     if not starts:
         return {"starts": 0}
     accounts = {}
@@ -81,7 +90,8 @@ def report(rows, second_usd, main_usd=1000):
     middle = starts[len(starts) // 2][0]
     out = {"starts": len(starts), "accounts": len(accounts),
            "top_account_share": round(max(accounts.values()) / sum(accounts.values()), 4) if accounts else None,
-           "billed_usd": round(sum(s[3] for s in starts) / 1e6, 2),
+           "billed_usd": round(sum(r[3] for r in rows) / 1e6, 6),
+           "unpriced_reserved_usd": round(sum(r[6] for r in rows) / 1e6, 6),
            "peak_reserved_usd": round(peak_reserved(starts) / 1e6, 2), "second_account": {}, "outage": {}}
     rules = ("room", "turns", 0.6, 0.8)
     for usd in second_usd:

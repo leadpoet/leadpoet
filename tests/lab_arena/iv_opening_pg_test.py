@@ -120,7 +120,7 @@ def check_iv_after_canary(p, claim, settle):
                 return cur.fetchone()[0]
 
     migrate(registration)
-    migrate(OPEN)
+    migrate((SCRIPTS / "1205-open-iv000-intervention.sql").read_text())
     with pytest.raises(p.driver.Error, match="approved original activity"):
         migrate(release)
     assert window(0, "canary", True)["changed_count"] == 2

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from psycopg2.extras import Json
 
-from scripts.collection_export_index import read_index_bytes
+from scripts.collection_export_index import read_release_offers
 from scripts.collection_review import read_file
 
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
@@ -217,10 +217,9 @@ def _released_mistakes(packs, export_root):
     pointer = json.loads(read_file(export_root / "current.json"))["snapshot"]
     if not programs.SHA.fullmatch("sha256:" + pointer):
         raise ValueError("invalid export pointer")
-    raw = read_index_bytes(export_root / "snapshots" / (pointer + ".json"))
-    if sha256(raw).hexdigest() != pointer:
-        raise ValueError("correction export index changed")
-    offers = json.loads(raw)["offers"]
+    offers = read_release_offers(
+        export_root / "snapshots" / (pointer + ".json"), pointer, mismatch="correction export index changed"
+    )
     return {decision for batch, doc in packs.items() for sid, decision in doc.get("mistakes", {}).items()
             if (group := offers.get(batch, {}).get(sid, {})).get("file")
             and not group.get("training_exclusion") and group.get("inkling_decision_sha256") == decision

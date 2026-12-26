@@ -1849,3 +1849,31 @@ def test_held_split_checks_read_members_in_order_and_stop_at_the_first_retry(lab
     assert failing not in reads
     assert reads.count(split("c", "split.json")) == 1 and split("c", "split-stamp.json") not in reads
     assert reads.count(split("e", "split.json")) == 1 and reads.count(split("f", "split-stamp.json")) == 1
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_release_decisions_keep_eligibility_but_drop_private_member_ledgers(tmp_path, encoding):
+    from scripts import collection_export_index as index
+
+    members = {"run": {"state": "billing_pending", "evidence_sha256": "a" * 64}}
+    groups = {
+        "P7-s1": {"released": ["run"], "file": "archive.zip", "diagnostic_runs": {"run": "held"},
+                  "training_exclusion": "excluded", "inkling_pair_runs": ["run"]},
+        "P7-s2": {"queued": True},
+        "P7-s3": {"held": {"run": "incomplete"}},
+    }
+    full = {sid: dict(group, members=members) for sid, group in groups.items()}
+    blob = json.dumps({"offers": {"batch": full}}).encode(encoding)
+    path = tmp_path / "index.json"
+    path.write_bytes(blob)
+    path.chmod(0o600)
+    digest = sha256(blob).hexdigest()
+    assert index.read_release_offers(path, digest) == {"batch": groups}
+    assert json.loads(index.read_index_bytes(path))["offers"]["batch"] == full
+
+    path.write_bytes(b"{")
+    with pytest.raises(ValueError, match="index changed"):
+        index.read_release_offers(path, digest)
+    path.chmod(0o644)
+    with pytest.raises(ValueError, match="private file"):
+        index.read_release_offers(path, digest)

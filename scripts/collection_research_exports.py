@@ -41,10 +41,28 @@ def _read_index(path):
     return index
 
 
+def _write_fields(stream, fields, encode, *, split=()):
+    """Encode jobs individually so the fast encoder never needs the entire index."""
+    stream.write("{")
+    for i, key in enumerate(sorted(fields)):
+        if not isinstance(key, str):
+            raise TypeError("research index keys must be strings")
+        if i:
+            stream.write(",")
+        stream.write(encode(key))
+        stream.write(":")
+        if key in split:
+            _write_fields(stream, fields[key], encode)
+        else:
+            stream.write(encode(fields[key]))
+    stream.write("}")
+
+
 def _write_index(path, index):
     with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".index-", delete=False) as stream:
         try:
-            json.dump(index, stream, sort_keys=True, indent=1)
+            encode = json.JSONEncoder(sort_keys=True, separators=(",", ":")).encode
+            _write_fields(stream, index, encode, split=("jobs", "errors"))
             stream.flush()
             os.fsync(stream.fileno())
         except BaseException:

@@ -1,11 +1,15 @@
 """Recompute the full TC inventory from the exact disabled registration, without any private requests."""
+from contextlib import closing
 from hashlib import sha256
 import json
 from pathlib import Path
 
+import pytest
+
 from scripts.collection_queue_receipts import prepare
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+SIGNED = "9079de23bd66567a010c89e5431a40ca59e7cae8137a20a45f6f504dd847f26d"
 
 
 def test_tc000_opens_only_the_original_pair():
@@ -47,3 +51,101 @@ def test_tc000_opens_only_the_original_pair():
                   "arena_ops.priority_audit", "public.collection_standing_route_slots",
                   "public.collection_governed_claim_v1", "public.collection_consume_evaluation_request_v2"):
         assert proof in guards and proof in registration.decode()
+
+
+def test_tc_pilot_continuation_is_exactly_28_unselected_originals():
+    registration = (SCRIPTS / "1236-register-muse-counteroffer-disabled.sql").read_bytes()
+    review = registration.split(b"$pins$")[1]
+    rows = json.loads(review)["batches"]
+    sql = (SCRIPTS / "1244-tc-pilot-after-opening.sql").read_text()
+    assert sha256(registration).hexdigest() in sql and sha256(review).hexdigest() in sql
+    assert "ad53d5db00f99bc82a27a410dccf3fe5216000d9b3c883ad1d198d38aa9e772d" in sql
+
+    def scopes(name):
+        body = sql.split(f"{name}_scopes constant text[] := ARRAY[")[1].split("];")[0]
+        return [x.strip().strip("'") for x in body.split(",")]
+
+    assert scopes("prior") == [rows[0]["canary"]["scope_sha256"]]
+    expected = [rows[0]["held"]] + [r["canary"] for r in rows[1:6]]
+    assert scopes("next") == [w["scope_sha256"] for w in expected]
+    assert sum(w["slot_count"] for w in expected) == 28
+    assert sum(w["max_spend_microusd"] for w in expected) == 630000
+    assert sql.count(SIGNED) == 1 and "signed_jobs<>2 OR signed_slots<>2 OR generations<>2" in sql
+    assert "verified_provider constant bigint := 4648;" in sql
+    assert "verified_target constant bigint := 6043;" in sql
+
+
+def check_tc_pilot(p, claim, settle, ledger_fingerprints):
+    """Run after the other native releases on the disposable migration ledger."""
+    registration = (SCRIPTS / "1236-register-muse-counteroffer-disabled.sql").read_text()
+    plan = json.loads(registration.split("$pins$")[1])
+    rows = plan["batches"]
+    release = (SCRIPTS / "1244-tc-pilot-after-opening.sql").read_text()
+
+    def migrate(sql):
+        with closing(p.driver.connect(**p.dsn)) as db, db.cursor() as cur:
+            db.autocommit = True
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(sql)
+
+    def window(i, phase, apply=False):
+        b = rows[i]
+        w = b[phase]
+        start, stop = w["start"], w["stop"]
+        doc, summary = prepare(f"base-skills-muse-{b['prefix'].lower()}-{start}-{stop}", [
+            [b["batch"], slot, f"{b['prefix']}-s{slot+1}", b["model"], 1, 22500]
+            for slot in range(start, stop)])
+        assert summary["scope_sha256"] == w["scope_sha256"]
+        with closing(p.driver.connect(**p.dsn)) as db, db, db.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,%s)",
+                        (json.dumps(doc, indent=2, sort_keys=True) + "\n", apply))
+            return cur.fetchone()[0]
+
+    migrate(registration)
+    with pytest.raises(p.driver.Error, match="TC original scopes"):
+        migrate(release)
+    migrate((SCRIPTS / "1237-open-tc000-counteroffer.sql").read_text())
+    assert window(0, "canary", True)["changed_count"] == 2
+    first = rows[0]
+    bid, model = first["batch"], first["model"]
+    for slot in range(2):
+        with pytest.raises(p.driver.Error, match="approved original activity"):
+            migrate(release)
+        job = claim(bid, plan["source"], [f"TC000-s{i+1}" for i in range(20)], [model]*20,
+                    {model: 22500}, {model: first["route"]}, model)
+        assert job["slot"] == slot and job["attempt"] == 1
+        settle(job, first["route"], f"tc-opening-{slot}", roster=bid,
+               other_roster=rows[1]["batch"], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="TC signed evidence"):
+        migrate(release)
+    # The simulated ledger has its own receipt signatures and two 40-micro-USD bills.
+    values = p.sql("SELECT jsonb_agg(d.receipt::text ORDER BY j.slot) FROM public.collection_jobs j "
+                   "JOIN public.collection_vault_dispatches d USING(job_id) WHERE j.batch_id=%s",
+                   (bid,), owner=True)
+    pin = sha256(",".join(sha256(v.encode()).hexdigest() for v in values).encode()).hexdigest()
+    fixture = release.replace(SIGNED, pin)
+    with pytest.raises(p.driver.Error, match="TC signed evidence"):
+        migrate(fixture)
+    fixture = fixture.replace("bigint := 4648;", "bigint := 80;").replace("bigint := 6043;", "bigint := 104;")
+    ledger = ledger_fingerprints(p)
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    expected = p.sql(grants, owner=True)
+    for item in [first["held"]] + [r["canary"] for r in rows[1:6]]:
+        expected[item["scope_sha256"]]["enabled"] = True
+    for _ in range(2):
+        migrate(fixture)
+        assert p.sql(grants, owner=True) == expected
+    assert ledger_fingerprints(p) == ledger
+    assert window(0, "held")["action_counts"] == {"add": 18}
+    for i in range(1, 6):
+        assert window(i, "canary")["action_counts"] == {"add": 2}
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            window(i, "held")
+    for i in (6, 65):
+        for part in ("canary", "held"):
+            with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                window(i, part)
+    assert window(0, "held", True)["changed_count"] == 18
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(fixture)

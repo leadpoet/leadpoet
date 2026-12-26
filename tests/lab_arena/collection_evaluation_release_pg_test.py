@@ -7241,6 +7241,8 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
                  (partner_ids,), owner=True) == 10
     _check_investigation_continuation(p, claim_eval, settle_eval)
+    from tests.test_tc_opening import check_tc_pilot
+    check_tc_pilot(p, claim_eval, settle_eval, _ledger_fingerprints)
 
 
 def _check_paired_opening(p, claim_eval, settle_eval, *, study):

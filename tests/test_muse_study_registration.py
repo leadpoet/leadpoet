@@ -170,3 +170,7 @@ def test_committed_muse_scopes_are_disabled(migration, stem, waves):
                 assert spec.batch_id == row["batch"]
                 assert collection_scorecard.plan(spec, start)["scope_sha256"] == w["scope_sha256"]
     assert len(grants) == 2 * waves and len(jobs) == count
+
+
+def test_exact_contract_roster_is_registration_only():
+    test_committed_muse_scopes_are_disabled(1238, "CL", 30)

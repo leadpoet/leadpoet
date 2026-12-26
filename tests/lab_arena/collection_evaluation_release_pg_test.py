@@ -8058,6 +8058,20 @@ def _check_disabled_muse_studies(p):
         assert _ledger_fingerprints(p) == ledger
         old = new
 
+    # Apply the exact contract inventory in the migrated disposable ledger.
+    sql = (Path(__file__).resolve().parents[2] / "scripts/1238-register-muse-contract-disabled.sql").read_text()
+    batches = json.loads(sql.split("$pins$")[1])["batches"]
+    assert len(batches) == 30
+    migrate(sql)
+    migrate(sql)
+    after = p.sql(grants, owner=True)
+    assert {k: after[k] for k in old} == old
+    scopes = {b[k]["scope_sha256"] for b in batches for k in ("canary", "held")}
+    assert len(scopes) == 60 and after.keys() - old.keys() == scopes
+    assert not any(after[k]["enabled"] for k in scopes)
+    assert all(state(p, b["batch"], registration.MODEL)["eligible_slots"] == [] for b in batches)
+    assert _ledger_fingerprints(p) == ledger
+
     _check_investigation_opening(p, migrate, grants)
 
 

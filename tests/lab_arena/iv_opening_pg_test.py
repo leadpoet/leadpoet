@@ -156,3 +156,40 @@ def check_iv_after_canary(p, claim, settle):
     assert window(0, "held", True)["changed_count"] == 18
     with pytest.raises(p.driver.Error, match="approved original activity"):
         migrate(fixture)
+    # Advance only after all thirty signed fixture originals. The real
+    # commitments must reject these independently generated receipts.
+    tail = (SCRIPTS / "1214-iv-complete-excluded-pilot.sql").read_text()
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(tail)
+    for i, row in enumerate(batches[:6]):
+        if i:
+            assert window(i, "canary", True)["changed_count"] == 2
+        for j in (range(2, 20) if i == 0 else range(2)):
+            job = claim(row["batch"], plan["source"], [row["prefix"]+f"-s{k+1}" for k in range(20)],
+                        [model]*20, {model:22500}, {model:row["route"]}, model)
+            assert (job["slot"], job["attempt"]) == (j, 1)
+            settle(job, row["route"], f"iv-pilot-{i}-{j}", roster=row["batch"],
+                   other_roster=batches[7]["batch"], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(tail)
+    values = p.sql('SELECT jsonb_agg(d.receipt::text ORDER BY j.batch_id COLLATE "C", j.slot) '
+                   'FROM public.collection_jobs j JOIN public.collection_vault_dispatches d USING(job_id) '
+                   'WHERE j.batch_id=ANY(%s)', ([b["batch"] for b in batches[:6]],), owner=True)
+    assert len(values) == 30
+    pin = sha256(",".join(sha256(x.encode()).hexdigest() for x in values).encode()).hexdigest()
+    fixture = tail.replace("531f685116182835e8a2eefc3e1cac0bca04f430fada005d6f237430f5a36c6e", pin)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(fixture)
+    fixture = fixture.replace("bigint := 42426;", "bigint := 1200;")
+    fixture = fixture.replace("bigint := 55167;", "bigint := 1560;")
+    migrate(fixture)
+    migrate(fixture)
+    for i in range(1, 6):
+        assert window(i, "held")["action_counts"] == {"add": 18}
+    for i in (6, 95):
+        for part in ("canary", "held"):
+            with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                window(i, part)
+    assert window(1, "held", True)["changed_count"] == 18
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(fixture)

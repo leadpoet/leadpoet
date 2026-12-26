@@ -88,6 +88,40 @@ def test_newer_publication_does_not_shift_continuation():
     assert not {s['submission_id'] for s in page['submissions']} & {s['submission_id'] for s in second['submissions']}
 
 
+def test_resume_round_precedes_older_page_reads_for_small_and_default_limits():
+    service, calls, rows = fixture(2)
+
+    def add_latest_round_entrants(rows):
+        for row in rows:
+            participants = row['publication_doc']['participants']
+            rankings = row['publication_doc']['final_ranking']
+            for index in range(3, 9):
+                submission_id = f"{row['round_id'].replace('round-', 'day')}-miner{index}"
+                participants.append({'submission_id': submission_id, 'miner_hotkey': f'5Miner{index}'})
+                rankings.append({'submission_id': submission_id, 'final_score': index})
+
+    add_latest_round_entrants(rows)
+    state = [_timestamp(rows[0]['created_at']), rows[0]['round_id'], 'day2-miner8', '', '']
+    cursor = base64.urlsafe_b64encode(json.dumps(state).encode()).decode().rstrip('=')
+    page = history_snapshot(service, cursor=cursor, limit=2)
+
+    expected_state = [_timestamp(rows[0]['created_at']), rows[0]['round_id'], 'day2-miner6', '', '']
+    expected_cursor = base64.urlsafe_b64encode(json.dumps(expected_state).encode()).decode().rstrip('=')
+    assert [item['submission_id'] for item in page['submissions']] == ['day2-miner7', 'day2-miner6']
+    assert page['next_cursor'] == expected_cursor
+    assert not calls
+
+    default_service, default_calls, default_rows = fixture(2)
+    add_latest_round_entrants(default_rows)
+    default_page = history_snapshot(default_service, cursor=cursor)
+    assert [item['submission_id'] for item in default_page['submissions']] == [
+        *[f'day2-miner{i}' for i in range(7, -1, -1)],
+        *[f'day1-miner{i}' for i in range(8, -1, -1)],
+    ]
+    assert default_page['next_cursor'] is None
+    assert len(default_calls) == 1 and default_calls[0]['limit'] == 25
+
+
 def test_pinned_history_and_invalid_cursor():
     service, calls, rows = fixture()
     service._config.pinned_round_id = 'round-2'

@@ -77,6 +77,36 @@ def install(source, inputs, roster=cards):
     roster.installed(inputs)
 
 
+def stage_base_skills(argv):
+    """Publish only named sibling offers after one live check of their complete inputs and wires."""
+    from scripts.collection_evaluation_readiness import INPUTS, OFFERS, _rosters, host_guard
+    from scripts.collection_review import read_file
+    from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
+
+    parser = argparse.ArgumentParser(description=stage_base_skills.__doc__)
+    parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--inputs", type=Path, required=True)
+    parser.add_argument("--batch", nargs=2, action="append", required=True, metavar=("ROSTER", "BATCH"))
+    args = parser.parse_args(argv)
+    if args.directory.resolve() != OFFERS.resolve() or args.inputs.resolve() != INPUTS.resolve():
+        raise ValueError("grouped staging requires the live offers and input directories")
+    batches = [batch for _, batch in args.batch]
+    rosters = {r.batch_id(): r for r in _rosters(batches)}
+    if any(rosters[batch].ID != name for name, batch in args.batch):
+        raise ValueError("wrong base-skill roster for batch")
+    with host_guard(batches, staged=False), lock_pool_directory(OFFERS):
+        # Reject conflicting offers before publishing the first sibling. A retry
+        # after an interrupted write still checks the full group and each file.
+        for batch in batches:
+            path = OFFERS / (batch + ".json")
+            if path.exists() or path.is_symlink():
+                rosters[batch].load(json.loads(read_file(path)))
+        for batch in batches:
+            store_private_json(OFFERS / (batch + ".json"), rosters[batch].manifest())
+    print(json.dumps({"batches": batches, "staged": True}, sort_keys=True))
+    return 0
+
+
 def cli(argv=None, *, roster=cards):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)

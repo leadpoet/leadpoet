@@ -234,3 +234,70 @@ def test_one_isolated_reader_checks_all_manifests_in_order(monkeypatch):
         with pytest.raises(ValueError, match="watch-runner") as exc:
             operator._check_export_readers(offers, manifests[:-1]+[bad])
         assert "private-input" not in str(exc.value)
+
+
+def test_stage_only_exact_sibling_rosters_under_one_live_guard(tmp_path, monkeypatch, capsys):
+    import fcntl
+    from pathlib import Path
+    from scripts import collection_scorecard as operator, prepare_collection_experiment as prepare
+
+    offers = tmp_path / "pilot/paid/offers"
+    inputs = tmp_path / "pilot/paid/experiment-inputs"
+    rosters = FRAGMENT_ROSTERS[:2]
+    batches = [r.batch_id() for r in rosters]
+    for module in (operator, readiness):
+        monkeypatch.setattr(module, "_COLLECTION", tmp_path)
+    monkeypatch.setattr(readiness, "OFFERS", offers)
+    monkeypatch.setattr(readiness, "INPUTS", inputs)
+    monkeypatch.setattr(readiness, "CONFIG", tmp_path)
+    monkeypatch.setattr(readiness, "PYTHON", sys.executable)
+    locks = [tmp_path / name for name in ("gateway-restart.lock", "watch-runtime-deployment.lock")]
+    for lock in locks:
+        lock.touch()
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "watch-runner").symlink_to(root, target_is_directory=True)
+    probes = []
+    def live_release():
+        probes.append(root)
+        return root, "a" * 40
+
+    monkeypatch.setattr(readiness, "_live_release", live_release)
+    monkeypatch.setattr(Roster, "installed", lambda r, _: [{"request": {"max_tokens": r.MAX_TOKENS}}] * r.COUNT)
+    store = prepare.store_private_json
+
+    def checked_store(path, raw):
+        for lock in locks:
+            with lock.open("rb") as f, pytest.raises(BlockingIOError):
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return store(path, raw)
+
+    monkeypatch.setattr(prepare, "store_private_json", checked_store)
+    command = ["stage-base-skills", "--directory", str(offers), "--inputs", str(inputs)]
+    for roster in rosters:
+        command.extend(["--batch", roster.ID, roster.batch_id()])
+    for invalid in (command[:-1] + [batches[0]], command + command[-3:],
+                    command + ["--directory", str(tmp_path)], command + ["--inputs", str(tmp_path)],
+                    command[:-2] + ["base-skills-unknown", batches[1]]):
+        with pytest.raises(ValueError):
+            prepare.main(invalid)
+    assert not probes
+    with locks[1].open("rb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        with pytest.raises(readiness.DeploymentInProgress):
+            prepare.main(command)
+    assert not list(offers.glob("*.json"))
+    assert prepare.main(command) == 0
+    assert probes == [root]
+    result = json.loads(capsys.readouterr().out)
+    assert result["batches"] == batches
+    for r in rosters:
+        path = offers / (r.batch_id() + ".json")
+        assert json.loads(path.read_bytes()) == r.manifest() and path.stat().st_mode & 0o077 == 0
+    assert prepare.main(command) == 0
+    assert probes == [root, root]  # Existing files still need a fresh launch check.
+    first, last = (offers / (batch + ".json") for batch in batches)
+    first.unlink()
+    last.write_bytes(json.dumps(rosters[0].manifest()).encode())
+    with pytest.raises(ValueError, match="frozen roster"):
+        prepare.main(command)
+    assert not first.exists() and json.loads(last.read_bytes()) == rosters[0].manifest()

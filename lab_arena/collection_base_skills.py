@@ -1171,3 +1171,13 @@ MUSE_EO_ROSTERS = muse_study_rosters(
 ROSTERS += MUSE_EO_ROSTERS
 
 MUSE_STUDIES = MUSE_IS_ROSTERS + MUSE_IV_ROSTERS + MUSE_SP_ROSTERS + MUSE_EO_ROSTERS
+
+
+# Poet 907. Recognition only. Activation requires a separate approved window.
+MUSE_CL_SOURCE = "550c40c6083b0065059005cc69735e53f9ecd516"
+MUSE_CL_PIN = "70b00f574ecf44339d1a33d5f8cb78091e7db7cb891f77665128dfd0fe8d544f"
+MUSE_CL_FILE = FACILITY_FILE.with_name("muse-cl-907-rosters.json")
+MUSE_CL_ROSTERS = muse_study_rosters(
+    MUSE_CL_FILE, ROSTERS, stem="CL", source=MUSE_CL_SOURCE, pin=MUSE_CL_PIN, count=600)
+ROSTERS += MUSE_CL_ROSTERS
+MUSE_STUDIES += MUSE_CL_ROSTERS

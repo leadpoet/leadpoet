@@ -505,6 +505,9 @@ def _installed_private_inventory():
     if suffix:
         end = len(skills.ROSTERS) - len(skills.SALES_POLICY_ROSTERS) - len(skills.SALES_SOURCE_ROSTERS) - len(skills.MUSE_STUDIES)
         assert skills.ROSTERS[end-len(suffix):end] == suffix
+    assert len(skills.MUSE_CL_ROSTERS) in (0, 30)
+    assert all(r.prefix == f"CL{i:03d}" and r.SOURCE == skills.MUSE_CL_SOURCE
+               for i, r in enumerate(skills.MUSE_CL_ROSTERS))
     assert len(skills.MUSE_IS_ROSTERS) in (0, 128)
     assert len(skills.MUSE_IV_ROSTERS) in (0, 96)
     assert len(skills.MUSE_SP_ROSTERS) in (0, 128)
@@ -1237,7 +1240,7 @@ def test_sales_policy_roster_is_exact_and_disjoint():
     from scripts.collection_scorecard import plan, windows
 
     (roster,) = skills.SALES_POLICY_ROSTERS
-    assert skills.ROSTERS[-2] is roster
+    assert skills.ROSTERS[-2-len(skills.MUSE_STUDIES)] is roster
     assert (roster.ID, roster.prefix, roster.COUNT, roster.CAP_MICROUSD) == (
         "base-skills-mini-sales-policy-1-a135", "MSP1", 10, 5000)
     assert roster.MODEL == skills.ranked.MINI

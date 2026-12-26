@@ -17,18 +17,50 @@ if str(ROOT) not in sys.path:
 
 from lab_arena.training_reader import _ledger, export_run
 
+_JSON_LIST_BATCH_SIZE = 32
+
+
+def _canonical_chunks(document):
+    """Encode native top-level lists in batches using the canonical encoder."""
+    from lab_arena.contracts import canonical_json
+
+    # JSON supports non-string keys, whose ordering and conversion belong to
+    # the canonical encoder. Keep its behavior for non-native documents too.
+    if type(document) is not dict or any(type(key) is not str for key in document):
+        yield canonical_json(document)
+        return
+    yield "{"
+    for index, key in enumerate(sorted(document)):
+        if index:
+            yield ","
+        yield canonical_json(key)
+        yield ":"
+        value = document[key]
+        if type(value) is not list:
+            yield canonical_json(value)
+            continue
+        yield "["
+        for start in range(0, len(value), _JSON_LIST_BATCH_SIZE):
+            if start:
+                yield ","
+            # Encode each row once, while avoiding the per-token Python
+            # encoder overhead of json.dump on schema-heavy histories.
+            yield canonical_json(value[start:start + _JSON_LIST_BATCH_SIZE])[1:-1]
+        yield "]"
+    yield "}"
+
 
 def write_private(path: Path, document: dict) -> None:
     """Create a new mode-0600 file; do not overwrite prior artifacts or links."""
-    from lab_arena.contracts import canonical_json
-
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(path, flags, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(canonical_json(document) + "\n")
+            for chunk in _canonical_chunks(document):
+                stream.write(chunk)
+            stream.write("\n")
     except BaseException:
         path.unlink(missing_ok=True)
         raise

@@ -8,6 +8,7 @@ import json
 from lab_arena import broker, ranked_campaign as ranked
 from lab_arena.collection_pool import job_reward_rate
 from lab_arena.collection_prices import SALES_SOL_ROUTES
+from lab_arena.collection_sales_studies import STUDIES
 from lead_order_vault import trust, vault
 from lead_order_vault.envelope import RECEIPT_SCHEMA
 
@@ -154,7 +155,9 @@ def _body(arm, messages, turn, index):
     else:
         _require(model not in LOW_REASONING_ARMS, "sales reasoning drift")
     vault.check_evaluation_body(body, len(ranked.wire_bytes(body)))
-    _require(broker.bounded_input_tokens(body) <= 6144 + index * 8192, "sales history exceeds reservation")
+    # A later study may pin a larger first request. Its own per-turn price caps then cover it.
+    allowance = arm.get("input_bytes", 6144)
+    _require(broker.bounded_input_tokens(body) <= allowance + index * 8192, "sales history exceeds reservation")
     return body
 
 
@@ -208,7 +211,7 @@ class SalesWorkflows:
     def __init__(self, templates, design):
         self._binding = sha256(templates).hexdigest(), sha256(design).hexdigest()
         _require(
-            self._binding in ((TEMPLATES, DESIGN), CORRECTED, *ARMS.values()),
+            self._binding in ((TEMPLATES, DESIGN), CORRECTED, *ARMS.values(), *map(_pins, STUDIES)),
             "sales study differs",
         )
         data, plan = _parse(templates), _parse(design)
@@ -221,7 +224,15 @@ class SalesWorkflows:
         }
         arm = next((model for model, pins in ARMS.items() if pins == self._binding), None)
         _require(arm is None or set(self._arms) == set(data["assignments"]) == {arm}, "sales arm differs")
-        _require(len(self._positions) == (6000 if arm is None else 1000), "sales assignment collision")
+        self._study = next((name for name in STUDIES if _pins(name) == self._binding), None)
+        count = 6000 if arm is None else 1000
+        if self._study is not None:
+            matched = STUDIES[self._study]
+            _require(set(self._arms) == set(data["assignments"]) == set(matched["models"])
+                     and {len(keys) for keys in data["assignments"].values()} == {len(self._cases)},
+                     "sales study models or cases differ")
+            count = sum(matched["batches"].values())
+        _require(len(self._positions) == count, "sales assignment collision")
         first = [
             "sha256:"
             + ranked.digest(
@@ -293,7 +304,8 @@ class SalesWorkflows:
             case = self._cases[i]
             group = case["wave"], len(case["turns"]), model
             slots = groups.setdefault(group, [])
-            scenario = f"Sales1000w{group[0]}d{group[1]}-s{len(slots)+1}"
+            prefix = "Sales1000" if self._study is None else STUDIES[self._study]["prefix"]
+            scenario = f"{prefix}w{group[0]}d{group[1]}-s{len(slots)+1}"
             slots.append(dict(scenario_id=scenario, assignment=key))
         for (wave, depth, model), cases in sorted(groups.items()):
             arm = self._arms[model]
@@ -328,6 +340,9 @@ class SalesWorkflows:
             # The correction never creates an alternative identity for a pilot slot.
             if wave > 1 and self._binding == CORRECTED or self._binding in ARMS.values():
                 raw.update(source=CORRECTION_SOURCE, templates_sha256=self._binding[0], design_sha256=self._binding[1])
+            if self._study is not None:
+                raw.update(id=f"{self._study}-w{wave}-d{depth}-{model.split('/')[1]}", source=STUDIES[self._study]["source"],
+                           templates_sha256=self._binding[0], design_sha256=self._binding[1])
             yield raw
 
     def plan(self):
@@ -415,11 +430,20 @@ class SalesWorkflows:
 SCHEMA = "sales-1000-dev1"
 
 
+def _pins(study):
+    return STUDIES[study]["templates"], STUDIES[study]["design"]
+
+
 def arm_of(batches):
-    """The later arm that owns these batches, or None for the six matched models. Never mix them."""
+    """The later arm (its model) or matched study (its name) that owns these batches, or None for the six
+    matched models. Never mix them."""
     from lab_arena.collection_sales_index import LATER_ARMS
 
     batches = set(batches)
+    study = [name for name, pins in STUDIES.items() if batches & pins["batches"].keys()]
+    if study:
+        _require(batches <= STUDIES[study[0]]["batches"].keys(), "check each later sales study separately")
+        return study[0]
     owners = [model for model, pins in LATER_ARMS.items() if batches & pins.keys()]
     _require(not owners or batches <= LATER_ARMS[owners[0]].keys(), "check each later sales arm separately")
     return owners[0] if owners else None
@@ -428,6 +452,8 @@ def arm_of(batches):
 def _arm_folder(inputs, model):
     from pathlib import Path
 
+    if model in STUDIES:
+        return Path(inputs) / model
     return Path(inputs) / f"{SCHEMA}-{model.split('/')[1]}{ATTEMPTS.get(model, '')}"
 
 
@@ -439,9 +465,10 @@ def installed(inputs, arm=None):
         root = _arm_folder(inputs, arm)
         _require(not root.is_symlink(), "invalid sales arm path")
         study = SalesWorkflows(
-            read_file(root / "templates.json", maximum=4 << 20), read_file(root / "design.json", maximum=64 << 10)
+            read_file(root / "templates.json", maximum=(32 if arm in STUDIES else 4) << 20),
+            read_file(root / "design.json", maximum=64 << 10),
         )
-        _require(study._binding == ARMS[arm], "wrong sales arm for path")
+        _require(study._binding == (_pins(arm) if arm in STUDIES else ARMS[arm]), "wrong sales arm for path")
         return study
     # Separate immutable bundles. The corrected bundle must be published atomically.
     # Never fall back to an old prompt if a new bundle is incomplete or corrupt.
@@ -461,14 +488,18 @@ def gateway_claim(document):
     """Only consult the optional, pinned private study on its own exact opening message."""
     from scripts.collection_evaluation_readiness import INPUTS
 
-    arm = document["model"] if document["model"] in ARMS else None
-    if not (INPUTS / SCHEMA if arm is None else _arm_folder(INPUTS, arm)).is_dir():
-        return None
-    study = _gateway_study(INPUTS, arm)
-    assignment = study.openings.get((document["model"], document.get("initial_messages_sha256")))
-    return None if assignment is None else study.check_claim(assignment, document)
+    model = document["model"]
+    # One model can be in Sales 1000 and in later studies. Its exact opening message names the one it belongs to.
+    for arm in (model if model in ARMS else None, *(name for name in STUDIES if model in STUDIES[name]["models"])):
+        if not (INPUTS / SCHEMA if arm is None else _arm_folder(INPUTS, arm)).is_dir():
+            continue
+        study = _gateway_study(INPUTS, arm)
+        assignment = study.openings.get((model, document.get("initial_messages_sha256")))
+        if assignment is not None:
+            return study.check_claim(assignment, document)
+    return None
 
 
-@lru_cache(maxsize=1 + len(ARMS))
+@lru_cache(maxsize=1 + len(ARMS) + len(STUDIES))
 def _gateway_study(inputs, arm=None):
     return installed(inputs, arm)

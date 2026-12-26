@@ -23,11 +23,15 @@ ALICE, BASELINE = ["5" + letter * 47 for letter in "AB"]
 
 class CurrentTransport:
     def rpc(self, name, params):
+        self.rpc_calls.append((name, params))
+        if name == "collection_reward_start_v1":
+            return {"first_epoch": self.collection_start_epoch}
         assert name == "lab_arena_correction_reward_history_v1"
         return []
 
     def __init__(self, rows, *, full=False):
         self.rows, self.full, self.calls, self.returned = rows, full, [], []
+        self.rpc_calls, self.collection_start_epoch = [], None
 
     def select(self, table, **query):
         if table == "lab_arena_accepted_weight_states":
@@ -136,6 +140,123 @@ def test_current_response_matches_full_rows_and_preserves_signed_governing_basis
     reward_rows = candidate._store.published_reward_bases(mode="live", network_name="finney", netuid=71, public_only=True)
     assert reward_rows[0]["reward_basis_doc"] == published["reward_basis_doc"]
     assert reward_rows[0]["signing_key_doc"] == published["signing_key_doc"]
+
+
+def test_current_caches_positive_collection_epoch_for_same_or_newer_display_epoch():
+    service, transport = _service([], epoch=100)
+    service._config.collection_emission_valuation = object()
+    transport.collection_start_epoch = 100
+    current_epoch = [100]
+    service._config.chain.current_settlement_epoch = lambda: current_epoch[0]
+
+    first = service.public_current()
+    assert [name for name, _ in transport.rpc_calls] == ["collection_reward_start_v1"]
+
+    assert service.public_current() == first
+    assert [name for name, _ in transport.rpc_calls] == ["collection_reward_start_v1"]
+
+    current_epoch[0] = 101
+    second = service.public_current()
+    baseline, baseline_transport = _service([], epoch=101)
+    baseline._config.collection_emission_valuation = object()
+    baseline_transport.collection_start_epoch = 100
+    assert second == baseline.public_current()
+    assert [name for name, _ in transport.rpc_calls] == ["collection_reward_start_v1"]
+    assert first["reward_mode"] == "fixed_collection_quotes"
+
+
+def test_current_does_not_cache_false_or_backward_collection_epochs():
+    service, transport = _service([], epoch=99)
+    service._config.collection_emission_valuation = object()
+    transport.collection_start_epoch = 100
+    current_epoch = [99]
+    service._config.chain.current_settlement_epoch = lambda: current_epoch[0]
+
+    first_false = service.public_current()
+    second_false = service.public_current()
+    assert second_false == first_false
+    assert [name for name, _ in transport.rpc_calls].count("collection_reward_start_v1") == 2
+
+    current_epoch[0] = 100
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    assert [name for name, _ in transport.rpc_calls].count("collection_reward_start_v1") == 3
+
+    current_epoch[0] = 99
+    backward_false = service.public_current()
+    assert backward_false == first_false
+    assert service.public_current() == first_false
+    assert [name for name, _ in transport.rpc_calls].count("collection_reward_start_v1") == 5
+
+    current_epoch[0] = 100
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    assert [name for name, _ in transport.rpc_calls].count("collection_reward_start_v1") == 5
+
+
+def test_current_positive_backward_epoch_does_not_move_cached_bound_earlier():
+    service, transport = _service([], epoch=110)
+    service._config.collection_emission_valuation = object()
+    transport.collection_start_epoch = 110
+    current_epoch = [110]
+    service._config.chain.current_settlement_epoch = lambda: current_epoch[0]
+
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    transport.collection_start_epoch = 100  # An immutable earlier cutover was added.
+    current_epoch[0] = 100
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    assert [name for name, _ in transport.rpc_calls].count("collection_reward_start_v1") == 3
+
+    current_epoch[0] = 110
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    assert [name for name, _ in transport.rpc_calls].count("collection_reward_start_v1") == 3
+
+
+def test_current_positive_cutover_cache_is_bound_to_store_and_scope():
+    service, first_transport = _service([], epoch=100)
+    service._config.collection_emission_valuation = object()
+    first_transport.collection_start_epoch = 100
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+
+    service._config.collection_emission_valuation = object()
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    assert [name for name, _ in first_transport.rpc_calls].count("collection_reward_start_v1") == 2
+    service._config.mode = "shadow"
+    assert service.public_current().get("reward_mode") is None
+    service._config.mode = "live"
+    assert service.public_current()["reward_mode"] == "fixed_collection_quotes"
+    assert [name for name, _ in first_transport.rpc_calls].count("collection_reward_start_v1") == 2
+
+    replacement_transport = CurrentTransport([])
+    replacement_transport.collection_start_epoch = 200
+    service._store = ArenaStore(replacement_transport)
+    assert service.public_current().get("reward_mode") is None
+    assert [name for name, _ in replacement_transport.rpc_calls].count("collection_reward_start_v1") == 1
+
+    service._config.netuid = 72
+    assert service.public_current().get("reward_mode") is None
+    assert [name for name, _ in replacement_transport.rpc_calls].count("collection_reward_start_v1") == 1
+
+
+def test_current_null_epoch_and_cutover_lookup_failure_are_not_cached():
+    service, transport = _service([], epoch=None)
+    service._config.collection_emission_valuation = object()
+    assert service.public_current()["current_epoch"] is None
+    assert "collection_reward_start_v1" not in [name for name, _ in transport.rpc_calls]
+
+    failing, failing_transport = _service([], epoch=100)
+    failing._config.collection_emission_valuation = object()
+    calls = []
+
+    def fail_cutover(name, params):
+        calls.append((name, params))
+        raise RuntimeError("cutover unavailable")
+
+    failing_transport.rpc = fail_cutover
+    with pytest.raises(RuntimeError, match="cutover unavailable"):
+        failing.public_current()
+    with pytest.raises(RuntimeError, match="cutover unavailable"):
+        failing.public_current()
+    assert [name for name, _ in calls] == ["collection_reward_start_v1", "collection_reward_start_v1"]
 
 
 @pytest.mark.parametrize("baseline", [None, "", ALICE])

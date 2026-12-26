@@ -1,0 +1,49 @@
+"""Rebuild every EC window from the immutable disabled inventory. No private material."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def check_step(number, previous, pending, count, additions, cost, target, signed, proof):
+    registration, = SCRIPTS.glob("1240-*.sql")
+    raw = registration.read_bytes().split(b"$pins$")[1]
+    plan = json.loads(raw)
+    source, = SCRIPTS.glob(f"{number}-*.sql")
+    script = source.read_text()
+    assert f"-- Signed native export {proof}\n" in script
+    assert sha256(raw).hexdigest() in script and plan["source"] in script
+    rows = plan["batches"]
+    assert len(rows) == 130
+    for label, positions, n in (("prior", previous, count), ("next", pending, additions)):
+        segment = script.split(f"{label}_scopes constant text[] := ARRAY[", 1)[1].split("];", 1)[0]
+        expected = [rows[i][k] for i,k in positions]
+        assert re.findall(r"'([a-f0-9]{64})'", segment) == [s["scope_sha256"] for s in expected]
+        assert sum(s["slot_count"] for s in expected) == n
+    assert not set(previous).intersection(pending)
+    material = [f'{b["prefix"]}:{k}:{b[k]["scope_sha256"]}:{b[k]["slot_count"]}:{b[k]["max_spend_microusd"]}'
+                for b in rows for k in ("canary", "held")]
+    batches = [b["prefix"] + ":" + b["batch"] for b in rows]
+    for strings in (material,batches):
+        assert sha256("|".join(strings).encode()).hexdigest() in script
+    assert f"verified_receipts constant text := '{signed}'" in script
+    assert f"verified_provider constant bigint := {cost};" in script
+    assert f"verified_target constant bigint := {target};" in script
+    assert f"signed_jobs<>{count} OR signed_slots<>{count} OR generations<>{count}" in script
+    assert f"WHERE scope_sha256=ANY(next_scopes))<>{additions}" in script
+    reads, write = script.split("UPDATE arena_ops.approved_scopes")
+    assert "SET enabled=true WHERE scope_sha256=ANY(next_scopes) AND NOT enabled;" in write
+    for check in ("collection_evaluation_canary_complete_v1", "collection_verified_generator_bill_v1",
+                  "collection_standing_route_slots", "collection_selected_slots", "priority_audit",
+                  "collection_pool_target_v1", "signed_digest IS DISTINCT FROM verified_receipts",
+                  "provider_sum IS DISTINCT FROM verified_provider", "target_sum IS DISTINCT FROM verified_target"):
+        assert check in reads
+
+
+def test_second_window():
+    check_step(1246, [(0, "canary")], [(0, "held")] + [(n, "canary") for n in range(1,10)],
+               2, 36, 6435, 8367,
+               "d60d5534ee3d7197b163cc6f761d2b875f59bd2da0197ab21abceee49e2c023f",
+               "0f40d767077b23e051ee52db1d99b40b19529f72bccd12d550bca55b92cbb464")

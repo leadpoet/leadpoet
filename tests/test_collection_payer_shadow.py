@@ -46,9 +46,47 @@ def test_money_is_never_spent_twice():
 
 
 def test_report_counts_accounts_and_ignores_unknown_ones():
-    rows = [(*s, 1, True) for s in STARTS[:900]] + [(*s, 2, True) for s in STARTS[900:950]] + [
-        (*s, 3, False) for s in STARTS[950:]]
+    rows = [(*s, 1, True, 0) for s in STARTS[:900]] + [(*s, 2, True, 0) for s in STARTS[900:950]] + [
+        (*s, 3, False, 0) for s in STARTS[950:]]
     got = report(rows, [1])
     assert got["accounts"] == 2 and got["top_account_share"] == round(900 / 950, 4) and got["starts"] == 1000
     assert got["second_account"]["1"]["room"] == {"share": 0.0, "unserved": 0}
     assert report([], [1]) == {"starts": 0}
+
+
+def test_read_uses_openrouter_receipts_and_keeps_unpriced_calls_reserved():
+    from contextlib import closing
+
+    from scripts.collection_payer_shadow import READ
+    from tests.lab_arena.lab_arena_pg_harness import database_with_lab_arena_migration
+
+    with closing(database_with_lab_arena_migration(())) as fixture:
+        pg, dsn = next(fixture)
+        with closing(pg.connect(**dsn)) as conn, conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE collection_jobs AS
+                SELECT 1 job_id, now() - interval '1 minute' created_at, now() finished_at,
+                       now() lease_expires_at, 100000 budget_microusd, 78000 price_microusd,
+                       1 openrouter_key_id, 'live'::text mode, 'finney'::text network, 71 netuid;
+                INSERT INTO collection_jobs SELECT 2, now(), now(), now(), 100000, 0, 1, 'live', 'finney', 71;
+                CREATE TABLE collection_provider_credit AS SELECT 1 key_id, 'a'::text account;
+                CREATE TABLE collection_calls(job_id int, request_id int, key_id int, provider text,
+                                              reserved_microusd bigint);
+                INSERT INTO collection_calls VALUES (1,1,1,'openrouter',30000), (1,2,1,'openrouter',30000),
+                    (1,3,2,'deepline',40000), (2,1,1,'openrouter',40000), (2,2,1,'openrouter',30000),
+                    (2,3,1,'openrouter',10000), (2,4,1,'openrouter',20000);
+                CREATE TABLE collection_call_receipts(job_id int, request_id int, cost_microusd bigint);
+                INSERT INTO collection_call_receipts VALUES (1,1,10000), (1,2,20000), (1,3,30000),
+                    (2,1,20000), (2,2,NULL), (2,4,0);
+            """)
+            cur.execute(READ, (1,))
+            rows = cur.fetchall()
+    assert [r[3] for r in rows] == [30000, 20000]
+    got = report(rows, [0.1])
+    assert got["billed_usd"] == 0.05
+    assert got["unpriced_reserved_usd"] == 0.04
+
+    # One more start would fit if we incorrectly refunded the unresolved 40,000.
+    after = rows[-1][1] + 1
+    nxt = (after, after + 1, 100000, 0, 1, True, 0)
+    assert report([*rows, nxt], [0], main_usd=0.16)["second_account"]["0"]["room"]["unserved"] == 1

@@ -1550,9 +1550,13 @@ def history_snapshot(service: Any, *, cursor: Optional[str] = None, limit: int =
     pinned = getattr(service._config, "pinned_round_id", None)
     # At most four compact round queries, even for a miner with no matches.
     # A continuation allows the caller to search older history without rescanning.
-    for batch in range(4):
-        if pinned is not None:
-            rows = [service._round(str(pinned))] if batch == 0 and resume is None else []
+    for _ in range(4 + int(resume is not None)):
+        is_resume = resume is not None
+        if is_resume:
+            rows = [resume]
+            resume = None
+        elif pinned is not None:
+            rows = [service._round(str(pinned))]
         else:
             rows = service._store.list_rounds(
                 status="published", mode=service._config.mode,
@@ -1562,9 +1566,6 @@ def history_snapshot(service: Any, *, cursor: Optional[str] = None, limit: int =
                 **({"evaluation_date": day} if day else {}),
             )
         fetched = len(rows)
-        if resume is not None:
-            rows = [resume] + rows
-            resume = None
         for row in rows:
             if row.get("status") != "published" or _is_administrative_archive(row):
                 continue
@@ -1612,7 +1613,11 @@ def history_snapshot(service: Any, *, cursor: Optional[str] = None, limit: int =
                     exclusion = exclusions[submission_id]
                     _mark_recovery_excluded(entries[-1], exclusion["status"], reason=exclusion.get("reason"))
                 last_submission = submission_id
-        if fetched < 25 or pinned is not None:
+        if pinned is not None:
+            return page()
+        if is_resume:
+            continue
+        if fetched < 25:
             return page()
         last = rows[-1]
         before = (str(last["created_at"]), str(last["round_id"]))

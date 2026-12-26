@@ -1291,9 +1291,14 @@ def test_sales_policy_response_shape(roster):
 
 
 def test_generic_roster_lanes_have_response_types():
-    generic = {r.lane for r in skills.ROSTERS if type(r).parse is skills.Roster.parse
-               and r.lane and r.lane != "state_repair"}
-    assert generic <= skills._DOMAIN_TYPES.keys()
+    assigned = {"state_repair": "parse_state", "facility_source_packet": "parse_packet",
+                "muse_study": "parse_muse"}
+    for roster in skills.ROSTERS:
+        if type(roster).parse is skills.Roster.parse and roster.lane:
+            if roster.lane in assigned:
+                assert callable(getattr(roster, assigned[roster.lane]))
+            else:
+                assert roster.lane in skills._DOMAIN_TYPES
 
 
 def test_email_revision_authority_is_private_disjoint_and_closed(tmp_path, monkeypatch):

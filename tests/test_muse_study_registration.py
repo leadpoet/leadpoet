@@ -1,0 +1,130 @@
+"""In-memory registration from invented Muse draws. Use native receipts and zero live data."""
+from hashlib import sha256
+import json
+
+import pytest
+
+from lab_arena import collection_base_skills as skills, ranked_campaign as ranked
+from scripts import muse_study_registration as registration, collection_scorecard
+from tests.lab_arena.muse_study_test import block, body
+
+
+def synthetic(pack, sizes=(4, 16, 20, 2), stem="WF"):
+    def save(name, data):
+        raw = ranked.wire_bytes(data)
+        (pack / name).write_bytes(raw)
+        (pack / name).chmod(0o600)
+        return sha256(raw).hexdigest()
+
+    card = registration.STUDIES[stem]
+    blocks = pack / "blocks"
+    blocks.mkdir(mode=0o700)
+    pins, slots = [], []
+    for wave, size in enumerate(sizes):
+        requests = [body(stem, j + 1) for j in range(len(slots), len(slots) + size)]
+        pin = block(blocks, f"{stem}{wave:03d}", requests)
+        (blocks / pin["block"] / "requests.jsonl").chmod(0o600)
+        pins.append(pin)
+        for h in pin["hashes"]:
+            slots.append(dict(slot=len(slots), request_sha256=h, case_id=f"opaque-private-{len(slots)}"))
+    save("manifest.json", dict(card=card, blocks=[r["block"] for r in pins], slots=slots))
+    return dict(card=card, source="f" * 40, pin=save("rosters.json", pins), count=len(slots), stem=stem)
+
+
+def test_disabled_windows_match_native_plan(tmp_path, monkeypatch):
+    settings = synthetic(tmp_path)
+    raw, files, sql = registration.plan(tmp_path, **settings)
+    rows = json.loads(raw)["batches"]
+    assert [r["slots"] for r in rows] == [4, 16, 20, 2]
+    assert len(files) == 7
+    rosters = skills.muse_study_rosters(tmp_path / "rosters.json", skills.ROSTERS,
+                                       **{k: v for k, v in settings.items() if k != "card"})
+    monkeypatch.setattr(skills, "ROSTERS", skills.ROSTERS + rosters)
+    for r, row in zip(rosters, rows, strict=True):
+        spec = r.load(r.manifest())
+        assert row["batch"] == spec.batch_id
+        for start, stop in collection_scorecard.windows(r.COUNT):
+            native = collection_scorecard.plan(spec, start)
+            expected = row["canary" if start == 0 else "held"]
+            assert native["selected_slots"] == expected["slot_count"] == stop - start
+            assert native["selected_cap_microusd"] == expected["max_spend_microusd"] == (stop - start) * 22500
+            raw_file = files[f"{r.prefix}-{start}-{stop}.json"]
+            assert native["scope_sha256"] == expected["scope_sha256"] == sha256(raw_file).hexdigest()
+    assert sha256(raw).hexdigest() in sql and raw.decode() in sql
+    for value in ("opaque-private-", "Synthetic only.", "UPDATE arena_ops.approved_scopes",
+                  "collection_dispatch_vault_reservation_v1", "SET enabled", "mistralai/", "primeintellect/"):
+        assert value not in sql
+    assert "SELECT scope_sha256,purpose,slot_count,max_spend_microusd,false" in sql
+    assert "sum(slot_count) FROM pg_temp.eval_muse_windows)<>42\n" in sql
+    assert "sum(max_spend_microusd) FROM pg_temp.eval_muse_windows)<>945000" in sql
+    assert "FROM pg_temp.eval_muse_windows)<>1228500" in sql
+    assert "UNIQUE(batch_id,purpose)" in sql
+    assert sql.count("WHERE a.enabled)<>0") == 2
+
+
+@pytest.mark.parametrize("stem", ["WF", "EO", "IS", "IV", "SP"])
+def test_each_study_pins_one_independent_request_pack(tmp_path, stem):
+    settings = synthetic(tmp_path, sizes=(2,), stem=stem)
+    _, files, sql = registration.plan(tmp_path, **settings)
+    assert list(files) == [stem + "000-0-2.json"]
+    assert "sum(slot_count) FROM pg_temp.eval_muse_windows)<>2\n" in sql
+    for change in [dict(card="other-card"), dict(card="x' OR true --"), dict(source="bad"),
+                   dict(pin="0" * 64), dict(count=3), dict(stem="ZZ")]:
+        with pytest.raises(ValueError):
+            registration.plan(tmp_path, **(settings | change))
+
+
+def test_private_roster_and_receipts_are_rechecked_before_render(tmp_path, capsys, monkeypatch):
+    settings = synthetic(tmp_path, sizes=(4,))
+    out = tmp_path / "proposal"
+    command = [str(tmp_path), "--out", str(out)] + [
+        arg for key, value in settings.items() for arg in ["--" + key, str(value)]]
+    registration.main(command)
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["enabled"] == 0
+    assert summary["max_spend_microusd"] == 90000 and summary["max_target_microusd"] == 117000
+    assert not (out / "registration.sql").exists()
+    assert all(not p.stat().st_mode & 0o077 for p in out.iterdir())
+    with pytest.raises(SystemExit):
+        registration.main(command)
+    with pytest.raises(SystemExit):
+        registration.main(command + ["--expected-review", "f" * 64])
+    # Inspect only the bytes passed to the writer. Keep the SQL candidate in memory.
+    saved = {}
+    with monkeypatch.context() as changes:
+        changes.setattr(registration.receipts, "_publish", saved.__setitem__)
+        registration.main(command + ["--expected-review", summary["review_sha256"]])
+    assert {path.name: sha256(data).hexdigest() for path, data in saved.items()} == {
+        "registration.sql": summary["sql_sha256"]}
+    receipt = out / "WF000-0-2.json"
+    receipt.write_bytes(receipt.read_bytes() + b" ")
+    with pytest.raises(SystemExit):
+        registration.main(command + ["--expected-review", summary["review_sha256"]])
+    assert not (out / "registration.sql").exists()
+    data = next((tmp_path / "blocks").glob("*/requests.jsonl"))
+    data.write_bytes(data.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="block digest"):
+        registration.plan(tmp_path, **settings)
+
+
+def test_private_slot_swap_and_changed_template_block_generation(tmp_path, monkeypatch):
+    settings = synthetic(tmp_path, sizes=(4,))
+    with monkeypatch.context() as change:
+        change.setattr(registration, "TEMPLATE", tmp_path / "manifest.json")
+        with pytest.raises(ValueError, match="template"):
+            registration.plan(tmp_path, **settings)
+    path = tmp_path / "manifest.json"
+    doc = json.loads(path.read_bytes())
+    doc["slots"].reverse()
+    path.write_bytes(ranked.wire_bytes(doc))
+    with pytest.raises(ValueError, match="manifest"):
+        registration.plan(tmp_path, **settings)
+
+
+def test_seed_must_match_the_order_even_with_consistent_wire_hashes(tmp_path, monkeypatch):
+    original = body
+    with monkeypatch.context() as changes:
+        changes.setitem(globals(), "body", lambda stem, draw: dict(original(stem, draw), seed=draw))
+        settings = synthetic(tmp_path, sizes=(2,))
+    with pytest.raises(ValueError, match="unregistered draw"):
+        registration.plan(tmp_path, **settings)

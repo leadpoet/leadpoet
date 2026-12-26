@@ -52,7 +52,7 @@ def test_disjoint_receipts():
 @pytest.mark.parametrize("slot,valid", [(0, True), (1, False), (2, False)])
 @pytest.mark.parametrize("filing,packet", [(False, False), (True, False), (False, True),
                                            (False, "email"), (False, "partner"), (False, "precedence"),
-                                           (False, "audience")])
+                                           (False, "audience"), (False, "muse")])
 def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slot, valid, filing, packet):
     from lab_arena.service import LocalObjectStore
     from lab_arena.collection_journal import WorkflowJournal
@@ -110,6 +110,7 @@ def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slo
                       "email": ("email_revision", "parse_email"),
                       "partner": ("partner_binding", "parse_partner"),
                       "precedence": ("precedence_pair", "parse_precedence"),
+                      "muse": ("muse_study", "parse_muse"),
                       "audience": ("audience_scope", "parse_audience")}[packet]
         monkeypatch.setattr(sc, "lane", lane, raising=False)
         monkeypatch.setattr(sc, hook, parse_packet, raising=False)

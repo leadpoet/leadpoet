@@ -1,5 +1,6 @@
 """No model downloads. Exercise the optional miner runtime with dummy tensors."""
 
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -67,11 +68,14 @@ def test_miner_update(tmp_path):
     candidate = tmp_path / adapter.ADAPTER_FILENAME
     reference = tmp_path / "schema" / adapter.ADAPTER_FILENAME
     protocol = screen.canonical("round")
-    reveal, receipt = entry.prepare(candidate, reference, protocol, "miner", screen.canonical("recipe"))
-    plan = dict(entries=[reveal], sealed=[receipt], protocol=protocol,
+    recipe = tmp_path / "recipe"
+    recipe.write_text("fixture")
+    reveal, receipt = entry.prepare(candidate, reference, protocol, "miner", recipe)
+    plan = dict(reference=hashlib.sha256(reference.read_bytes()).hexdigest(),
+                entries=[reveal], sealed=[receipt], protocol=protocol,
                 parent=adapter.validate_adapter_file(reference, reference).sha256, base=screen.BASE,
                 cases={screen.canonical([lane, flag]): dict(family=screen.canonical(1), lane=lane, permitted=flag)
                        for lane in screen.LANES for flag in (True, False)})
-    assert entry.check(candidate, reference, plan, screen.canonical(plan), "miner") == reveal["adapter"]
+    assert entry.check(candidate, reference, plan, screen.canonical(plan), "miner", recipe) == reveal["adapter"]
     with pytest.raises(ValueError, match="mismatch"):
-        entry.check(reference, reference, plan, screen.canonical(plan), "miner")
+        entry.check(reference, reference, plan, screen.canonical(plan), "miner", recipe)

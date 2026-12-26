@@ -24,7 +24,7 @@ def trial(n=10, *, entries=1, tokens=80, wall=100):
                                        wall_ms=wall if arm == "candidate" else 100,
                                        receipt=s.canonical([arm, key]))
                              for arm in ("base", "parent", "candidate")}
-    plan = dict(base=s.BASE, parent=s.canonical("parent"), protocol=protocol, cases=cases,
+    plan = dict(base=s.BASE, reference=s.canonical('schema'), parent=s.canonical("parent"), protocol=protocol, cases=cases,
                 sealed=sealed, entries=slate)
     return plan, dict(plan=s.canonical(plan), adapter=slate[0]["adapter"], rows=rows)
 

@@ -275,7 +275,7 @@ def validate_adapter_bytes(candidate: bytes, reference: bytes) -> ValidationResu
     )
 
 
-def _read_regular_file(path: Path) -> bytes:
+def read_regular_file(path: Path, limit: int = MAX_FILE_BYTES) -> bytes:
     try:
         mode = os.lstat(path).st_mode
     except OSError as exc:
@@ -283,19 +283,19 @@ def _read_regular_file(path: Path) -> bytes:
     if not stat.S_ISREG(mode):
         raise AdapterValidationError("artifact_file_must_be_regular")
 
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
         with os.fdopen(descriptor, "rb") as stream:
             opened = os.fstat(stream.fileno())
-            if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_FILE_BYTES:
+            if not stat.S_ISREG(opened.st_mode) or opened.st_size > limit:
                 raise AdapterValidationError("artifact_file_size_limit")
-            contents = stream.read(MAX_FILE_BYTES + 1)
+            contents = stream.read(limit + 1)
     except AdapterValidationError:
         raise
     except OSError as exc:
         raise AdapterValidationError("artifact_file_unavailable") from exc
-    if len(contents) > MAX_FILE_BYTES:
+    if len(contents) > limit:
         raise AdapterValidationError("artifact_file_size_limit")
     return contents
 
@@ -333,13 +333,17 @@ def _candidate_file_path(path: Path) -> Path:
 
 
 def validate_adapter_file(candidate_path: str | os.PathLike[str],
-                          reference_path: str | os.PathLike[str]) -> ValidationResult:
+                          reference_path: str | os.PathLike[str], *,
+                          expected_reference: str | None = None) -> ValidationResult:
     """Validate an artifact file or a directory containing only that file."""
     candidate_file = _candidate_file_path(Path(candidate_path))
     reference_file = Path(reference_path)
     if reference_file.name != ADAPTER_FILENAME:
         raise AdapterValidationError("reference_filename_invalid")
-    return validate_adapter_bytes(_read_regular_file(candidate_file), _read_regular_file(reference_file))
+    reference = read_regular_file(reference_file)
+    if expected_reference is not None and hashlib.sha256(reference).hexdigest() != expected_reference:
+        raise AdapterValidationError("reference_digest_mismatch")
+    return validate_adapter_bytes(read_regular_file(candidate_file), reference)
 
 
 def main(argv: list[str] | None = None) -> int:

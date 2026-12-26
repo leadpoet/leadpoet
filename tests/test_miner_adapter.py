@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -325,13 +326,19 @@ def test_seal_and_verify_cli(tmp_path):
     assert subprocess.run(seal, cwd=ROOT, capture_output=True).returncode != 0
     assert private.read_bytes() == original
     entry = json.loads(original)
-    plan = dict(protocol=protocol, entries=[entry], sealed=[receipt], base=screen.BASE,
+    plan = dict(reference=hashlib.sha256(schema).hexdigest(), protocol=protocol, entries=[entry], sealed=[receipt], base=screen.BASE,
                 parent=screen.canonical("other"),
                 cases={screen.canonical([lane, flag]): dict(lane=lane, permitted=flag, family=screen.canonical(1))
                        for lane in screen.LANES for flag in (True, False)})
     path = tmp_path / "plan"
     path.write_text(json.dumps(plan))
-    verify = command + ["verify", "--plan", str(path), "--plan-sha256", screen.canonical(plan)]
+    verify = command + ["verify", "--recipe", str(recipe), "--plan", str(path), "--plan-sha256", screen.canonical(plan)]
     assert json.loads(subprocess.check_output(verify, cwd=ROOT))["adapter"] == entry["adapter"]
+    recipe.write_text("substituted")
+    assert subprocess.run(verify, cwd=ROOT, capture_output=True).returncode != 0
+    recipe.write_text("fictional exercise")
+    ref.write_bytes(blob)
+    assert subprocess.run(verify, cwd=ROOT, capture_output=True).returncode != 0
+    ref.write_bytes(schema)
     candidate.write_bytes(schema)
     assert subprocess.run(verify, cwd=ROOT, capture_output=True).returncode != 0

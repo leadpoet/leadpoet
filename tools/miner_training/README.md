@@ -22,7 +22,7 @@ Miners use their own compute to learn a sales skill and submit one small rank-8 
 
 Before any real run, register the study and clear the owning lab's independent review, preflight, rights, provenance, parity and funding gates. These utilities grant no permission. No customer data, private tests, generated reasoning labels or borrowed teacher answers. Follow the [model card](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) and [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md). No messages are sent.
 
-[practice.py](practice.py) is a miner-side example, using a locally supplied BF16 base at the revision in [screen.py](screen.py), its tokenizer and the miner's PyTorch and PEFT environment. The example trains a direct answer and end marker on fictional policy labels. It demonstrates an update, not a recommended training dose. Validators need none of those libraries.
+[practice.py](practice.py) is a miner-side example, using a locally supplied BF16 base at the revision in [screen.py](screen.py), its tokenizer and the miner's PyTorch and PEFT environment. The example trains a direct answer and end marker on fictional policy labels. It demonstrates an update, not a recommended training dose. The direct-answer prefix is masked. Serving must force that identical opening at medium effort. This example does not teach the model to generate the recipient header. Validators need none of those libraries.
 
 ```python
 from tools.miner_training import practice
@@ -52,11 +52,11 @@ python -m tools.miner_training.entry "$FILE" --reference "$REFERENCE" --hotkey "
 ```
 
 3. Before seeing any scores, quarantine invalid or copied submissions. Preserve all originals and decisions. Freeze the ordered admitted slate and fresh hidden cases in an independent store. The screen rejects incomplete, inconsistent and duplicate slates. Do not let a missing reveal overwrite the committed record. Require a separately adjudicated slate before proceeding. Keep cases, labels and per-case results off the miner network.
-4. Use [the executable fixture](../../tests/test_miner_screen.py) for the exact JSON schema. The plan includes base, parent fingerprint, protocol digest, ordered sealed receipts and corresponding entries, plus cases keyed by the SHA-256 of each locked task including lane and variant. Group matched variants under the same family digest. Pin `screen.canonical(plan)` before inference. Recheck every staged file against its owner and the independent plan hash.
+4. Use [the executable fixture](../../tests/test_miner_screen.py) for the exact JSON schema. The plan includes base, parent fingerprint, reference (raw SHA-256 of the trusted fixture), protocol digest, ordered sealed receipts and corresponding entries, plus cases keyed by the SHA-256 of each locked task including lane and variant. Group matched variants under the same family digest. Pin `screen.canonical(plan)` before inference. The recipe is a regular file at most 1 MiB. Its hash binds the declared manifest but cannot prove that training followed it. Recheck every staged file against its owner and the independent plan hash.
 
 ```sh
 python -m tools.miner_training.entry "$FILE" --reference "$REFERENCE" --hotkey "$HOTKEY" verify \
-  --plan plan.json --plan-sha256 "$LOCK"
+  --recipe recipe.json --plan plan.json --plan-sha256 "$LOCK"
 python -m tools.miner_training.screen plan.json evidence.json --plan-sha256 "$LOCK"
 ```
 

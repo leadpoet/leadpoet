@@ -101,8 +101,9 @@ def _measure(rows, reference, trials):
 def validate_plan(plan, expected_plan):
     """Plan hash comes from an independent validator before inference."""
     require(canonical(plan) == digest(expected_plan), "plan changed")
-    fields(plan, "base parent protocol sealed entries cases")
+    fields(plan, "base parent reference protocol sealed entries cases")
     require(plan["base"] == BASE, "wrong base")
+    digest(plan["reference"])
     parent = digest(plan["parent"])
     roster = reveal(plan["entries"], plan["protocol"], plan["sealed"])
     require(parent not in roster, "parent replay")

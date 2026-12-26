@@ -1,4 +1,5 @@
 """A full paid worker cohort may include one real dispatch crossing the first finish."""
+from contextlib import closing
 import time
 
 import pytest
@@ -11,12 +12,21 @@ from tests.lab_arena.collection_single_cap_claim_pg_test import INKLING, acquire
 from tests.lab_arena.collection_v3_governor_pg_test import capacity, digest
 
 
+@pytest.fixture
+def handoff_pool(current, monkeypatch):
+    # Keep the actual admission clock running. As in roster_pool, reuse one backend
+    # for serial fixture calls. Pool.sql still commits each call with SET LOCAL ROLE.
+    with closing(current.driver.connect(**current.dsn)) as conn:
+        monkeypatch.setattr(current, "sql_connection", conn)
+        yield current
+
+
 @pytest.mark.parametrize(
     "late_index,already_finished,late_delay,qualifies",
     [(-1, 1, 0, True), (-1, 2, 0, False), (-2, 1, 0, False), (-1, 1, 5.1, False)],
 )
-def test_one_paid_handoff_at_the_full_128_tier(current, late_index, already_finished, late_delay, qualifies):
-    p = current
+def test_one_paid_handoff_at_the_full_128_tier(handoff_pool, late_index, already_finished, late_delay, qualifies):
+    p = handoff_pool
     setup_grant(p)
     install(p, 838)
     install(p, 841)

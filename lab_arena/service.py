@@ -1309,6 +1309,11 @@ class ArenaService:
         # counts reused across a store outage cannot drift past the staleness ceiling
         # however many refreshes fail in a row.
         self._collection_status_cache: Optional[Tuple[float, str, Dict[str, Any], float]] = None
+        # A positive display-only cutover check proves every same-or-newer epoch
+        # active while its store, config values, and chain scope remain unchanged.
+        self._public_current_collection_epoch_cache: Optional[
+            Tuple[ArenaStore, Any, Tuple[str, int], Any, int]
+        ] = None
         # At most one background refresh runs at a time; every caller holding a usable
         # reading is served it rather than waiting on the store. The lock guards this
         # flag and the cache, never the store call.
@@ -9835,6 +9840,28 @@ class ArenaService:
         except source_disclosure.SourceDisclosureError as exc:
             raise ServiceError(exc.code, exc.status) from exc
 
+    def _public_current_collection_reward_active(self, epoch: int) -> bool:
+        config = self._config
+        mode = getattr(config, "mode", None)
+        scope = self._chain_scope()
+        valuation = getattr(config, "collection_emission_valuation", None)
+        cached = getattr(self, "_public_current_collection_epoch_cache", None)
+        cache_matches = (
+            cached is not None
+            and cached[0] is self._store
+            and cached[1] == mode
+            and cached[2] == scope
+            and cached[3] is valuation
+        )
+        if cache_matches and epoch >= cached[4]:
+            return True
+        active = self._collection_reward_active(epoch)
+        if active and not cache_matches:
+            self._public_current_collection_epoch_cache = (
+                self._store, mode, scope, valuation, epoch,
+            )
+        return active
+
     def public_current(self) -> Dict[str, Any]:
         active = self.active_rounds(public_only=True)
         current = active[-1] if active else None
@@ -9861,7 +9888,9 @@ class ArenaService:
         week = None
         governing = None
         weekly_clock = None
-        collection_epoch = epoch is not None and self._collection_reward_active(epoch)
+        collection_epoch = (
+            epoch is not None and self._public_current_collection_reward_active(epoch)
+        )
         if collection_epoch:
             eligibility = False
         elif epoch is not None:
@@ -10416,15 +10445,17 @@ class ArenaService:
         if icp_disclosure.disclosure_metadata(row) is None:
             return None
         baselines = [p for p in row.get("participants") or [] if p.get("is_king") is True]
-        runs = (
-            self._store.list_runs(
-                str(row["round_id"]),
-                submission_id=str(baselines[0]["submission_id"]),
-                kind="execute",
-            )
-            if len(baselines) == 1
-            else []
-        )
+        runs = []
+        if len(baselines) == 1:
+            round_id = str(row["round_id"])
+            baseline_id = str(baselines[0]["submission_id"])
+            if row.get("status") == "published":
+                runs = self._store.list_runs(
+                    round_id,
+                    submission_id=baseline_id,
+                    kind="execute",
+                    columns="run_id,submission_id,kind,attempt,icp_position,per_icp_score",
+                )
         return icp_disclosure.baseline_disclosure(row, runs, self.now())
 
     def public_benchmark(self, round_id: str) -> Dict[str, Any]:

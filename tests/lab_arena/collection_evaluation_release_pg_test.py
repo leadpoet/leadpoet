@@ -7230,6 +7230,8 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
     _check_sales_study_opening(p, claim_eval, settle_eval)
     _check_cancel_fresh_sales(p)
     _check_disabled_muse_studies(p)
+    from tests.lab_arena.iv_opening_pg_test import check_iv_after_canary
+    check_iv_after_canary(p, claim_eval, settle_eval)
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",

@@ -282,6 +282,10 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
             "open_hotkeys": 0, "forfeited_jobs": 0, "forfeited_microusd": 0, "early_forfeits": 0,
         },
         "collection_auto_refill_runway_v1": {"windows": 1, "draws": 2, "ready": 3, "starts_30m": 4},
+        "collection_funding_concentration_v1": {
+            "starts_24h": 0, "unattributed_24h": 0, "accounts_24h": 0, "top_starts_24h": 0,
+            "backup_accounts": 0, "backup_verified_minutes": None, "backup_room_microusd": None,
+        },
         "collection_routable_packs_v1": [],
         "collection_capacity_v1": {"starts_5m": 1, "lanes": 4, "as_of": "2026-12-15T00:00:00Z",
                                    "fundable": True, "inventory": [], "hour": [], "held_failures": []},
@@ -326,6 +330,10 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
     del responses["collection_auto_refill_runway_v1"]
     assert not watch.main()
     assert observed["read_errors"]["reserve"] == "KeyError"
+    assert observed["funding"]["starts_24h"] == 0
+    del responses["collection_funding_concentration_v1"]
+    assert not watch.main()
+    assert observed["read_errors"]["funding"] == "KeyError"
     assert "logging_enforcement" in observed["read_errors"]
 
     # Keep the unit's post-start billing sweep on a partial, verifiable read.

@@ -618,6 +618,57 @@ def test_approved_queue_reserve_warns_a_day_before_it_runs_out(tmp_path):
         with pytest.raises(ValueError, match="invalid auto-refill runway readback"):
             watch.reserve_snapshot(SimpleNamespace(rpc=lambda name, params, bad=bad: bad))
 
+
+def test_one_funding_account_without_a_recently_checked_backup_warns_once(tmp_path):
+    from types import SimpleNamespace
+    import pytest
+    from scripts import collection_participation_watch as watch
+
+    def reading(starts=129871, top=None, unattributed=0, accounts=1, backups=0, minutes=None, room=None):
+        return {"starts_24h": starts, "unattributed_24h": unattributed, "accounts_24h": accounts,
+                "top_starts_24h": starts - unattributed if top is None else top,
+                "backup_accounts": backups, "backup_verified_minutes": minutes, "backup_room_microusd": room}
+
+    def warned(**values):
+        payload = reading(**values)
+        assert watch.funding_snapshot(SimpleNamespace(rpc=lambda name, params: dict(payload))) == payload
+        return watch.FUNDING_ALERT in watch.notices({"funding": payload})
+
+    assert warned()  # One account, no backup at all.
+    assert warned(backups=1, minutes=10_000, room=5)  # The only backup was last checked a week ago.
+    assert warned(backups=1, minutes=1441, room=5)
+    assert not warned(backups=1, minutes=1440, room=5)
+    assert not warned(accounts=2, starts=1000, top=899)
+    assert warned(accounts=2, starts=1000, top=900)
+    # Starts without a known account are left out of the share.
+    assert warned(accounts=2, starts=1000, top=450, unattributed=500)
+    assert not warned(accounts=0, starts=1000, unattributed=1000)
+    assert warned(starts=100) and not warned(starts=99)
+    assert not warned(starts=0, accounts=0)
+
+    def signals(**data):
+        watch.save(tmp_path, data)
+        return json.loads((tmp_path / "status.json").read_text())["signals"]
+
+    assert signals(funding=reading())[watch.FUNDING_ALERT] is True
+    # A failed read keeps the last observation and says it is stale.
+    failed = signals(read_errors={"funding": "ArenaStoreError"})
+    assert failed[watch.FUNDING_ALERT] is True and failed["funding read unavailable"] == 1
+    cleared = signals(funding=reading(backups=1, minutes=3, room=5))
+    assert watch.FUNDING_ALERT not in cleared and "funding read unavailable" not in cleared
+    assert "enrollment checks its balance" in watch.FUNDING_ALERT and "never polled" in watch.FUNDING_ALERT
+
+    good = reading(backups=1, minutes=3, room=5)
+    for bad in ({**good, "starts_24h": -1}, {**good, "accounts_24h": True}, {**good, "top_starts_24h": "1"},
+                {**good, "backup_verified_minutes": 1.5}, {**good, "backup_room_microusd": -1},
+                {**good, "backup_room_microusd": None}, {**good, "backup_accounts": 0},
+                {**good, "backup_accounts": None}, {**good, "top_starts_24h": good["starts_24h"] + 1},
+                {**good, "accounts_24h": 0}, {**good, "account": "x"},
+                {k: v for k, v in good.items() if k != "accounts_24h"}, [], None):
+        with pytest.raises(ValueError, match="invalid funding concentration readback"):
+            watch.funding_snapshot(SimpleNamespace(rpc=lambda name, params, bad=bad: bad))
+
+
 def test_dispatch_distinguishes_retired_open_mixed_and_unrestricted_hints():
     from types import SimpleNamespace
     from scripts import collection_participation_watch as watch

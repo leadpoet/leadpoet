@@ -399,6 +399,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "collection_credit_settled_usage_sweep_v1": (("p_limit", "integer"),),
     "collection_auto_refill_v1": (),
     "collection_auto_refill_runway_v1": (),
+    "collection_funding_concentration_v1": (),
     "collection_capacity_v1": (),
     "collection_pool_fundable_v1": (("p_priority", "integer"),),
     "collection_epoch_chain_values_v1": (("p_epoch","bigint"),("p_boundary","bigint"),("p_hash","text")),

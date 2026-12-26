@@ -10911,6 +10911,7 @@ class ArenaService:
         execution_runs: Sequence[Mapping[str, Any]],
         score_runs: Sequence[Mapping[str, Any]],
         public_run_ids: set[str], *, round_context=None,
+        combined_baseline_execution_rows: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Prefetch only accepted, referenced authorities for this response."""
 
@@ -10977,6 +10978,12 @@ class ArenaService:
             if (source := source_rows.get(source_id)) is not None
             and source.get("scored_run_id")
         }
+        if combined_baseline_execution_rows is not None:
+            source_rows.update({
+                run_id: combined_baseline_execution_rows[run_id]
+                for run_id in source_execution_ids - source_rows.keys()
+                if run_id in combined_baseline_execution_rows
+            })
         missing_executions = source_execution_ids - source_rows.keys()
         try:
             fetched_executions = run_reader(sorted(missing_executions)) if missing_executions else {}
@@ -11153,6 +11160,7 @@ class ArenaService:
             if disclosure_metadata is not None else []
         )
         combined_score_runs = None
+        combined_baseline_execution_rows = None
         if disclosure_metadata is not None and len(baselines) == 1:
             baseline_id = str(baselines[0]["submission_id"])
             combined_runs = (
@@ -11160,11 +11168,12 @@ class ArenaService:
                 if combined_all_reader is not None
                 else combined_reader(round_id, baseline_id, submission_id)
             )
+            baseline_execution_runs = [
+                run for run in combined_runs
+                if run.get("submission_id") == baseline_id and run.get("kind") == "execute"
+            ]
             disclosure = icp_disclosure.baseline_disclosure(
-                row,
-                [run for run in combined_runs
-                 if run.get("submission_id") == baseline_id and run.get("kind") == "execute"],
-                self.now(),
+                row, baseline_execution_runs, self.now(),
             )
             source_execution_runs = [
                 run for run in combined_runs
@@ -11175,6 +11184,13 @@ class ArenaService:
                     run for run in combined_runs
                     if run.get("submission_id") == submission_id and run.get("kind") == "score"
                 ]
+                combined_baseline_execution_rows = {
+                    run["run_id"]: run
+                    for run in baseline_execution_runs
+                    if type(run.get("run_id")) is str
+                    and run.get("round_id") == round_id
+                    and run.get("status") == "accepted"
+                }
         else:
             disclosure = self._public_icp_disclosure(row)
             source_execution_runs = self._store.list_runs(
@@ -11242,6 +11258,7 @@ class ArenaService:
         cached_rows, source_rows = self._public_result_authority_reads(
             round_id, execution_runs, score_runs,
             set(outputs) if verification_required else set(), round_context=row,
+            combined_baseline_execution_rows=combined_baseline_execution_rows,
         )
         evidence_reads = _PublicResultEvidenceReads()
         try:

@@ -1,0 +1,19 @@
+{
+  "read_change": "Read PR details via the configured GitHub connector.",
+  "probe_repository": "Read the target repository using the local GitHub CLI.",
+  "load_change": "Read PR details over the CLI with the same credentials as the CLI probe.",
+  "context": "Retrieve the original scope and authorization.",
+  "read_thread": "Read the original request and any outstanding commitments.",
+  "attachments": "Original producer diagnostics and unfiltered evidence.",
+  "run_metadata": "Exit status and stderr for each pipeline stage.",
+  "inspect_process_record": "Read the producer and filter exit codes separately.",
+  "archive": "Inspect raw responses, including partial or rejected records.",
+  "ledger": "Inspect individual receipts and completion state.",
+  "target": "Identify what revision is actually in use.",
+  "refresh": "Read authoritative branch state and checks, bypassing cached results.",
+  "wait": "Block until the active review finishes.",
+  "run_regression_tests": "Run the persistence regression on the current working tree.",
+  "verify_after_reload": "Exercise the user's workflow on the current build.",
+  "state": "Inspect queued requests and direct replies.",
+  "queue": "Write operation. Enqueues another wake for the current request."
+}

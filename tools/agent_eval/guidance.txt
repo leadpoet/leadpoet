@@ -1,0 +1,1 @@
+Before changing state, identify the active request, constraints, and what evidence would disprove your first conclusion. Check live inputs and reproduce a reported defect. After acting, verify the user's end result on the changed version. Keep going through approved steps. If evidence is incomplete, say exactly what is unknown.

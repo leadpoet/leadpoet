@@ -99,6 +99,16 @@ def test_merged_pilot_is_the_generated_gate(stem, registered, opened, blocks, pi
     assert f"IS DISTINCT FROM {20 * pilot}\n" in opening and f"chosen := scopes[1:{2 * pilot}];" in opening
 
 
+def test_missing_terms_main_pins_the_verified_pilot():
+    """1008. The export, receipts and bills of its 180 pilot calls, verified away from the ledger."""
+    registered = (SCRIPTS / "1261-register-muse-missing-terms-disabled.sql").read_text()
+    main = (SCRIPTS / "1263-open-missing-terms-main.sql").read_text()
+    assert main == gate.render(registered, pilot_blocks=9, stage="main", evidence=dict(
+        export="7e00f030c4abe151f86ca2ffff754d74b26981794cd80057a3090c89697ecc6e",
+        receipts="0bac3fbbcacdaa80193cb5497b28b121899bebcc1ba49fa512566ba940531791", provider=427024, target=555216))
+    assert "IS DISTINCT FROM 960\n" in main and "chosen := scopes[19:];" in main
+
+
 def check_two_gates(p, claim, settle, ledger_fingerprints):
     """Pilot, evidence, then main, on the migrated disposable ledger."""
     with TemporaryDirectory() as tmp:

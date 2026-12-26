@@ -142,11 +142,25 @@ def check_two_gates(p, claim, settle, ledger_fingerprints):
     assert window(0, "canary", True)["changed_count"] == 2 and window(0, "held", True)["changed_count"] == 18
     with pytest.raises(p.driver.Error, match="already has activity"):
         migrate(first)
-    jobs = [take(0), take(0)]
-    assert [j["slot"] for j in jobs] == [0, 1] and take(0) is None
-    for n, job in enumerate(jobs):
+    # With all 20 slots selected, each layer still holds slots 2 to 19 until both opening bills settle.
+    # Earlier checks leave three of this ledger's four lanes busy, so one call runs at a time here.
+    def open_slots():
+        return p.sql("SELECT jsonb_agg(jsonb_build_array(reason,eligible_slots)) FROM "
+                     "public.collection_evaluation_release_v1(%s)", (rows[0]["batch"],), owner=True)
+
+    assert open_slots() == [["wave_open", [0, 1]]]
+    for n in range(2):
+        job = take(0)
+        assert job["slot"] == n and job["attempt"] == 1 and take(0) is None
+        assert open_slots() == [["wave_open", [1]] if n == 0 else ["required_canary", []]]
+        with pytest.raises(p.driver.Error, match="canary bills are incomplete"):
+            p.sql("INSERT INTO public.collection_jobs SELECT (jsonb_populate_record(j,jsonb_build_object("
+                  "'job_id',gen_random_uuid(),'slot',2,'scenario_id',%s,'lease_token_hash',%s))).* "
+                  "FROM public.collection_jobs j WHERE job_id=%s",
+                  (f"{rows[0]['prefix']}-s3", "sha256:" + "7" * 64, job["job_id"]), owner=True)
         settle(job, rows[0]["route"], f"rg-pilot-{n}", roster=rows[0]["batch"], other_roster=rows[1]["batch"],
                plain_refused=True)
+    assert open_slots() == [["wave_open", list(range(2, 20))]]
     main = gate.render(disabled, pilot_blocks=1, stage="main", evidence=PROOF)
     with pytest.raises(p.driver.Error, match="approved original activity"):
         migrate(main)

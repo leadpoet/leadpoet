@@ -14,14 +14,31 @@ from scripts import arena_reviewer_investigator_feedback_seam as feedback
 from scripts import build_arena_reviewer_runtime as builder
 from tests import test_arena_reviewer_investigator_feedback_seam as feedback_controls
 from tests.lab_arena import ordered_company_retry_passes_test as controls
+from tests.lab_arena import scoring_plan_retry_index_test as plan_retry_controls
 from tests.lab_arena.reviewer_legacy_company_progress_composition_test import reference_sources, install_pair
 from tests.lab_arena.reviewer_runtime_composition_test import layer
 
 FLAGS = [*feedback_controls.FLAGS, "--ordered-company-retry-passes"]
+FROZEN_BUILD_SCORING_PLAN_SHA256 = "b294b53386f5dd1c286ea7a57b000120bcff9c4df5b3ac3c18a8c6a5cc21d40c"
+HOST_BUILD_SCORING_PLAN_SHA256 = "e52361e4d697e7c2e6fa30c1e97317c44c3259a1760a04a5405f1ea9d2342aa4"
 
 
 def frozen_pair():
     return seam.convert_legacy_company_progress_files(reference_sources())
+
+
+def _build_plan_node(tree):
+    matches = [node for node in tree.body
+               if isinstance(node, ast.FunctionDef) and node.name == "build_scoring_plan"]
+    assert len(matches) == 1 and not matches[0].decorator_list
+    return matches[0]
+
+
+def _normalized_function_sha256(source, node):
+    segment = ast.get_source_segment(source, node)
+    assert segment is not None
+    normalized = segment.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def test_exact_frozen_pair_changes_only_two_existing_retry_functions():
@@ -29,13 +46,22 @@ def test_exact_frozen_pair_changes_only_two_existing_retry_functions():
     corrected = seam.convert_ordered_company_retry_passes(original)
     assert {name: hashlib.sha256(data).hexdigest() for name, data in original.items()} == seam.ORDERED_RETRY_REFERENCE_SHA256
     assert {name: hashlib.sha256(data).hexdigest() for name, data in corrected.items()} == seam.ORDERED_RETRY_REPAIRED_SHA256
-    # This composition preserves historical policy bytes. Prospective routing
-    # defaults can advance independently and have their own activation tests.
+    # The host-only plan lookup is separately pinned; the historical judge image
+    # remains unchanged because composition starts from extracted frozen bytes.
     # Compare every other statement, including all scoring/retry functions.
     for name in seam.FILES:
-        expected = ast.parse(corrected[name])
-        current = ast.parse((builder.ROOT / name).read_bytes())
+        expected_source = corrected[name].decode("utf-8")
+        current_source = (builder.ROOT / name).read_bytes().decode("utf-8")
+        expected = ast.parse(expected_source)
+        current = ast.parse(current_source)
         if name == seam.SCORING_FILE:
+            expected_plan = _build_plan_node(expected)
+            current_plan = _build_plan_node(current)
+            expected_index = expected.body.index(expected_plan)
+            assert expected_index == current.body.index(current_plan)
+            assert _normalized_function_sha256(expected_source, expected_plan) == FROZEN_BUILD_SCORING_PLAN_SHA256
+            assert _normalized_function_sha256(current_source, current_plan) == HOST_BUILD_SCORING_PLAN_SHA256
+            expected.body[expected_index] = current_plan
             for tree in (expected, current):
                 matches = [node for node in tree.body if isinstance(node, ast.Assign)
                            and any(isinstance(target, ast.Name)
@@ -57,6 +83,55 @@ def test_exact_frozen_pair_changes_only_two_existing_retry_functions():
             "score_work_item", "_score_legacy_company_work_item",
         }]
     assert ast.dump(trees[0]) == ast.dump(trees[1])
+
+
+def test_frozen_and_host_plan_builders_match_on_retry_cases(monkeypatch):
+    corrected = seam.convert_ordered_company_retry_passes(frozen_pair())
+    from lab_arena import scoring as host_scoring
+
+    install_pair(monkeypatch, corrected)
+    from lab_arena import scoring as frozen_scoring
+    from lab_arena.contracts import ArenaContractError
+
+    assert host_scoring is not frozen_scoring
+    failed = plan_retry_controls._failed
+    valid_cases = [
+        [
+            failed("a", 3, "provider_error"),
+            failed("a", 2, "invalid_output"),
+            failed("a", 2, "model_timeout"),
+            failed("a", 1, "model_error"),
+        ],
+        [
+            {"stage": 1, "submission_id": "accepted", "icp_position": 0, "attempt": 1,
+             "status": "accepted", "run_id": "accepted-run", "output_ref": "accepted-output"},
+            failed("accepted", 2, "worker_lost"),
+        ],
+        [
+            failed("infra", 1, "worker_lost"),
+            failed("infra", 2, "provider_error"),
+        ],
+    ]
+
+    for runs in valid_cases:
+        frozen_plan = frozen_scoring.build_scoring_plan(
+            round_id="arena-2026-09-02", stage=1, runs=copy.deepcopy(runs),
+        )
+        host_plan = host_scoring.build_scoring_plan(
+            round_id="arena-2026-09-02", stage=1, runs=copy.deepcopy(runs),
+        )
+        assert frozen_plan == host_plan
+
+    invalid = [failed("invalid", 1, "not_a_valid_cause")]
+    with pytest.raises(ArenaContractError, match="invalid terminal evidence") as frozen_error:
+        frozen_scoring.build_scoring_plan(
+            round_id="arena-2026-09-02", stage=1, runs=copy.deepcopy(invalid),
+        )
+    with pytest.raises(ArenaContractError, match="invalid terminal evidence") as host_error:
+        host_scoring.build_scoring_plan(
+            round_id="arena-2026-09-02", stage=1, runs=copy.deepcopy(invalid),
+        )
+    assert str(frozen_error.value) == str(host_error.value)
 
 
 @pytest.mark.parametrize("fault", ["missing", "extra", "drift", "old_generation", "partial", "mixed"])

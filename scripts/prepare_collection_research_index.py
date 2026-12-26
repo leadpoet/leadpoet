@@ -23,9 +23,8 @@ def _example(path):
     # lose authority and are refused by example_exclusion's original hash.
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rb") as handle:
-        raw = read_bounded(handle, MAX_EXAMPLE_BYTES,
-                           error="native export size exceeds limit")
-    return json.loads(raw)
+        return json.loads(read_bounded(handle, MAX_EXAMPLE_BYTES,
+                                       error="native export size exceeds limit"))
 
 
 def _row_runs(path):
@@ -64,38 +63,43 @@ def build_index(inventory, train_run_ids, load, limit=100):
         )
         if ref_id in results:
             continue
-        ex = load(item)
-        if ex.get("run_id") != rid or (ex.get("icp") or {}).get("icp_id") != icp_id:
-            raise ValueError("training inventory and native export identities differ")
-        fail = training_dataset.example_exclusion(ex, training_dataset.Rules())
+        record, fail = _research_record(load(item), rid, icp_id, ref_id)
         if fail:
             reasons[fail] += 1
-            continue
-        config = training_dataset.label_scorer_configuration(ex)
-        record = {
-            "run_id": rid,
-            "split": "train",
-            "example_hash": ex["example_hash"],
-            "scorer_image_digest": config["scorer_image_digest"],
-            "scorer_policy_hash": contracts.document_hash(config["scorer_policy"]),
-        }
-        observed_at = (ex.get("competition_cost_eligibility") or {}).get("observed_at")
-        if observed_at is not None:
-            record["cost_read_at"] = observed_at
-        cases = FrozenResearchCases(None, None, {ref_id: record})
-        cases.fetch = lambda _rid: ex
-        try:
-            case = cases.load({"scenario_id": ref_id})
-        except ValueError:
-            reasons["unusable_research_authority"] += 1
-            continue
-        if not case["labels"]:
-            reasons["no_evidenced_native_labels"] += 1
             continue
         results[ref_id] = record
         if len(results) >= limit:
             break
     return results, dict(reasons)
+
+
+def _research_record(ex, rid, icp_id, ref_id):
+    """Release the export, scorer configuration and case before loading the next export."""
+    if ex.get("run_id") != rid or (ex.get("icp") or {}).get("icp_id") != icp_id:
+        raise ValueError("training inventory and native export identities differ")
+    fail = training_dataset.example_exclusion(ex, training_dataset.Rules())
+    if fail:
+        return None, fail
+    config = training_dataset.label_scorer_configuration(ex)
+    record = {
+        "run_id": rid,
+        "split": "train",
+        "example_hash": ex["example_hash"],
+        "scorer_image_digest": config["scorer_image_digest"],
+        "scorer_policy_hash": contracts.document_hash(config["scorer_policy"]),
+    }
+    observed_at = (ex.get("competition_cost_eligibility") or {}).get("observed_at")
+    if observed_at is not None:
+        record["cost_read_at"] = observed_at
+    cases = FrozenResearchCases(None, None, {ref_id: record})
+    cases.fetch = lambda _rid: ex
+    try:
+        case = cases.load({"scenario_id": ref_id})
+    except ValueError:
+        return None, "unusable_research_authority"
+    if not case["labels"]:
+        return None, "no_evidenced_native_labels"
+    return record, None
 
 
 def main(argv=None):

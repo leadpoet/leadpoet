@@ -79,21 +79,24 @@ def test_changed_inventory_is_refused(merged):
             gate.render(merged.replace(old, new, 1), pilot_blocks=6, stage="pilot")
 
 
-def test_commitment_rights_pilot_is_the_generated_gate():
-    """1003. The merged file has to be exactly what the generator prints from the merged registration."""
-    registered = (SCRIPTS / "1258-register-muse-commitment-rights-disabled.sql").read_text()
+@pytest.mark.parametrize("stem, registered, opened, blocks, pilot", [
+    ("RG", "1258-register-muse-commitment-rights-disabled.sql", "1259-open-commitment-rights-pilot.sql", 144, 16),
+    ("BN", "1261-register-muse-missing-terms-disabled.sql", "1262-open-missing-terms-pilot.sql", 57, 9)])
+def test_merged_pilot_is_the_generated_gate(stem, registered, opened, blocks, pilot):
+    """1003 and 1008. The merged file has to be exactly what the generator prints from the merged registration."""
+    registered = (SCRIPTS / registered).read_text()
     plan, _, _ = gate.load(registered)
-    assert plan["stem"] == "RG" and plan["source"] == skills.MUSE_RG_SOURCE and plan["roster"] == skills.MUSE_RG_PIN
-    assert len(plan["batches"]) == 144
+    assert plan["stem"] == stem and plan["source"] == getattr(skills, f"MUSE_{stem}_SOURCE")
+    assert plan["roster"] == getattr(skills, f"MUSE_{stem}_PIN") and len(plan["batches"]) == blocks
     for i, row in enumerate(plan["batches"]):
         for part, start, stop in (("canary", 0, 2), ("held", 2, 20)):
-            _, summary = prepare(f"base-skills-muse-rg{i:03d}-{start}-{stop}", [
-                [row["batch"], slot, f"RG{i:03d}-s{slot+1}", registration.MODEL, 1, registration.CAP]
+            _, summary = prepare(f"base-skills-muse-{stem.lower()}{i:03d}-{start}-{stop}", [
+                [row["batch"], slot, f"{stem}{i:03d}-s{slot+1}", registration.MODEL, 1, registration.CAP]
                 for slot in range(start, stop)])
             assert row[part] == dict(summary, start=start, stop=stop)
-    opening = (SCRIPTS / "1259-open-commitment-rights-pilot.sql").read_text()
-    assert opening == gate.render(registered, pilot_blocks=16, stage="pilot")
-    assert "IS DISTINCT FROM 320\n" in opening and "chosen := scopes[1:32];" in opening
+    opening = (SCRIPTS / opened).read_text()
+    assert opening == gate.render(registered, pilot_blocks=pilot, stage="pilot")
+    assert f"IS DISTINCT FROM {20 * pilot}\n" in opening and f"chosen := scopes[1:{2 * pilot}];" in opening
 
 
 def check_two_gates(p, claim, settle, ledger_fingerprints):

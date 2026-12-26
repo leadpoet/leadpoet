@@ -62,7 +62,7 @@ def test_disabled_windows_match_native_plan(tmp_path, monkeypatch):
     assert sql.count("WHERE a.enabled)<>0") == 2
 
 
-@pytest.mark.parametrize("stem", ["WF", "EO", "IS", "IV", "SP", "TC", "PC", "CL", "EC", "RG"])
+@pytest.mark.parametrize("stem", ["WF", "EO", "IS", "IV", "SP", "TC", "PC", "CL", "EC", "RG", "BN"])
 def test_each_study_pins_one_independent_request_pack(tmp_path, stem, monkeypatch):
     # Simulate an unregistered study even on an operator with that private pack installed.
     monkeypatch.setattr(skills, "ROSTERS", tuple(r for r in skills.ROSTERS if r not in skills.MUSE_STUDIES))

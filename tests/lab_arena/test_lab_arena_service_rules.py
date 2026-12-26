@@ -1963,8 +1963,7 @@ def test_public_current_discovers_latest_published_round_without_rewards():
             if status == "published":
                 assert _kwargs["limit"] == 1
                 assert _kwargs["columns"] == (
-                    "round_id,status,published_at,configuration_doc:lab_arena_public_configuration_v1,king_outcome,"
-                    "king_hotkey,effective_reward_epoch,reward_basis_hash"
+                    "round_id,status,published_at,cfg_mode:configuration_doc->mode::text"
                 )
                 assert _kwargs["mode"] == "live"
                 assert _kwargs["network_name"] == "finney"

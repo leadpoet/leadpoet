@@ -657,8 +657,8 @@ class TrajectoryArchive:
         }
 
 
-def partial_generator(objects, job, expected_events=None):
-    """Recover only checked model-visible events. Private world and gold data stay in storage."""
+def partial_generator(objects, job, expected_events=None, *, on_event=None):
+    """Recover checked visible events, optionally observing each verified event in the same pass."""
     from lab_arena.collection_generation import encoded, visible_reply
     from lab_arena.collection_workflow import read_artifact
     from lab_arena.collection_journal import WorkflowJournal
@@ -668,7 +668,9 @@ def partial_generator(objects, job, expected_events=None):
     safe = True
     saw_start = False
     finish = None
-    for data, _ in journal.read(expected_events):
+    for index, (data, _) in enumerate(journal.read(expected_events)):
+        if on_event is not None:
+            on_event(index, data)
         event = json.loads(data)
         kind = event["kind"]
         if not saw_start and kind != "start":

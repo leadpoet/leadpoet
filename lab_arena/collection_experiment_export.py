@@ -585,12 +585,13 @@ def write_dataset(
                 journal = WorkflowJournal(objects, batch, rid)
                 replies = []
                 paid_prefix_calls = 0
+                partial_event_stream = full is not None and job["status"] == "failed"
+
                 # Native replay already checked the full journal and bound each generator
                 # event to its original wire reply. Do not re-download the entire event stream.
                 if native is None:
-                    for idx, (event, _) in enumerate(
-                        journal.read(None if incomplete else event_hashes)
-                    ):
+                    def observe_event(idx, event):
+                        nonlocal last_event, paid_prefix_calls
                         if full_trajectories:
                             observed_event = last_event = json.loads(event)
                             if observed_event["kind"] == "reply":
@@ -604,6 +605,12 @@ def write_dataset(
                                 replies.append({k: observed_event.get(k) for k in ("kind", "receipt", "model", "usage")})
                         if not trained:
                             z.writestr(f"{rid}/events/{idx:05d}.json", event)
+
+                    if not partial_event_stream:
+                        for idx, (event, _) in enumerate(
+                            journal.read(None if incomplete else event_hashes)
+                        ):
+                            observe_event(idx, event)
                 if job["status"] == "failed" or not job.get("artifact_sha256"):
                     if job["status"] not in {"failed", "running"}:
                         raise ValueError("completed experiment missing archive")
@@ -635,9 +642,17 @@ def write_dataset(
                                 )
                             split = split_doc
                         stamp = saved("split-stamp")
-                        generator, calls, hold = trajectories.partial_generator(
-                            objects, job, None if incomplete else event_hashes
-                        )
+                        if partial_event_stream:
+                            generator, calls, hold = trajectories.partial_generator(
+                                objects,
+                                job,
+                                None if incomplete else event_hashes,
+                                on_event=observe_event,
+                            )
+                        else:
+                            generator, calls, hold = trajectories.partial_generator(
+                                objects, job, None if incomplete else event_hashes
+                            )
                         student = (
                             saved("student-source")
                             if case.get("source_sha256")

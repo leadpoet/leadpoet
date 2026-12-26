@@ -7228,6 +7228,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
                                  model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",
                                                      f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
     _check_sales_study_opening(p, claim_eval, settle_eval)
+    _check_cancel_fresh_sales(p)
     assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -7963,3 +7964,34 @@ def _check_second_block(p, batches, grants, operator, claim_eval, settle_eval, s
             _check_second_block(p, batches[2::2], grants, operator, claim_eval, settle_eval, study, block=2)
         elif block < 4:
             _check_second_block(p, batches[1:], grants, operator, claim_eval, settle_eval, study, block=block+1)
+
+
+def _check_cancel_fresh_sales(p):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+
+    def migrate(number):
+        with closing(p.driver.connect(**p.dsn)) as conn:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE rate_test_migrator")
+                cur.execute(next(scripts.glob(f"{number}-*.sql")).read_text())
+
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    before = p.sql(grants, owner=True)
+    migrate(1188)
+    with pytest.raises(p.driver.Error, match="832 registration or opening differs"):
+        migrate(1201)
+    migrate(1191)
+    both = p.sql(grants, owner=True)
+    new = both.keys() - before.keys()
+    assert len(new) == 238
+    opened = {k for k in new if both[k]["enabled"]}
+    assert len(opened) == 6 and sum(both[k]["slot_count"] for k in opened) == 12
+    ledger = _ledger_fingerprints(p)
+    migrate(1201)
+    migrate(1201)
+    assert p.sql(grants, owner=True) == {k: dict(v, enabled=False) if k in opened else v for k, v in both.items()}
+    assert _ledger_fingerprints(p) == ledger
+    for later in (1189, 1190, 1192, 1193):
+        with pytest.raises(p.driver.Error, match="open windows differ"):
+            migrate(later)

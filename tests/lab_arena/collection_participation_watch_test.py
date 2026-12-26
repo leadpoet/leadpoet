@@ -635,9 +635,11 @@ def test_one_funding_account_without_a_recently_checked_backup_warns_once(tmp_pa
         return watch.FUNDING_ALERT in watch.notices({"funding": payload})
 
     assert warned()  # One account, no backup at all.
-    assert warned(backups=1, minutes=10_000, room=5)  # The only backup was last checked a week ago.
-    assert warned(backups=1, minutes=1441, room=5)
-    assert not warned(backups=1, minutes=1440, room=5)
+    assert warned(backups=1, minutes=10_000, room=25_000_000)  # The only backup was last checked a week ago.
+    assert warned(backups=1, minutes=1441, room=25_000_000)
+    assert not warned(backups=1, minutes=1440, room=25_000_000)
+    # A fresh reading of too little money is not a backup. An empty account must not end the warning.
+    assert warned(backups=1, minutes=1, room=0) and warned(backups=1, minutes=1, room=24_999_999)
     assert not warned(accounts=2, starts=1000, top=899)
     assert warned(accounts=2, starts=1000, top=900)
     # Starts without a known account are left out of the share.
@@ -654,11 +656,11 @@ def test_one_funding_account_without_a_recently_checked_backup_warns_once(tmp_pa
     # A failed read keeps the last observation and says it is stale.
     failed = signals(read_errors={"funding": "ArenaStoreError"})
     assert failed[watch.FUNDING_ALERT] is True and failed["funding read unavailable"] == 1
-    cleared = signals(funding=reading(backups=1, minutes=3, room=5))
+    cleared = signals(funding=reading(backups=1, minutes=3, room=25_000_000))
     assert watch.FUNDING_ALERT not in cleared and "funding read unavailable" not in cleared
     assert "enrollment checks its balance" in watch.FUNDING_ALERT and "never polled" in watch.FUNDING_ALERT
 
-    good = reading(backups=1, minutes=3, room=5)
+    good = reading(backups=1, minutes=3, room=25_000_000)
     for bad in ({**good, "starts_24h": -1}, {**good, "accounts_24h": True}, {**good, "top_starts_24h": "1"},
                 {**good, "backup_verified_minutes": 1.5}, {**good, "backup_room_microusd": -1},
                 {**good, "backup_room_microusd": None}, {**good, "backup_accounts": 0},

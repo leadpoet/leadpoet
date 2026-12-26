@@ -37,8 +37,10 @@ RESERVE_ALERT = "approved queue windows cover under 24 hours of starts; " + NO_P
 FUNDING_MIN_STARTS = 100
 FUNDING_TOP_PERCENT = 90
 FUNDING_BACKUP_MINUTES = 24 * 60
+# The most money held at once in the busiest week through 2026-12-26 was $24.90.
+FUNDING_BACKUP_ROOM = 25_000_000
 FUNDING_ALERT = ("one provider account paid for at least 90% of the last day's starts and no backup account "
-                 "had a balance check in 24 hours; idle keys are never polled, so ask a second funder to "
+                 "showed at least $25 in 24 hours; idle keys are never polled, so ask a second funder to "
                  "renew a grant (enrollment checks its balance)")
 # Escalate before the approved queue runs dry. Project exhaustion from the startable supply at the
 # faster of the current pace and the peak of the last six hours, so a stalled queue cannot look
@@ -334,7 +336,8 @@ def funding_concentrated(funding):
     age = funding["backup_verified_minutes"]
     return (funding["starts_24h"] >= FUNDING_MIN_STARTS and attributed > 0
             and funding["top_starts_24h"] * 100 >= attributed * FUNDING_TOP_PERCENT
-            and (not funding["backup_accounts"] or age is None or age > FUNDING_BACKUP_MINUTES))
+            and (not funding["backup_accounts"] or age is None or age > FUNDING_BACKUP_MINUTES
+                 or funding["backup_room_microusd"] < FUNDING_BACKUP_ROOM))
 
 
 def dispatch_snapshot(db, *, selection=None):

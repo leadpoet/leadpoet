@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 
+from lab_arena.bounded_io import read_bounded
 from lab_arena import contracts, training_dataset
 from lab_arena.collection_research import FrozenResearchCases
 
@@ -22,9 +23,8 @@ def _example(path):
     # lose authority and are refused by example_exclusion's original hash.
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rb") as handle:
-        raw = handle.read(MAX_EXAMPLE_BYTES + 1)
-    if len(raw) > MAX_EXAMPLE_BYTES:
-        raise ValueError("native export size exceeds limit")
+        raw = read_bounded(handle, MAX_EXAMPLE_BYTES,
+                           error="native export size exceeds limit")
     return json.loads(raw)
 
 

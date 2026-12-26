@@ -552,6 +552,8 @@ DEFAULT_COST_PER_COMPANY_MICROUSD = contracts.PER_ICP_QUALIFIED_PAIR_CAP_MICROUS
 DEFAULT_EXECUTION_ICP_CAP_MICROUSD = contracts.PER_ICP_EXECUTION_CAP_MICROUSD
 # A reopened published round reviews its provider-outage rejections for this long.
 REVIEW_REOPEN_WINDOW_SECONDS = 3600
+# Retired empty review scans recheck once per minute while guard polling stays unchanged.
+_REVIEW_IDLE_SCAN_TTL_SECONDS = 60.0
 DEFAULT_STAGE_MINUTES = {
     "benchmark": 30,
     "stage_1": 240,
@@ -1330,6 +1332,9 @@ class ArenaService:
             submission_rate_limit.SubmissionRequestLimiter()
         )
         self._scorer_policy = scoring.build_scorer_policy()
+        # (expires_at, scope_tuple) binds this hint to the service without a
+        # transport reference or a permanent latch.
+        self._review_idle_scan: Optional[Tuple[float, Tuple[Any, ...]]] = None
         self._brokers: Dict[Tuple[str, str], broker_module.Broker] = {}
         self._openrouter_reconciliation_after: Dict[Tuple[str, str], int] = {}
         self._openrouter_billing_run_after: Dict[str, str] = {}
@@ -2753,8 +2758,40 @@ class ArenaService:
         reviewer = self._config.code_reviewer
         if reviewer is None:
             raise ServiceError("code_review_unavailable", 503)
+        idle_scope = (
+            self._config, self._store, getattr(self._config, "mode", None),
+            getattr(self._config, "network_name", "finney"),
+            getattr(self._config, "netuid", 71),
+            getattr(self._config, "pinned_round_id", None),
+            getattr(self._config, "collection_emission_valuation", None),
+        )
+        idle_scan = getattr(self, "_review_idle_scan", None)
+        now = time.monotonic()
+        if (idle_scan is not None and idle_scan[0] > now
+                and all(saved is current for saved, current in
+                        zip(idle_scan[1], idle_scope, strict=True))):
+            return {"reviewed": 0}
+        self._review_idle_scan = None
+
+        # Keep the original full scan on every ordinary scope and whenever it
+        # finds work. A retired idle scope gets a short hint only after a
+        # positive retirement marker and a second successful empty read.
+        active_rounds = self.active_rounds()
+        if active_rounds == []:
+            try:
+                retirement_start = self._collection_reward_start()
+            except Exception:
+                # This optional proof must not change the successful empty scan.
+                retirement_start = None
+            if retirement_start is not None:
+                active_rounds = self.active_rounds()
+                if active_rounds == []:
+                    self._review_idle_scan = (
+                        time.monotonic() + _REVIEW_IDLE_SCAN_TTL_SECONDS,
+                        idle_scope,
+                    )
         candidates = []
-        for active in self.active_rounds():
+        for active in active_rounds:
             round_row = self._round(active["round_id"])
             # Review only after source replacements close. The database repeats
             # this check under its admission lock before reserving review spend.

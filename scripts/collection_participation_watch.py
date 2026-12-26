@@ -31,6 +31,17 @@ LOW_USE_ALERT = ("collection used under 25% of its 90% emission limit for 3 fina
 # Approved auto-refill windows (875/878) need owner review before they run out.
 RESERVE_HOURS = 24
 RESERVE_ALERT = "approved queue windows cover under 24 hours of starts; " + NO_PADDING
+# One billing account paying for nearly everything is safe only while another account has
+# recently shown funds. Idle keys are never polled: a balance is read at enrollment and while
+# a live worker holds the key, so only a renewed grant can refresh an idle backup.
+FUNDING_MIN_STARTS = 100
+FUNDING_TOP_PERCENT = 90
+FUNDING_BACKUP_MINUTES = 24 * 60
+# The most money held at once in the busiest week through 2026-12-26 was $24.90.
+FUNDING_BACKUP_ROOM = 25_000_000
+FUNDING_ALERT = ("one provider account paid for at least 90% of the last day's starts and no backup account "
+                 "showed at least $25 in 24 hours; idle keys are never polled, so ask a second funder to "
+                 "renew a grant (enrollment checks its balance)")
 # Escalate before the approved queue runs dry. Project exhaustion from the startable supply at the
 # faster of the current pace and the peak of the last six hours, so a stalled queue cannot look
 # like a long runway. These ask an owner to act; they never approve windows or change spend.
@@ -301,6 +312,32 @@ def reserve_snapshot(db):
     # waves and retired routes. Keep that count distinct from worker previews.
     return {"windows": runway["windows"], "draws": runway["draws"],
             "unissued": runway["ready"], "starts_30m": runway["starts_30m"]}
+
+
+def funding_snapshot(db):
+    """How concentrated live funding is, and how fresh the best backup account is. Counts only."""
+    funding = db.rpc("collection_funding_concentration_v1", {})
+    counts = ("starts_24h", "unattributed_24h", "accounts_24h", "top_starts_24h", "backup_accounts")
+    reading = ("backup_verified_minutes", "backup_room_microusd")
+    if (not isinstance(funding, dict) or set(funding) != {*counts, *reading}
+            or any(type(funding[k]) is not int or funding[k] < 0 for k in counts)
+            or any(funding[k] is not None and (type(funding[k]) is not int or funding[k] < 0) for k in reading)
+            or (funding[reading[0]] is None) != (funding[reading[1]] is None)
+            or (not funding["backup_accounts"] and funding[reading[0]] is not None)
+            or funding["top_starts_24h"] + funding["unattributed_24h"] > funding["starts_24h"]
+            or bool(funding["accounts_24h"]) != bool(funding["top_starts_24h"])):
+        raise ValueError("invalid funding concentration readback")
+    return funding
+
+
+def funding_concentrated(funding):
+    """One account pays for nearly all attributed work and no other has a balance check within a day."""
+    attributed = funding["starts_24h"] - funding["unattributed_24h"]
+    age = funding["backup_verified_minutes"]
+    return (funding["starts_24h"] >= FUNDING_MIN_STARTS and attributed > 0
+            and funding["top_starts_24h"] * 100 >= attributed * FUNDING_TOP_PERCENT
+            and (not funding["backup_accounts"] or age is None or age > FUNDING_BACKUP_MINUTES
+                 or funding["backup_room_microusd"] < FUNDING_BACKUP_ROOM))
 
 
 def dispatch_snapshot(db, *, selection=None):
@@ -608,6 +645,8 @@ def notices(data, *, observed=None):
         elif observed.get("dispatch", {}).get("preview_batches") == 0:
             supply = dict(supply, unissued=0)
         signals[RESERVE_ALERT] = reserve_short(supply)
+    if "funding" in data:
+        signals[FUNDING_ALERT] = funding_concentrated(data["funding"])
     signals["private export indexes awaiting successful backup"] = data.get("snapshot_archives", {}).get("errors")
     signals["unverified training download sources"] = data.get("training_sources", {}).get("invalid")
     if "retention" in data:
@@ -735,7 +774,7 @@ def save(directory, data):
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
-    for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention", "daily_targets",
+    for name in ("exports", "logging_enforcement", "utilization", "reserve", "funding", "retention", "daily_targets",
                  "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
@@ -953,6 +992,13 @@ def main():
             data["reserve"] = reserve_snapshot(db)
     except Exception as exc:
         data["read_errors"]["reserve"] = type(exc).__name__
+    try:
+        if db is None:
+            data["read_errors"]["funding"] = "StoreUnavailable"
+        else:
+            data["funding"] = funding_snapshot(db)
+    except Exception as exc:
+        data["read_errors"]["funding"] = type(exc).__name__
     if db is not None:
         try:
             from scripts.run_locked_collection import _pack_selection
@@ -1038,7 +1084,7 @@ def main():
         data["read_errors"]["research_exports"] = type(exc).__name__
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
-    advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve", "dispatch",
+    advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve", "funding", "dispatch",
                 "panel_routes", "capacity", "runway", "daily_targets", "preview_idle",
                 "retention", "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"}
     if "settlement_first_epoch" in data and "settlement" in data:

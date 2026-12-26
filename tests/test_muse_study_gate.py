@@ -94,6 +94,12 @@ def test_commitment_rights_pilot_is_the_generated_gate():
     opening = (SCRIPTS / "1259-open-commitment-rights-pilot.sql").read_text()
     assert opening == gate.render(registered, pilot_blocks=16, stage="pilot")
     assert "IS DISTINCT FROM 320\n" in opening and "chosen := scopes[1:32];" in opening
+    # The export, receipts and bills of the 320 pilot calls, verified away from the ledger.
+    main = (SCRIPTS / "1261-open-commitment-rights-main.sql").read_text()
+    assert main == gate.render(registered, pilot_blocks=16, stage="main", evidence=dict(
+        export="94e027e5127e457f12a58582c62c0b4157d6f57fc92f8a30c08b6efa294ebb3c",
+        receipts="cd37fc7676dd08a930876cdd255b4eaebec5e0ec6b974f0e968fb99f239a8a88", provider=743161, target=966251))
+    assert "IS DISTINCT FROM 2560\n" in main and "chosen := scopes[33:];" in main
 
 
 def check_two_gates(p, claim, settle, ledger_fingerprints):

@@ -186,7 +186,31 @@ def roster_pool(ranked_pool):
         yield ranked_pool
 
 
-@pytest.mark.parametrize("stop_561", [False, True], ids=["complete", "stopped-561"])
+# The stopped #561 history is too long for one CI partition. Each part replays the
+# shared history through 1133, then runs its own later stages on that ledger.
+# Sales arms: label, registration migration, wave-1 release migration, model, route, cap.
+SALES_ARMS = {
+    "sales-1": (
+        ("Luna", 1147, 1151, "openai/gpt-6-luna", "azure", 7521),
+        ("Astra", 1150, 1155, "openai/gpt-6.3-astra", "openai", 384369),
+        ("Kimi", 1157, 1160, "moonshotai/kimi-k3.1-pro", "deepinfra/bf16", 99226),
+        ("GLM", 1158, 1162, "z-ai/glm-5.4", "primeintellect", 45540),
+        ("GLM2", 1179, 1180, "z-ai/glm-5.4", "primeintellect", 45540),
+        ("Mistral", 1159, 1164, "mistralai/mistral-5-flash", "mistral/zdr", 3165),
+        ("Sol", 1170, 1171, "openai/gpt-6.2-sol", "openai", 150406),
+    ),
+    "sales-2": (
+        ("Opus", 1173, 1174, "anthropic/claude-opus-5.6", "google-vertex/global", 192185),
+        ("Fable", 1176, 1177, "anthropic/claude-fable-5.2", "google-vertex/global", 384369),
+        ("Qwen4", 1182, 1183, "qwen/qwen4-35b-a3b", "coreweave/bf16", 3385),
+        ("GLM-Flash", 1185, 1186, "z-ai/glm-5.3-flash", "hyperbolic/zdr/bf16", 4095),
+    ),
+}
+STOPPED_561_PARTS = ("paired", *SALES_ARMS, "studies")
+
+
+@pytest.mark.parametrize("stop_561", [None, *STOPPED_561_PARTS],
+                         ids=["complete", *(f"stopped-561-{part}" for part in STOPPED_561_PARTS)])
 def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool, stop_561):
     from lab_arena import collection_icp_fit as icp_measure, ranked_campaign
     from lab_arena.collection_pool import POOL_TERMS_BY_RATE
@@ -4841,7 +4865,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool, stop_561):
     _check_quote_disclosure_scored(p, claim_eval, settle_eval)
     _check_skill_additions_opening(p, claim_eval, settle_eval)
     _check_state_repair_opening(p, claim_eval, settle_eval)
-    _check_escalation_opening(p, claim_eval, settle_eval, refuse_eval if stop_561 else None)
+    _check_escalation_opening(p, claim_eval, settle_eval, refuse_eval if stop_561 else None, stop_561)
 
 
 def _read_rows(migration: str, marker: str) -> list[dict]:
@@ -5764,7 +5788,7 @@ def _check_linked_continuation(p, rows, old_rows, scopes, opened):
     assert _ledger_fingerprints(p) == before and _registrations(p, old + batches) == preserved
 
 
-def _check_escalation_opening(p, claim_eval, settle_eval, stopped):
+def _check_escalation_opening(p, claim_eval, settle_eval, stopped, history_part):
     """Each model has two 20-slot batches. Only explicit, reviewed windows advance."""
     from scripts.collection_queue_receipts import prepare
 
@@ -5852,7 +5876,7 @@ def _check_escalation_opening(p, claim_eval, settle_eval, stopped):
 
     if stopped:
         _check_stopped_escalation(p, rows, ids, windows, claim_eval, settle_eval, stopped)
-        _check_commercial_conflict(p, rows, claim_eval, settle_eval, stopped)
+        _check_commercial_conflict(p, rows, claim_eval, settle_eval, stopped, history_part)
         assert _pilot_snapshot(p, old_ids, old_keys) == historical
         return
 
@@ -5980,7 +6004,7 @@ def _check_stopped_escalation(p, rows, ids, windows, claim_eval, settle_eval, re
             p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (windows[key],), owner=True)
 
 
-def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_eval):
+def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_eval, history_part):
     """New grants must leave the completed, failed and never-issued #561 draws intact."""
     from scripts.collection_queue_receipts import prepare
 
@@ -6116,7 +6140,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_
     _check_sales_policy_registration(p, claim_eval, settle_eval, source_check=True)
     _check_email_revision_registration(p, claim_eval, settle_eval)
     _check_sales_policy_registration(p, claim_eval, settle_eval, withheld=True)
-    _check_partner_binding_registration(p, claim_eval, settle_eval)
+    _check_partner_binding_registration(p, claim_eval, settle_eval, history_part)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -7153,7 +7177,7 @@ def _paired_fixture(card, waves, stem, name, models, review_pin):
     return raw, receipts
 
 
-def _check_partner_binding_registration(p, claim_eval, settle_eval):
+def _check_partner_binding_registration(p, claim_eval, settle_eval, history_part):
     """Apply 1133 over paid history and exercise the ten original slots through native roles."""
     # Finish the 1131 and 1132 fixture selections before fingerprinting prior ledgers.
     previous = p.sql("SELECT jsonb_agg(batch_id) FROM collection_batches "
@@ -7207,47 +7231,41 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval):
                          provider_credit=proof("paired-facility-test", fixture_limit)))
     assert p.rpc("register", *grant)["status"] == "enrolled"
 
-    precedence_ids = _check_paired_opening(p, claim_eval, settle_eval, study="precedence")
-    prior_rosters = _registrations(p, precedence_ids)
-    _check_paired_opening(p, claim_eval, settle_eval, study="audience")
-    _check_facility_opening(p, claim_eval, settle_eval)
-    _check_sales_arm_opening(p, claim_eval, settle_eval, "Luna", "1147-register-sales-luna-opening.sql",
-                             "openai/gpt-6-luna", "azure", 7521,
-                             ("1151-open-sales-luna-wave1-remainder.sql", "1152-open-sales-luna-waves-2-3.sql"))
-    _check_sales_arm_opening(p, claim_eval, settle_eval, "Astra", "1150-register-sales-astra-opening.sql",
-                             "openai/gpt-6.3-astra", "openai", 384369,
-                             ("1155-open-sales-astra-wave1-remainder.sql", "1156-open-sales-astra-waves-2-3.sql"))
-    for label, number, wave, model, route, cap in (
-            ("Kimi", 1157, 1160, "moonshotai/kimi-k3.1-pro", "deepinfra/bf16", 99226),
-            ("GLM", 1158, 1162, "z-ai/glm-5.4", "primeintellect", 45540),
-            ("GLM2", 1179, 1180, "z-ai/glm-5.4", "primeintellect", 45540),
-            ("Mistral", 1159, 1164, "mistralai/mistral-5-flash", "mistral/zdr", 3165),
-            ("Sol", 1170, 1171, "openai/gpt-6.2-sol", "openai", 150406),
-            ("Opus", 1173, 1174, "anthropic/claude-opus-5.6", "google-vertex/global", 192185),
-            ("Fable", 1176, 1177, "anthropic/claude-fable-5.2", "google-vertex/global", 384369),
-            ("Qwen4", 1182, 1183, "qwen/qwen4-35b-a3b", "coreweave/bf16", 3385),
-            ("GLM-Flash", 1185, 1186, "z-ai/glm-5.3-flash", "hyperbolic/zdr/bf16", 4095)):
-        tag = label.lower()
-        _check_sales_arm_opening(p, claim_eval, settle_eval, label, f"{number}-register-sales-{tag}-opening.sql",
-                                 model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",
-                                                     f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
-    _check_sales_study_opening(p, claim_eval, settle_eval)
-    _check_cancel_fresh_sales(p)
-    _check_disabled_muse_studies(p)
-    from tests.lab_arena.iv_opening_pg_test import check_iv_after_canary
-    check_iv_after_canary(p, claim_eval, settle_eval)
-    assert _registrations(p, precedence_ids) == prior_rosters
+    assert history_part in STOPPED_561_PARTS
+    if history_part in SALES_ARMS:
+        for label, number, wave, model, route, cap in SALES_ARMS[history_part]:
+            tag = label.lower()
+            _check_sales_arm_opening(p, claim_eval, settle_eval, label, f"{number}-register-sales-{tag}-opening.sql",
+                                     model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",
+                                                         f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
+        if history_part == "sales-2":
+            _check_sales_study_opening(p, claim_eval, settle_eval)
+            _check_cancel_fresh_sales(p)
+    else:
+        # Later registrations need the precedence windows. The paired part also opens them.
+        precedence_ids = _check_paired_opening(p, claim_eval, settle_eval, study="precedence",
+                                               register_only=history_part != "paired")
+        prior_rosters = _registrations(p, precedence_ids)
+        if history_part == "paired":
+            _check_paired_opening(p, claim_eval, settle_eval, study="audience")
+            _check_facility_opening(p, claim_eval, settle_eval)
+            from tests.lab_arena.iv_opening_pg_test import check_iv_after_canary
+            check_iv_after_canary(p, claim_eval, settle_eval)
+        else:
+            _check_disabled_muse_studies(p)
+        assert _registrations(p, precedence_ids) == prior_rosters
     assert _registrations(p, partner_ids) == native and stopped_history() == history
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
                  (partner_ids,), owner=True) == 10
-    _check_investigation_continuation(p, claim_eval, settle_eval)
-    from tests.test_tc_opening import check_tc_pilot
-    check_tc_pilot(p, claim_eval, settle_eval, _ledger_fingerprints)
-    from tests.test_muse_study_gate import check_two_gates
-    check_two_gates(p, claim_eval, settle_eval, _ledger_fingerprints)
+    if history_part == "studies":
+        _check_investigation_continuation(p, claim_eval, settle_eval)
+        from tests.test_tc_opening import check_tc_pilot
+        check_tc_pilot(p, claim_eval, settle_eval, _ledger_fingerprints)
+        from tests.test_muse_study_gate import check_two_gates
+        check_two_gates(p, claim_eval, settle_eval, _ledger_fingerprints)
 
 
-def _check_paired_opening(p, claim_eval, settle_eval, *, study):
+def _check_paired_opening(p, claim_eval, settle_eval, *, study, register_only=False):
     from lab_arena import collection_base_skills as skills
     from scripts import arena_rds_migration as runner
 
@@ -7309,6 +7327,8 @@ def _check_paired_opening(p, claim_eval, settle_eval, *, study):
     assert p.sql(grants, owner=True) == granted and all(granted[k] == v for k, v in before.items())
     assert _ledger_fingerprints(p) == ledger
     actual = _registrations(p, ids)
+    if register_only:
+        return ids
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
         operator(receipts[batches[0]["prefix"], "canary"] + " ")
     for i, row in enumerate(batches):

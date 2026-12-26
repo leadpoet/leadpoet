@@ -86,3 +86,61 @@ def test_refuse_ambiguous_or_nonprivate_receipts(tmp_path):
     path.write_bytes(b'{"scope":"other",' + path.read_bytes()[1:])
     with pytest.raises(ValueError, match="ambiguous"):
         receipts.review([path])
+
+
+def test_progress_isolated_windows_and_no_false_completion():
+    from datetime import datetime, timedelta, timezone
+    from scripts.collection_window_progress import summary
+
+    start = datetime(2026, 12, 25, tzinfo=timezone.utc)
+    finish = start + timedelta(seconds=20)
+    job = dict(status="accepted", enabled=True, registered_batch=True, queued=True, cooling=False,
+               selected=start, registered=start, started=start, first_reservation=start,
+               last_usage=start+timedelta(seconds=9), finished=finish, captured=True,
+               calls=1, bills=1, cost=7, held=0, throttles=0)
+    complete = summary([job], finish)
+    assert complete["state"] == "verify_export"
+    assert complete["p95_post_usage_s"] == 11
+    assert complete["provider_microusd"] == 7 and complete["unpriced_calls"] == 0
+    pending = dict(job, status="failed", captured=False, bills=0, cost=0, held=40, throttles=1)
+    partial = summary([job, pending], finish)
+    assert partial["state"] == "inspect" and partial["receipted_accepted"] == 1
+    assert partial["unpriced_calls"] == 1 and partial["unsettled_cap_microusd"] == 40
+    assert partial["provider_microusd"] == 7 and partial["throttles"] == 1
+    assert summary([dict(job, captured=False)], finish)["state"] == "inspect"
+    assert summary([dict(job, selected=None)], finish)["state"] == "inspect"
+    new = dict(job, status=None, started=None, finished=None, calls=0, bills=0, cost=0)
+    assert summary([new], finish)["waiting_for_first_s"] == 20
+    assert summary([new], finish)["state"] == "awaiting_claim"
+    for update, reason in ((dict(enabled=None), "unregistered_scope"), (dict(enabled=False), "disabled_scope"),
+                           (dict(queued=False), "not_selected"), (dict(cooling=True), "route_backoff"),
+                           (dict(registered_batch=False), "batch_unavailable")):
+        state = summary([dict(new, **update)], finish)
+        assert state["state"] == "inspect" and reason in state["checks"]
+
+
+def test_progress_needs_explicit_operator_and_never_reports_private_input(tmp_path, capsys, monkeypatch):
+    from scripts import collection_window_progress as progress
+
+    calls = []
+    def report(scopes, slots, port, ca):
+        calls.append(port)
+        assert len(slots) == 1 and slots[0]["digest"] == scopes[0]["scope_sha256"]
+        assert "sensitive" not in json.dumps(slots)
+        return {"windows": [{"state": "inspect"}]}
+
+    monkeypatch.setattr(progress, "observe", report)
+    receipt = tmp_path/"request"
+    receipts.prepare("sensitive", [["batch", 1, "sensitive", "model", 0, 40]], receipt)
+    args = [str(receipt), "--local-port", "5433", "--ca-file", str(tmp_path/"ca")]
+    with pytest.raises(SystemExit):
+        receipts.main(args)
+    with pytest.raises(SystemExit):
+        receipts.main([str(receipt), "--progress"])
+    with pytest.raises(SystemExit):
+        receipts.main(args + ["--progress", str(receipt)])
+    assert calls == []
+    receipts.main(args + ["--progress"])
+    lines = capsys.readouterr().out
+    assert "sensitive" not in lines and "batch" not in lines and calls == [5433]
+    assert json.loads(lines)["progress"]["windows"] == [{"state":"inspect"}]

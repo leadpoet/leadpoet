@@ -132,7 +132,7 @@ def test_seed_must_match_the_order_even_with_consistent_wire_hashes(tmp_path, mo
         registration.plan(tmp_path, **settings)
 
 
-@pytest.mark.parametrize("migration,stem,waves", [(1202, "IS", 128), (1204, "IV", 96), (1206, "SP", 128)])
+@pytest.mark.parametrize("migration,stem,waves", [(1202, "IS", 128), (1204, "IV", 96), (1206, "SP", 128), (1208, "EO", 96)])
 def test_committed_muse_scopes_are_disabled(migration, stem, waves):
     from pathlib import Path
 

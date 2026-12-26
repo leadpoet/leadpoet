@@ -1160,4 +1160,13 @@ MUSE_SP_ROSTERS = muse_study_rosters(
     MUSE_SP_FILE, ROSTERS, stem="SP", source=MUSE_SP_SOURCE, pin=MUSE_SP_PIN, count=2560)
 ROSTERS += MUSE_SP_ROSTERS
 
-MUSE_STUDIES = MUSE_IS_ROSTERS + MUSE_IV_ROSTERS + MUSE_SP_ROSTERS
+
+# Poet 876. Full inventory is pinned but dormant until the corresponding scope is authorized.
+MUSE_EO_SOURCE = "5a2164134e5a2a064aa0f7285fa1505dfbf40ffb"
+MUSE_EO_PIN = "b961bd90687547164201b5cb65b7b5a06b41136aaf48e691d82858ac2656f62e"
+MUSE_EO_FILE = FACILITY_FILE.with_name("muse-eo-876-rosters.json")
+MUSE_EO_ROSTERS = muse_study_rosters(
+    MUSE_EO_FILE, ROSTERS, stem="EO", source=MUSE_EO_SOURCE, pin=MUSE_EO_PIN, count=1920)
+ROSTERS += MUSE_EO_ROSTERS
+
+MUSE_STUDIES = MUSE_IS_ROSTERS + MUSE_IV_ROSTERS + MUSE_SP_ROSTERS + MUSE_EO_ROSTERS

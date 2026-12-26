@@ -1291,8 +1291,13 @@ def test_sales_policy_response_shape(roster):
 
 
 def test_generic_roster_lanes_have_response_types():
+    # The optional pinned facility roster uses the assigned request and
+    # parse_packet, never the generic response shape. Check its binding too.
+    for r in skills.ROSTERS:
+        if r.lane == "facility_source_packet":
+            assert r in skills.FACILITY_ROSTERS and r.arm == "A135" and callable(r.parse_packet)
     generic = {r.lane for r in skills.ROSTERS if type(r).parse is skills.Roster.parse
-               and r.lane and r.lane != "state_repair"}
+               and r.lane and r.lane not in ("state_repair", "facility_source_packet")}
     assert generic <= skills._DOMAIN_TYPES.keys()
 
 

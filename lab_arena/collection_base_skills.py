@@ -1,6 +1,6 @@
 """Immutable, single-turn synthetic evaluations. Only the evaluator holds labels."""
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -92,9 +92,13 @@ class Roster:
 
     slot_hashes = pins
 
-    # The vault checks every roster for duplicate requests before admission.
-    @lru_cache(maxsize=1024)
+    # The vault checks the entire catalog for duplicates. A smaller shared
+    # LRU evicts the next roster before every lookup once the catalog grows.
     def request_index(self):
+        return self._request_index
+
+    @cached_property
+    def _request_index(self):
         return {(self.MODEL, h): (self.scenario_for(i), self.schema_for(i)) for i, h in enumerate(self.hashes)}
 
     def manifest(self):
@@ -112,8 +116,11 @@ class Roster:
         return manifest
 
     # roster_for scans the immutable roster list. Keep one digest per frozen batch.
-    @lru_cache(maxsize=1024)
     def batch_id(self):
+        return self._batch_id
+
+    @cached_property
+    def _batch_id(self):
         return "pool-" + ranked.digest(self.manifest())
 
     def load(self, raw):

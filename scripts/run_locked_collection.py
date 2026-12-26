@@ -1322,8 +1322,14 @@ def _evaluation_waves():
     """
     from lab_arena import collection_email_rl, collection_qualification, collection_scorecard
     from lab_arena import collection_p_panel_worker as panels
+    from lab_arena.collection_base_skills import ROSTERS
+    from lab_arena.collection_sales_index import BATCHES
 
     waves = {collection_scorecard.batch_id(): 1, collection_qualification.batch_id(): 1}
+    # Each frozen skill or Sales batch uses one model. Its next twenty-slot
+    # window is the most it can fill at once, even on a larger worker tier.
+    waves.update(dict.fromkeys((r.batch_id() for r in ROSTERS), 1))
+    waves.update(dict.fromkeys(BATCHES, 1))
     waves.update({collection_email_rl.batch_id(cell): 1 for cell in collection_email_rl.ROSTERS})
     for batch, stage in panels.stage_batches().items():
         waves[batch] = int(panels.stage_runnable(stage))

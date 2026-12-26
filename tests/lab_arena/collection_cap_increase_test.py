@@ -306,7 +306,7 @@ def test_increase_reports_confirmation_before_reading_the_balance(monkeypatch, c
     monkeypatch.setattr(miner_menu.Menu, "submissions", read_after_increase)
     code, _ = drive(monkeypatch, capsys, ["", "", "4", "1", "50", "y", "6"], gateway)
     assert code == 0 and len(gateway.applied) == 1
-    assert any("balance" in line.lower() and "unavailable" in line.lower() for line in messages)
+    assert any("cap" in line.lower() and "unavailable" in line.lower() for line in messages)
 
 
 def test_menu_raises_a_submission_by_a_dollar_amount(monkeypatch, capsys):
@@ -314,12 +314,12 @@ def test_menu_raises_a_submission_by_a_dollar_amount(monkeypatch, capsys):
     code, screen = drive(monkeypatch, capsys, ["", "", "4", "1", "fifty", "$50", "y", "6"], gateway)
     assert code == 0 and gateway.limit == 53_000_000 and len(gateway.applied) == 1
     assert "  4. Increase spending cap for existing submission" in screen
-    assert "  1. OpenRouter   $3.00 limit   $0.09 left   added Dec 4 (reserve)" in screen
-    assert "  2. Deepline     $5.00 limit   $5.00 left   added Dec 5 (reserve)" in screen
+    assert "  1. OpenRouter   $3.00 limit   $0.088408 of cap left   added Dec 4 (reserve)" in screen
+    assert "  2. Deepline     $5.00 limit       $5.00 of cap left   added Dec 5 (reserve)" in screen
     assert "2026-11-30" not in screen and "$6.50" not in screen  # stopped submissions are not offered
     assert "Enter a dollar amount, like $50." in screen
     assert "Your spending limit will go from $3.00 to $53.00." in screen
-    assert "Done. Your spending limit is now $53.00.\n$50.09 left to spend." in screen
+    assert "Done. Your spending limit is now $53.00.\n$50.088408 of cap left." in screen
     assert "runtime key" not in screen and "API key" not in screen and "management key" not in screen
 
 
@@ -405,3 +405,53 @@ def test_menu_confirms_only_the_selected_grant(monkeypatch, capsys, status, retu
     assert ("Stopped." in screen) is confirmed
     assert GRANT in screen and RESEARCH in screen
     assert ("collection-statement" in screen) is not confirmed
+
+
+def test_view_signed_allowance_and_payments_without_new_requests(monkeypatch, capsys):
+    class Receipts(Gateway):
+        def post(self, url, *, json, **kwargs):
+            response = super().post(url, json=json, **kwargs)
+            rows = response.json()
+            rows["weight_targets"] = [
+                {"epoch": 27224, "quote_microusd": 15034, "target_microusd": None,
+                 "payment": {"status": "awaiting_signature"}},
+                {"epoch": 27223, "quote_microusd": 10192, "target_microusd": 9000,
+                 "payment": {"status": "pending_receipt", "observed_gross_alpha_rao": "123456"}},
+                {"epoch": 27221, "quote_microusd": 1497, "target_microusd": 1497,
+                 "payment": {"status": "confirmed", "paid_alpha_rao": "4504626",
+                             "distribution_epoch": 27222, "block": 9804636}},
+            ]
+            response.json = lambda: rows
+            return response
+
+    gateway = Receipts()
+    code, screen = drive(monkeypatch, capsys, ["", "", "3", "6"], gateway)
+    assert code == 0 and gateway.statements == 1
+    assert "$0.088408 of cap left" in screen and "provider balance" in screen
+    assert "27224   $0.015034 estimate   Awaiting signature" in screen
+    assert "27223   $0.009000 target   Awaiting receipt" in screen and "123456" not in screen
+    assert "27221   $0.001497 target   Paid 0.004504626 ALPHA in epoch 27222" in screen
+    assert not gateway.raises
+
+
+
+@pytest.mark.parametrize("status,paid,epoch,expected", [
+    ("confirmed", "0", 11, "Paid 0.000000000 ALPHA in epoch 11"),
+    ("confirmed", "2160000", 13, "Payment unavailable"),
+    ("confirmed", "99999999999999999999", 11, "Payment unavailable"),
+    ("confirmed", "1", 11.0, "Payment unavailable"),
+    ("confirmed", "x", 11, "Payment unavailable"),
+    ("under_review", "100", 11, "Under review"),
+    ("unavailable", "100", 11, "Payment unavailable"),
+])
+def test_payment_needs_matching_final_receipt(status, paid, epoch, expected):
+    assert miner_menu._payment_label(10, dict(status=status, paid_alpha_rao=paid,
+                                     distribution_epoch=epoch)) == expected
+
+
+def test_subcent_authorization_is_not_rounded_down_at_enrollment_or_on_review(monkeypatch, capsys):
+    limit = collection_cli.daily_cap("0.004999")
+    assert collection_cli.dollars(limit) == "$0.004999"
+    code, screen = drive(monkeypatch, capsys, ["", "", "3", "6"], Gateway(limit=limit, left=1))
+    assert code == 0 and "$0.004999 limit" in screen and "$0.000001 of cap left" in screen
+    assert "$0.00 limit" not in screen

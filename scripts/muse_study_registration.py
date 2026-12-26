@@ -34,6 +34,7 @@ STUDIES = {
     "TC": "glimmer-counteroffer-2026-12-26",
     "PC": "glimmer-priority-carry-2026-12-26",
     "CL": "glimmer-contract-read-2026-12-26",
+    "EC": "glimmer-economic-complexity-2026-12-26",
 }
 
 

@@ -63,7 +63,9 @@ def test_disabled_windows_match_native_plan(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("stem", ["WF", "EO", "IS", "IV", "SP"])
-def test_each_study_pins_one_independent_request_pack(tmp_path, stem):
+def test_each_study_pins_one_independent_request_pack(tmp_path, stem, monkeypatch):
+    # Simulate an unregistered study even on an operator with that private pack installed.
+    monkeypatch.setattr(skills, "ROSTERS", tuple(r for r in skills.ROSTERS if r not in skills.MUSE_STUDIES))
     settings = synthetic(tmp_path, sizes=(2,), stem=stem)
     _, files, sql = registration.plan(tmp_path, **settings)
     assert list(files) == [stem + "000-0-2.json"]
@@ -128,3 +130,38 @@ def test_seed_must_match_the_order_even_with_consistent_wire_hashes(tmp_path, mo
         settings = synthetic(tmp_path, sizes=(2,))
     with pytest.raises(ValueError, match="unregistered draw"):
         registration.plan(tmp_path, **settings)
+
+
+@pytest.mark.parametrize("migration,stem,waves", [(1202, "IS", 128), (1204, "IV", 96), (1206, "SP", 128)])
+def test_committed_muse_scopes_are_disabled(migration, stem, waves):
+    from pathlib import Path
+
+    path, = (Path(__file__).resolve().parents[1] / "scripts").glob(f"{migration}-*.sql")
+    sql = path.read_text()
+    _, text, _ = sql.split("$pins$")
+    raw = text.encode()
+    data = json.loads(raw)
+    count = 20 * waves
+    assert data["source"] == getattr(skills, f"MUSE_{stem}_SOURCE")
+    assert data["roster"] == getattr(skills, f"MUSE_{stem}_PIN")
+    assert data["card"] == registration.STUDIES[stem]
+    assert data["stem"] == stem and data["status"] == "review_only"
+    assert len(data["batches"]) == waves
+    assert sql == registration._disabled_sql(raw, data["card"], stem, data["source"], count, waves, 2 * waves)
+    assert "UPDATE arena_ops.approved_scopes" not in sql and "SET enabled" not in sql
+    grants, jobs = set(), set()
+    installed = getattr(skills, f"MUSE_{stem}_ROSTERS")
+    for j, row in enumerate(data["batches"]):
+        assert row["prefix"] == f"{stem}{j:03d}" and row["slots"] == 20
+        assert row["route"] == "deepinfra/fp4" and row["model"] == "meta/muse-glimmer-1.5"
+        for name, start, stop in (("canary", 0, 2), ("held", 2, 20)):
+            w = row[name]
+            assert [w["start"], w["stop"], w["slot_count"]] == [start, stop, stop-start]
+            assert w["max_spend_microusd"] == (stop-start)*22500
+            grants.add(w["scope_sha256"])
+            jobs.update((row["batch"], k) for k in range(start, stop))
+            if installed:
+                spec = installed[j].load(installed[j].manifest())
+                assert spec.batch_id == row["batch"]
+                assert collection_scorecard.plan(spec, start)["scope_sha256"] == w["scope_sha256"]
+    assert len(grants) == 2 * waves and len(jobs) == count

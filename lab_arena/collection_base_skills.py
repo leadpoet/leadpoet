@@ -1141,3 +1141,23 @@ MUSE_IS_FILE = FACILITY_FILE.with_name("muse-is-882-rosters.json")
 MUSE_IS_ROSTERS = muse_study_rosters(
     MUSE_IS_FILE, ROSTERS, stem="IS", source=MUSE_IS_SOURCE, pin=MUSE_IS_PIN, count=2560)
 ROSTERS += MUSE_IS_ROSTERS
+
+
+# Poet 878. Scopes are approved separately from this roster.
+MUSE_IV_SOURCE = "731a9d485c0f502b1b29486a75d3924be5fcf7db"
+MUSE_IV_PIN = "54c5e5bc458a95f7afc6d56dff6becf6d91d401ec2a0ce76cc566756d386ec9a"
+MUSE_IV_FILE = FACILITY_FILE.with_name("muse-iv-878-rosters.json")
+MUSE_IV_ROSTERS = muse_study_rosters(
+    MUSE_IV_FILE, ROSTERS, stem="IV", source=MUSE_IV_SOURCE, pin=MUSE_IV_PIN, count=1920)
+ROSTERS += MUSE_IV_ROSTERS
+
+
+# Poet 880. Scopes are approved separately from this roster.
+MUSE_SP_SOURCE = "304a6bd07fac49464acc17e318ec6b319f9c41e0"
+MUSE_SP_PIN = "02699e184b85572d047e2029a664d0b380359ac569bf385d712ffdeeb912e182"
+MUSE_SP_FILE = FACILITY_FILE.with_name("muse-sp-880-rosters.json")
+MUSE_SP_ROSTERS = muse_study_rosters(
+    MUSE_SP_FILE, ROSTERS, stem="SP", source=MUSE_SP_SOURCE, pin=MUSE_SP_PIN, count=2560)
+ROSTERS += MUSE_SP_ROSTERS
+
+MUSE_STUDIES = MUSE_IS_ROSTERS + MUSE_IV_ROSTERS + MUSE_SP_ROSTERS

@@ -93,3 +93,20 @@ def test_1221_binds_pilot_and_exact_main_probes():
     assert "bigint := 130469;" in sql and "bigint := 169665;" in sql
     assert "0a15337607195401a25beebd13d1eb78a3ad48203f37cecca54b19c8d4fe5896" in sql
     assert plan["source"] in sql and "BETWEEN 'EO000' AND 'EO005'" in sql
+
+
+def test_1225_completes_probes_before_commercial_canaries():
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    plan = json.loads((scripts / "1208-register-muse-origins-disabled.sql").read_text().split("$pins$")[1])
+    batches = plan["batches"]
+    sql = (scripts / "1225-eo-probe-completion.sql").read_text()
+    pilot = {b[p]["scope_sha256"] for b in batches[:6] for p in ("canary", "held")}
+    assert set(grants(sql, "prior")) == pilot | {b["canary"]["scope_sha256"] for b in batches[6:21]}
+    assert len(grants(sql, "prior")) == 27
+    expected = [b["held"] for b in batches[6:21]] + [b["canary"] for b in batches[21:96]]
+    assert grants(sql, "next") == [item["scope_sha256"] for item in expected]
+    assert sum(item["slot_count"] for item in expected) == 420
+    assert "signed_jobs<>150 OR signed_slots<>150 OR generations<>150" in sql
+    assert "bigint := 153517;" in sql and "bigint := 199640;" in sql
+    assert "81272f075baa1caaef912292e9a3e7e5a82aab0f1dd9c6e547e9e8b99a4bb128" in sql
+    assert plan["source"] in sql and "BETWEEN 'EO000' AND 'EO020'" in sql

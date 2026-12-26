@@ -179,6 +179,10 @@ def roster_pool(ranked_pool):
     # its own transaction and local role. Migrations keep separate connections.
     with closing(ranked_pool.driver.connect(**ranked_pool.dsn)) as conn:
         ranked_pool.sql_connection = conn
+        # Each canary rechecks both original bills against a growing list of
+        # frozen batch IDs. Bound the planner's frequency comparisons on this
+        # disposable column while retaining the full ledger and every check.
+        ranked_pool.sql("ALTER TABLE public.collection_jobs ALTER COLUMN batch_id SET STATISTICS 5", owner=True)
         yield ranked_pool
 
 
@@ -8057,6 +8061,20 @@ def _check_disabled_muse_studies(p):
                     cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)", (data.decode(),))
         assert _ledger_fingerprints(p) == ledger
         old = new
+
+    # Apply the exact contract inventory in the migrated disposable ledger.
+    sql = (Path(__file__).resolve().parents[2] / "scripts/1238-register-muse-contract-disabled.sql").read_text()
+    batches = json.loads(sql.split("$pins$")[1])["batches"]
+    assert len(batches) == 30
+    migrate(sql)
+    migrate(sql)
+    after = p.sql(grants, owner=True)
+    assert {k: after[k] for k in old} == old
+    scopes = {b[k]["scope_sha256"] for b in batches for k in ("canary", "held")}
+    assert len(scopes) == 60 and after.keys() - old.keys() == scopes
+    assert not any(after[k]["enabled"] for k in scopes)
+    assert all(state(p, b["batch"], registration.MODEL)["eligible_slots"] == [] for b in batches)
+    assert _ledger_fingerprints(p) == ledger
 
     _check_investigation_opening(p, migrate, grants)
 

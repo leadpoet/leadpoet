@@ -505,7 +505,13 @@ def _installed_private_inventory():
     if suffix:
         end = len(skills.ROSTERS) - len(skills.SALES_POLICY_ROSTERS) - len(skills.SALES_SOURCE_ROSTERS) - len(skills.MUSE_STUDIES)
         assert skills.ROSTERS[end-len(suffix):end] == suffix
+    assert len(skills.MUSE_CL_ROSTERS) in (0, 30)
+    assert all(r.prefix == f"CL{i:03d}" and r.SOURCE == skills.MUSE_CL_SOURCE
+               for i, r in enumerate(skills.MUSE_CL_ROSTERS))
     assert len(skills.MUSE_IS_ROSTERS) in (0, 128)
+    assert len(skills.MUSE_TC_ROSTERS) in (0, 66)
+    assert all(r.prefix == f"TC{i:03d}" and r.SOURCE == skills.MUSE_TC_SOURCE
+               for i, r in enumerate(skills.MUSE_TC_ROSTERS))
     assert len(skills.MUSE_IV_ROSTERS) in (0, 96)
     assert len(skills.MUSE_SP_ROSTERS) in (0, 128)
     assert len(skills.MUSE_EO_ROSTERS) in (0, 96)

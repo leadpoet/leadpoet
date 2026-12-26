@@ -19,9 +19,11 @@ def db():
     yield from database_with_lab_arena_migration(())
 
 
-def check_opening(db, review):
+def check_opening(db, review, *, study=STUDY, statement=OPEN, target=TARGET, last="SP127",
+                  first="SP000", failure="SP inventory",
+                  digest="aaa727e59e316fb8696701a4f36c3b95a2f2d71ab47218c44fc434961bfe30c6"):
     driver, dsn = db
-    assert sha256(review).hexdigest() == "aaa727e59e316fb8696701a4f36c3b95a2f2d71ab47218c44fc434961bfe30c6"
+    assert sha256(review).hexdigest() == digest
     plan = json.loads(review)
     with closing(driver.connect(**dsn)) as conn, conn.cursor() as c:
         conn.autocommit = True
@@ -44,7 +46,7 @@ def check_opening(db, review):
             for tag, part in (("canary", "canary"), ("held", "held")):
                 w = row[tag]
                 c.execute("INSERT INTO arena_ops.approved_scopes VALUES(%s,%s,%s,%s,false)",
-                          (w["scope_sha256"], STUDY + row["prefix"] + " " + part,
+                          (w["scope_sha256"], study + row["prefix"] + " " + part,
                            w["slot_count"], w["max_spend_microusd"]))
             model = row["model"]
             budget = json.dumps({model: 22500})
@@ -74,14 +76,14 @@ def check_opening(db, review):
             "INSERT INTO arena_ops.priority_audit SELECT scope_sha256 FROM arena_ops.approved_scopes WHERE NOT enabled LIMIT 1",
         ):
             c.execute("BEGIN")
-            c.execute(fault)
-            with pytest.raises(driver.errors.RaiseException, match="SP inventory"):
-                c.execute(OPEN)
+            c.execute(fault.replace("SP127", last).replace("SP000", first))
+            with pytest.raises(driver.errors.RaiseException, match=failure):
+                c.execute(statement)
             c.execute("ROLLBACK")
             assert enabled() == {"other"}
         for _ in range(2):
-            c.execute(OPEN)
-            assert enabled() == {TARGET, "other"}
+            c.execute(statement)
+            assert enabled() == {target, "other"}
             c.execute("SELECT count(*) FROM public.collection_selected_slots")
             assert c.fetchone() == (1,)
             c.execute("SELECT count(*) FROM public.collection_jobs")
@@ -92,3 +94,13 @@ def test_position_opening(db):
     registration, = SCRIPTS.glob("1206-*.sql")
     _, review, _ = registration.read_bytes().split(b"$pins$")
     check_opening(db, review)
+
+
+def test_contract_opening(db):
+    registration = SCRIPTS / "1238-register-muse-contract-disabled.sql"
+    _, review, _ = registration.read_bytes().split(b"$pins$")
+    check_opening(db, review, study="Muse CL (glimmer-contract-read-2026-12-26) ",
+                  statement=(SCRIPTS / "1239-approve-cl000-canary.sql").read_text(),
+                  target="16ff8750e560a5fe609ffe55aaf5401ad26dbff35e376cd5ebb64533a25912d4",
+                  last="CL029", first="CL000", failure="CL opening",
+                  digest="ac705f26164cf8109a54a90480d8bbc4079736c9400d25e47643d00cdd084aba")

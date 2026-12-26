@@ -1432,3 +1432,62 @@ def test_expired_funding_capacity_reprices_the_verified_boundary_without_archive
     with pytest.raises(ValueError, match="stale TAO/USD"):
         gov.register_epoch(database, nullcontext, 26928, block, anchor, pruned)
     assert len(writes) == 1
+
+
+def test_startup_skips_archive_tail_when_native_selection_is_empty(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts import collection_review
+
+    for i in range(40):
+        path = tmp_path / f"pool-{i:064x}.json"
+        path.write_text('{"arms":[{"budget_microusd":10,"repeats":1}],"cases":[{}]}')
+        path.chmod(0o600)
+    reads, calls = [], []
+    read_file = collection_review.read_file
+    def read(path, **kwargs):
+        reads.append(path)
+        return read_file(path, **kwargs)
+    monkeypatch.setattr(collection_review, "read_file", read)
+    def rpc(name, params):
+        calls.append(name)
+        if name == "collection_worker_funding_v1":
+            return 100
+        if name == "collection_routable_packs_v1":
+            return []
+        if name == "collection_pool_pack_state_v1":
+            return "complete"
+        pytest.fail(name)
+    assert worker._startup_poll(tmp_path, SimpleNamespace(rpc=rpc), shared=False) == (0, set())
+    assert len(reads) == 1
+    assert calls == ["collection_worker_funding_v1", "collection_routable_packs_v1"]
+
+
+@pytest.mark.parametrize("finite,state,successor,active", [
+    (True, "open", False, True),
+    (False, "complete", True, True),
+    (False, "complete", False, False),
+    (True, "running", False, False),
+])
+def test_startup_keeps_fundable_and_successor_semantics(tmp_path, finite, state, successor, active):
+    from types import SimpleNamespace
+
+    batch = "pool-" + "a" * 64
+    path = tmp_path / (batch + ".json")
+    path.write_text(json.dumps({"arms": [{"budget_microusd": 10, "repeats": 1}],
+                                "cases": [{}], "successor_seeds": [1] if successor else []}))
+    path.chmod(0o600)
+    calls = []
+    def rpc(name, params):
+        calls.append(name)
+        if name == "collection_worker_funding_v1":
+            return 100
+        if name == "collection_routable_packs_v1":
+            return [batch] if finite else None
+        if name == "collection_pool_pack_state_v1":
+            assert params == {"p_batch": batch, "p_slots": 1}
+            return state
+        pytest.fail(name)
+    result = worker._startup_poll(tmp_path, SimpleNamespace(rpc=rpc), shared=False)
+    assert result == ((100, {batch} if finite else None) if active else (0, set()))
+    assert calls == ["collection_worker_funding_v1", "collection_routable_packs_v1",
+                     "collection_pool_pack_state_v1"]

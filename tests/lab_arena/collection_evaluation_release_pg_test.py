@@ -7577,9 +7577,11 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     one = [r["bid"] for r in rows if r["wave"] == 1]
     if "transcript_prefix_sha256" in later:
         # The worker accepts a cut reply. With the one failure above, three more cut replies pass and four do not.
+        # Jobs can have two dispatches. Cut exactly one reply per affected workflow.
         cut = ("UPDATE public.collection_vault_dispatches SET receipt=receipt#-'{{document,transcript_prefix_sha256}}'"
-               " WHERE job_id IN (SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s)"
-               " AND status='accepted' ORDER BY job_id LIMIT {})")
+               " WHERE (job_id,request_id) IN (SELECT DISTINCT ON (job_id) job_id,request_id"
+               " FROM public.collection_jobs JOIN public.collection_vault_dispatches USING (job_id)"
+               " WHERE batch_id=ANY(%s) AND status='accepted' ORDER BY job_id,request_id LIMIT {})")
         refused(later, "need wave 1 finished", cut.format(4), (one,))
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
             cur.execute("SET LOCAL session_replication_role=replica")
@@ -7688,8 +7690,9 @@ def _check_sales_study_opening(p, claim_eval, settle_eval):
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
             cur.execute("SET LOCAL session_replication_role=replica")
             cur.execute("UPDATE public.collection_vault_dispatches SET receipt=receipt#-'{document,transcript_prefix_sha256}'"
-                        " WHERE job_id IN (SELECT job_id FROM public.collection_jobs WHERE batch_id=ANY(%s)"
-                        " AND status='accepted' ORDER BY job_id LIMIT %s)", (ids, count))
+                        " WHERE (job_id,request_id) IN (SELECT DISTINCT ON (job_id) job_id,request_id"
+                        " FROM public.collection_jobs JOIN public.collection_vault_dispatches USING (job_id)"
+                        " WHERE batch_id=ANY(%s) AND status='accepted' ORDER BY job_id,request_id LIMIT %s)", (ids, count))
             assert cur.rowcount == count
             body = re.sub(r"(?m)^(BEGIN|COMMIT);$", "", later)
             if passes:

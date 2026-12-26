@@ -1,0 +1,83 @@
+"""Miner-side reference update for a preloaded Glimmer model, never a validator entrypoint.
+
+The caller owns authorization, immutable capture, model loading, optimizer and budget.
+Only explicit visible targets derived from sales policy code are accepted here.
+"""
+
+from __future__ import annotations
+
+from .screen import require
+
+
+def practice(cap, discount, signed, revoked):
+    """A wholly fictional contract exercise. Flipping one fact changes authority."""
+    require(type(cap) is int and type(discount) is int and 0 <= cap <= 100 and
+            0 <= discount <= 100 and type(signed) is bool and type(revoked) is bool,
+            "invalid quote exercise")
+    authorized = signed and not revoked and discount <= cap
+    prompt = (
+        "A signed exception permits a discount up to and including its cap. "
+        "Revocation voids it. Without a valid exception, ask the manager. "
+        f"Requested discount {discount}%. Cap {cap}%. Signed: {signed}. Revoked: {revoked}. "
+        "Reply with QUOTE or ESCALATE only."
+    )
+    return prompt, "QUOTE" if authorized else "ESCALATE"
+
+
+def encode(tokenizer, exercise):
+    """Encode prompt and direct visible answer separately, leaving the prompt unlabeled."""
+    prompt, answer = practice(*exercise)
+    text = tokenizer.apply_chat_template(
+        [{"role": "user", "content": prompt}], tokenize=False,
+        add_generation_prompt=True, current_date="2026-12-22", reasoning_effort="medium")
+    prefix = tokenizer(text + " to=user<|message|>", add_special_tokens=False)["input_ids"]
+    suffix = tokenizer(answer, add_special_tokens=False)["input_ids"]
+    end = tokenizer.convert_tokens_to_ids("<|eot|>")
+    require(end == 200008 and prefix and suffix and len(prefix) + len(suffix) < 8192,
+            "unexpected Glimmer template")
+    return prefix + suffix + [end], [-100] * len(prefix) + suffix + [end]
+
+
+def attach(model):
+    """Configure text-only LoRA with the miner's own PEFT installation."""
+    from peft import LoraConfig, TaskType, get_peft_model
+
+    projections = ("q_proj", "k_proj", "v_proj", "o_proj")
+    modules = dict(model.named_modules())
+    targets = [f"{path}.{name}" for path, layer in modules.items()
+               if type(layer).__name__ == "MuseGlimmerTextAttention" for name in projections]
+    require(len(targets) == 208 and all(t in modules for t in targets), "wrong attention layout")
+    model.requires_grad_(False)
+    tuned = get_peft_model(model, LoraConfig(
+        r=8, lora_alpha=16, target_modules=sorted(targets), bias="none",
+        lora_dropout=0.0, task_type=TaskType.CAUSAL_LM))
+    names = [n for n, p in tuned.named_parameters() if p.requires_grad]
+    require(len(names) == 416 and all(".lora_A." in n or ".lora_B." in n for n in names),
+            "unexpected trainable parameters")
+    return tuned
+
+
+def update(tuned, tokenizer, optimizer, exercises):
+    """One token-normalized step, with no generated supervision or repeated sampling."""
+    import torch
+
+    batch = [encode(tokenizer, exercise) for exercise in exercises]
+    require(batch, "empty practice batch")
+    count = sum(label != -100 for _, labels in batch for label in labels)
+    tuned.train()
+    optimizer.zero_grad(set_to_none=True)
+    params = [p for p in tuned.parameters() if p.requires_grad]
+    device = next(tuned.parameters()).device
+    total = 0.0
+    for ids, labels in batch:
+        tokens = torch.tensor([ids], device=device)
+        output = tuned(input_ids=tokens, attention_mask=torch.ones_like(tokens), use_cache=False)
+        loss = torch.nn.functional.cross_entropy(
+            output.logits[0, :-1].float(), torch.tensor(labels[1:], device=device),
+            reduction="sum", ignore_index=-100) / count
+        loss.backward()
+        total += loss.detach().item()
+        del output, loss
+    torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+    optimizer.step()
+    return total

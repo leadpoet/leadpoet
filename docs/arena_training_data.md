@@ -1,5 +1,7 @@
 # Arena training data
 
+For independently trained parameters, see the [offline miner adapter screen](../tools/miner_training/README.md).
+
 ## Decision
 
 There is enough retained material to curate a first narrow **evidence-to-company

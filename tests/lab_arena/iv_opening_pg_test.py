@@ -235,3 +235,26 @@ def check_iv_after_canary(p, claim, settle):
     assert window(6, "canary", True)["changed_count"] == 2
     with pytest.raises(p.driver.Error, match="approved original activity"):
         migrate(fixture)
+
+    complete = (SCRIPTS / "1222-iv-main-after-canaries.sql").read_text()
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(complete)
+    for i in range(6, 96):
+        row = batches[i]
+        if i > 6:
+            assert window(i, "canary", True)["changed_count"] == 2
+        for j in range(2):
+            job = claim(row["batch"], plan["source"], [row["prefix"]+f"-s{k+1}" for k in range(20)],
+                        [model]*20, {model:22500}, {model:row["route"]}, model)
+            assert (job["slot"], job["attempt"]) == (j, 1)
+            settle(job, row["route"], f"iv-main-{i}-{j}", roster=row["batch"],
+                   other_roster=batches[0]["batch"], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="signed evidence"):
+        migrate(complete)
+    checked = fixture_release(complete, 300, "399bfd3e733d1ea1a4daa6d700805faec3bd91bfaf8ad979c5c37f8399f1d388",
+                              416573, 541683, 96)
+    for i in range(6, 96):
+        assert window(i, "held")["action_counts"] == {"add": 18}
+    assert window(6, "held", True)["changed_count"] == 18
+    with pytest.raises(p.driver.Error, match="approved original activity"):
+        migrate(checked)

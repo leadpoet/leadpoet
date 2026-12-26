@@ -340,7 +340,9 @@ MIN_INCREASE_MICROUSD = 10_000  # one cent
 
 
 def dollars(microusd):
-    return f"${Decimal(microusd).scaleb(-6).quantize(Decimal('0.01')):,}"
+    """Do not round a signed amount or reservation to the wrong cent."""
+    precision = 6 if microusd % 10_000 else 2
+    return f"${Decimal(microusd).scaleb(-6):,.{precision}f}"
 
 
 _AMOUNT = re.compile(r"\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?")

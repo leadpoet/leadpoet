@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from decimal import Decimal
 
 import requests
 
@@ -40,11 +41,41 @@ def _added(entry):
     return f"added {day:%b} {day.day}"
 
 
+def _payment_label(epoch, payment):
+    status = payment.get("status")
+    if status == "confirmed":
+        value = payment.get("paid_alpha_rao")
+        if (isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 20
+                and int(value) < 2**64 and type(payment.get("distribution_epoch")) is int
+                and payment["distribution_epoch"] == epoch + 1):
+            return f"Paid {Decimal(value).scaleb(-9):.9f} ALPHA in epoch {epoch + 1}"
+    return {"awaiting_signature": "Awaiting signature", "pending_receipt": "Awaiting receipt",
+            "under_review": "Under review"}.get(status, "Payment unavailable")
+
+
+def _recent_rewards(targets):
+    if not isinstance(targets, list) or not targets:
+        return
+    _say("\nRecent rewards for this hotkey")
+    for target in targets[:3]:
+        if not isinstance(target, dict) or type(target.get("epoch")) is not int:
+            continue
+        epoch = target["epoch"]
+        payment = target.get("payment")
+        if not isinstance(payment, dict) or not isinstance(payment.get("status"), str):
+            continue
+        estimate = payment.get("status") == "awaiting_signature"
+        value = target.get("quote_microusd" if estimate else "target_microusd")
+        label = "estimate" if estimate else "target"
+        amount = f"{collection_cli.dollars(value)} {label}" if type(value) is int else "Amount unavailable"
+        _say(f"  {epoch}   {amount}   {_payment_label(epoch, payment)}")
+
+
 def _table(entries):
     rows = [(
         _label(e),
         collection_cli.dollars(e["spend_limit_microusd"]) + " limit",
-        collection_cli.dollars(e["available_microusd"]) + " left",
+        collection_cli.dollars(e["available_microusd"]) + " of cap left",
         _added(e) + (" (reserve)" if e.get("priority") == 0 else ""),
     ) for e in entries]
     widths = [max(len(row[i]) for row in rows) for i in range(3)]
@@ -73,12 +104,17 @@ class Menu:
         self.base = _api_base_url(args.api_base_url) + "/arena/v1/collection/"
         self.keypair = None
 
-    def submissions(self):
+    def _statement(self):
         response = collection_cli.read_statement(self.base, self.keypair, "live", self.session)
         if not 200 <= response.status_code < 300:
             raise MinerSubmissionError("collection_statement_unavailable")
+        return response.json()
+
+    def submissions(self, statement=None):
+        if statement is None:
+            statement = self._statement()
         # Oldest first, so a submission keeps its number when more are added.
-        return sorted(collection_cli.standing_submissions(response.json()),
+        return sorted(collection_cli.standing_submissions(statement),
                       key=lambda e: (str(e.get("created_at")), e["registration_id"]))
 
     def _pick(self, verb):
@@ -94,17 +130,22 @@ class Menu:
         return entry
 
     def view(self):
-        entries = self.submissions()
-        if not entries:
+        statement = self._statement()
+        entries = self.submissions(statement)
+        if entries:
+            _say("\nYour submissions")
+            _table(entries)
+            _say("The cap is your spending permission. Check your provider balance separately.")
+            _say("Assignments depend on approved work, available credit and funding priority.")
+        else:
             _say("\nYou have no active submissions.")
-            return
-        _say("\nYour submissions")
-        _table(entries)
+        _recent_rewards(statement.get("weight_targets"))
 
     def increase(self):
         entry = self._pick("do you want to increase")
         current = entry["spend_limit_microusd"]
         room = collection_cli.MAX_LIMIT_MICROUSD - current
+        room -= room % collection_cli.MIN_INCREASE_MICROUSD
         if room < collection_cli.MIN_INCREASE_MICROUSD:
             _say("This submission is already at the $10,000.00 maximum.")
             return
@@ -139,9 +180,9 @@ class Menu:
         except (MinerSubmissionError, requests.RequestException, ValueError, KeyError, TypeError):
             left = None
         if left is not None:
-            _say(f"{collection_cli.dollars(left)} left to spend.")
+            _say(f"{collection_cli.dollars(left)} of cap left. Check your provider balance separately.")
         else:
-            _say("Remaining balance unavailable. Check View my submissions.")
+            _say("Remaining cap unavailable. Check View my submissions.")
 
     def stop(self):
         entry = self._pick("do you want to stop")

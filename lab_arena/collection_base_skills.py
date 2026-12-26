@@ -1190,3 +1190,13 @@ MUSE_CL_ROSTERS = muse_study_rosters(
     MUSE_CL_FILE, ROSTERS, stem="CL", source=MUSE_CL_SOURCE, pin=MUSE_CL_PIN, count=600)
 ROSTERS += MUSE_CL_ROSTERS
 MUSE_STUDIES += MUSE_CL_ROSTERS
+
+
+# Poet 909. A reviewed roster identifies requests. It does not authorize a draw.
+MUSE_TC_SOURCE = "935b87c91731c8b27e750722e0e0f2af83da9685"
+MUSE_TC_PIN = "346837fe0c85a717825a4a69476f68af9bdde5cde258468aa8db5dfbad67b1ac"
+MUSE_TC_FILE = FACILITY_FILE.with_name("muse-tc-909-rosters.json")
+MUSE_TC_ROSTERS = muse_study_rosters(
+    MUSE_TC_FILE, ROSTERS, stem="TC", source=MUSE_TC_SOURCE, pin=MUSE_TC_PIN, count=1320)
+ROSTERS += MUSE_TC_ROSTERS
+MUSE_STUDIES += MUSE_TC_ROSTERS

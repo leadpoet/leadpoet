@@ -1360,9 +1360,15 @@ def _startup_poll(directory, database, *, shared):
             funds = database.rpc("collection_worker_funding_v1", {})
             if type(funds) is not int or funds < 0:
                 raise ValueError("invalid signed pool capacity")
-            if not funds or chain_cooling(directory) or not _fundable_program(directory, database, funds):
+            if not funds or chain_cooling(directory):
                 return 0, set()
-            selected = _selected_packs(database)
+            @lru_cache(maxsize=1)
+            def selected_packs():
+                return _selected_packs(database)
+
+            if not _fundable_program(directory, database, funds, selected_packs):
+                return 0, set()
+            selected = selected_packs()
         except ArenaStoreError as exc:
             if not _defer_unavailable_preclaim(exc, "startup"):
                 raise
@@ -1607,7 +1613,7 @@ def _init_collection_process():
     Finalize(None, stop_sdk_listener, exitpriority=20)
 
 
-def _fundable_program(directory, database, funds):
+def _fundable_program(directory, database, funds, selected_packs=None):
     """Scheduling hint only. The atomic DB preview and lease still authorize every charged call."""
     from scripts.collection_review import read_file
     if funds == 0:
@@ -1631,6 +1637,11 @@ def _fundable_program(directory, database, funds):
         configured = True
         if min(caps) > funds:
             continue
+        # A finite empty native selection cannot dispatch any work. Check it
+        # once before querying historical pack states, after validating an
+        # affordable manifest. None still permits unrestricted discovery.
+        if selected_packs is not None and selected_packs() == set():
+            return False
         state = database.rpc("collection_pool_pack_state_v1", {"p_batch": path.stem, "p_slots": slots})
         if state not in ("complete", "open", "running"):
             raise ValueError("invalid funded pack state")

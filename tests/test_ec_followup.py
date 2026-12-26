@@ -58,3 +58,14 @@ def test_excluded_remainders():
     text = sql.read_text()
     assert text.count("j.slot BETWEEN 0 AND CASE WHEN b.scenario_ids->>0='EC000-s1' THEN 19 ELSE 1 END") == 2
     assert "cardinality(observed)<>10" in text
+
+
+def test_original_main_pairs_only():
+    pilot = [(0,"canary"),(0,"held")] + [(i,"canary") for i in range(1,10)] + [(i,"held") for i in range(1,10)]
+    check_step(1254, pilot, [(n,"canary") for n in range(10,130)], 200, 240, 622097, 808821,
+               "d6e3358d44b4f620cc6fc6373c0b3a7fbfead91c15de4665d417d5ce4b05f4a1",
+               "0f0676c930c72da19f6f54036c9195d9d715219c616b9652f3aafe7f70d46a59")
+    sql, = SCRIPTS.glob("1254-*.sql")
+    text = sql.read_text()
+    assert text.count("j.slot BETWEEN 0 AND 19")==2
+    assert "cardinality(observed)<>10" in text

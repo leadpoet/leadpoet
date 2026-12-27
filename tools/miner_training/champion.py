@@ -385,7 +385,7 @@ def compare(trust, directory):
 def advance(trust, state, report, consumed):
     plan, lock = state["plan"], state["lock"]
     keys = ("adapter", "disposition", "signals", "worst_net_gain", "sum_net_gain", "worst_route_gain",
-            "savings_bps", "vetoes", "proof", "holm_p")
+            "savings_bps", "vetoes", "proof", "holm_p", "paired_spikes")
     standings = [{k: r[k] for k in keys if k in r} for r in report["results"]]
     with ledger(trust) as (db, live):
         require(canonical(live) == canonical(state), "round already advanced")
@@ -562,6 +562,8 @@ def statement(trust, offer, closure):
             result = "champion" if closed["stage"] == "replaced" else "not_confirmed"
         else:
             result = closed.get("reason", "not_nominated")
+            if result == "tie" and adapter not in results.leaders(closed["standings"]):
+                result = "not_nominated"
         # No rubric, examples, scores, other identities or development signals.
         return sponsor.unsigned(dict(**HOLD, round=closed["round"], closure=closure, offer=canonical(offer),
                                      protocol=plan["protocol"], outcome=result, balances=balances,

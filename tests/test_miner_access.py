@@ -20,8 +20,8 @@ def authorities():
 
 
 @pytest.mark.parametrize("owners", [
-    ("Bob", "Eve", "Ferdie"),  # First owner's coldkey is the second miner's hotkey.
-    ("Dave", "Alice", "Ferdie"),  # Second owner's coldkey is the first miner's hotkey.
+    ("Bob", "Eve", "Frank", "Ferdie"),  # First owner's coldkey is the second miner's hotkey.
+    ("Dave", "Alice", "Frank", "Ferdie"),  # Second owner's coldkey is the first miner's hotkey.
 ])
 def test_distinct_miners_cannot_share_hotkey_and_coldkey(authorities, owners):
     issuer, trust = authorities
@@ -36,7 +36,7 @@ def test_distinct_miners_cannot_share_hotkey_and_coldkey(authorities, owners):
 def test_distinct_and_self_owned_miner_identities_are_allowed(authorities):
     issuer, trust = authorities
     head = canonical("fictional assignment")
-    doc = assignment(issuer, "discovery", head, owners=("Alice", "Eve", "Ferdie"))
+    doc = assignment(issuer, "discovery", head, owners=("Alice", "Eve", "Frank", "Ferdie"))
     offers = [{"sealed": {"hotkey": Keypair.create_from_uri("//" + name).ss58_address}}
               for name in ("Alice", "Bob")]
     result = access.verify(doc, trust, "discovery", head, offers)

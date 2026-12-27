@@ -15,6 +15,7 @@ from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
 _LIMITS = dict(tokens=125, wall_ms=125)
+MINERS = ("Alice", "Bob", "George")
 _REQUESTS = {}
 _READERS = {key: LocalSigner.generate() for key in ("reader-a", "reader-b")}
 AUDITOR = LocalSigner.generate()
@@ -79,8 +80,8 @@ def deposit_data(sealed):
     return ("test deposit " + sealed["commitment"]).encode()
 
 
-def fixture_chain(*, stake=75000, permit=True, names=("Alice", "Bob", "Charlie"),
-                  owners=("Dave", "Eve", "Ferdie"), network="finney"):
+def fixture_chain(*, stake=75000, permit=True, names=(*MINERS, "Charlie"),
+                  owners=("Dave", "Eve", "Frank", "Ferdie"), network="finney"):
     def public(name):
         return Keypair.create_from_uri("//" + name).ss58_address
 
@@ -89,7 +90,7 @@ def fixture_chain(*, stake=75000, permit=True, names=("Alice", "Bob", "Charlie")
         return access.MetagraphSnapshot(
             netuid=71, block_number=100, block_hash="0x" + canonical("finalized"),
             hotkeys=tuple(map(public, names)), coldkeys=tuple(map(public, owners)),
-            validator_permit=(False, False, permit), stake=(1, 2, stake))
+            validator_permit=(False, False, False, permit), stake=(1, 2, 3, stake))
 
     return SimpleNamespace(config=SimpleNamespace(network_name=network, netuid=71), metagraph=snapshot)
 
@@ -204,7 +205,7 @@ def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
 
 
 def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, payer=None, claim=None, limits=_LIMITS):
-    wallet, = [w for w in (Keypair.create_from_uri("//Alice"), Keypair.create_from_uri("//Bob"))
+    wallet, = [w for w in (Keypair.create_from_uri("//" + name) for name in MINERS)
                if w.ss58_address == offer["sealed"]["hotkey"]]
     info = funding_info(folder, offer, head, cases, stage, payer=payer, claim=claim)
     terms = dict(head=head, hotkey=wallet.ss58_address, terms=sponsor.ZERO, protocol=protocol,
@@ -879,9 +880,9 @@ def test_replay_validates_capture_time_not_current_time(sample, monkeypatch):
 @pytest.mark.parametrize("options,reason", [
     ({"stake": 74999.99}, "below_minimum"),
     ({"permit": False}, "validator_required"),
-    ({"owners": ("Dave", "Eve", "Alice")}, "validator ownership changed"),
-    ({"owners": ("Eve", "Dave", "Ferdie")}, "miner ownership changed"),
-    ({"names": ("Dave", "Bob", "Charlie")}, "miner ownership changed"),
+    ({"owners": ("Dave", "Eve", "Frank", "Alice")}, "validator ownership changed"),
+    ({"owners": ("Eve", "Dave", "Frank", "Ferdie")}, "miner ownership changed"),
+    ({"names": ("Dave", "Bob", "George", "Charlie")}, "miner ownership changed"),
 ])
 def test_custodian_rechecks_roles_before_launch(sample, options, reason):
     _, state, *_ = sample

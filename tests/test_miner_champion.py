@@ -10,7 +10,7 @@ import pytest
 from lab_arena.signing import LocalSigner, sign_document
 from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock
 from test_miner_champion_records import baseline, fixture_chain
-from test_miner_champion_records import AUDITOR_PIN, audit_queue, return_audit
+from test_miner_champion_records import AUDITOR_PIN, MINERS, audit_queue, return_audit
 from tools.miner_training import access, champion as c, custody, funding, receipts, shadow, sponsor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, commitment, read
@@ -53,7 +53,7 @@ def cohort(x, name, size=1, *, first_adapter=None):
     parent = c.status(x.trust)["champion"]
     slate = dict(parent=parent, protocol=protocol, reference=x.policy["reference"], entries=[], offers=[])
     for index in range(size):
-        wallet = Keypair.create_from_uri(("//Alice", "//Bob")[index])
+        wallet = Keypair.create_from_uri("//" + MINERS[index])
         adapter = first_adapter if index == 0 and first_adapter else canonical([name, index])
         entry = dict(hotkey=wallet.ss58_address, adapter=adapter, recipe=canonical("recipe"),
                      salt=canonical(["salt", adapter]))
@@ -181,6 +181,25 @@ def test_tied_slate_retains_champion(contest):
     state = screen_round(contest, "one", ["quality", "quality"])
     assert state["stage"] == "retained" and state["reason"] == "tie"
     assert state["champion"] == contest.policy["genesis"]
+
+
+@pytest.mark.parametrize("third", ["none", "wall_ms"])
+def test_only_top_tied_miners_receive_a_tie_statement(contest, third):
+    from lab_arena.signing import signing_key_document
+
+    closed = screen_round(contest, "three", ["quality", third, "quality"])
+    assert closed["stage"] == "retained" and closed["reason"] == "tie"
+    with c.ledger(contest.trust) as (db, _):
+        draw = json.loads(db.execute("SELECT record FROM champion_events WHERE digest=?",
+                                     (closed["previous"],)).fetchone()[0])
+    for offer, expected in zip(draw["offers"], ("tie", "not_nominated", "tie"), strict=True):
+        unsigned = c.statement(contest.trust, offer, canonical(closed))
+        signed = sign_document(contest.reviewer, unsigned, hash_field=c.STATEMENT_HASH)
+        key = signing_key_document(contest.reviewer.public_key_der)
+        report = c.verify_statement(signed, offer, key, contest.reviewer.public_key_hash)
+        assert report["outcome"] == expected
+        assert len(report["balances"]) == 1 and not report["claims"]
+        assert "standings" not in signed
 
 
 @pytest.mark.parametrize("gains", [["none"], ["wall_ms", "wall_ms"]])
@@ -624,9 +643,9 @@ def test_validator_must_qualify_for_new_scoring_work(contest, changes, reason):
 
 
 @pytest.mark.parametrize("changes,reason", [
-    ({"names": ("Eve", "Bob", "Charlie")}, "unregistered miner"),
-    ({"owners": ("Ferdie", "Eve", "Ferdie")}, "own miner"),
-    ({"owners": ("Dave", "Dave", "Ferdie")}, "duplicate miner owner"),
+    ({"names": ("Eve", "Bob", "George", "Charlie")}, "unregistered miner"),
+    ({"owners": ("Ferdie", "Eve", "Frank", "Ferdie")}, "own miner"),
+    ({"owners": ("Dave", "Dave", "Frank", "Ferdie")}, "duplicate miner owner"),
 ])
 def test_ineligible_assignment_cannot_draw_or_consume_payment(contest, changes, reason):
     slate, pool, holdout, lock, records = cohort(contest, "stake", 2)

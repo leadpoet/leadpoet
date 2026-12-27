@@ -111,6 +111,33 @@ def _compare(rows, reference, limits):
     return result
 
 
+def paired_spikes(passes):
+    """Yield every private job to inspect, using the two verified replays."""
+    first, second = (evidence["rows"] for evidence in passes)
+    for reference in CONTROLS:
+        for metric in ("wall_ms", "cost_micros"):
+            for case in first:
+                rows = first[case], second[case]
+                if all(row["candidate"][metric] > 2 * row[reference][metric]
+                       and row["candidate"]["result"] == row[reference]["result"] == "pass" for row in rows):
+                    yield dict(reference=reference, metric=metric, case=case,
+                               before=[row[reference][metric] for row in rows],
+                               after=[row["candidate"][metric] for row in rows])
+
+
+def _spike_summary(passes):
+    """Bound the signed summary, showing the largest recurring increase for each comparison."""
+    counts, worst = defaultdict(int), {}
+    for job in paired_spikes(passes):
+        key = job["reference"], job["metric"]
+        counts[key] += 1
+        increase = min(b - a for a, b in zip(job["before"], job["after"]))
+        rank = increase, job["case"]
+        if key not in worst or rank > worst[key][0]:
+            worst[key] = rank, job
+    return [dict(job, count=counts[key]) for key, (_, job) in worst.items()]
+
+
 def discover(plan, passes, pin, *, cohort, limits):
     """Rank observed effects on development cases. No lift claim is made here."""
     return _evaluate(plan, passes, pin, cohort, limits, discovery=True)
@@ -205,4 +232,5 @@ def _evaluate(plan, passes, pin, cohort, limits, *, discovery):
                 plan=pin, adapter=passes[0]["adapter"], evidence=evidence_hashes,
                 comparisons=comparisons, p_values=p_values, holm_p=adjusted,
                 qualifies=qualifies, vetoes=vetoes, signals=[] if vetoes else signals,
+                paired_spikes=_spike_summary(passes),
                 disposition="independent_review" if signals and not vetoes else "hold")

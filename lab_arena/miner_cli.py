@@ -168,7 +168,10 @@ def main(argv=None) -> int:
         )
         return 2
     if args.command.startswith("collection-"):
-        return collection_cli.run(args, _keypair)
+        try:
+            return collection_cli.run(args, _keypair)
+        except KeyboardInterrupt:
+            return 130
     if args.command in {"submit-model", "submit-source"}:
         return submit_source(args)
     if args.command == "interactive":

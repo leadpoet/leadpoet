@@ -171,11 +171,7 @@ class Menu:
         if not _yes("Confirm the increase? (y/n): "):
             _say("Cancelled. Nothing changed.")
             return
-        try:
-            collection_cli.send_increase(self.base, self.keypair, entry, added, self.session)
-        except KeyboardInterrupt:
-            _say("\nInterrupted. Check View my submissions to see whether the increase went through.")
-            raise
+        collection_cli.send_increase(self.base, self.keypair, entry, added, self.session)
         _say(f"\nDone. Your spending limit is now {collection_cli.dollars(current + added)}.")
         try:
             left = next((collection_cli.submission_cap(e)[1] for e in self.submissions()

@@ -203,11 +203,13 @@ class Replies:
         if isinstance(reply, Exception):
             raise reply
         status, body = reply
-        return SimpleNamespace(status_code=status, json=(lambda: body) if body is not ValueError else _no_json)
 
+        def read():
+            if body in (ValueError, RecursionError):
+                raise body("not json")
+            return body
 
-def _no_json():
-    raise ValueError("not json")
+        return SimpleNamespace(status_code=status, json=read)
 
 
 @pytest.mark.parametrize("replies, code", [
@@ -217,6 +219,7 @@ def _no_json():
     ((requests.ConnectionError("reply lost"),) * 3, "collection_cap_increase_unconfirmed"),
     # A success reply that cannot be read is unconfirmed too.
     (((200, ValueError),), "collection_cap_increase_unconfirmed"),
+    (((200, RecursionError),), "collection_cap_increase_unconfirmed"),
     (((200, ["increased"]),), "collection_cap_increase_unconfirmed"),
     # A refusal of the first delivery is final.
     (((429, {"code": "submission_rate_limited"}),), "submission_rate_limited"),
@@ -265,6 +268,37 @@ def test_no_confirmation_channel_stops_before_opening_the_wallet(monkeypatch, ca
     assert collection_cli.run(args, lambda _: pytest.fail("opened wallet"), session=gateway) == 2
     assert "Cancelled" in capsys.readouterr().err
     assert not gateway.statements and not gateway.raises
+
+
+@pytest.mark.parametrize("stage", ["statement", "increase", "backoff"])
+def test_interrupt_never_resigns_an_applied_increase(monkeypatch, capsys, stage):
+    gateway = Gateway(drop_first=stage == "backoff")
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    def post(url, **kwargs):
+        response = gateway.post(url, **kwargs)
+        if url.endswith("/" + stage):
+            interrupt()
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(collection_cli.time, "sleep", interrupt)
+    try:
+        assert miner_cli.main([
+            "collection-increase", "--hotkey-uri", "//CapIncreaseMiner",
+            "--registration-id", GRANT, "--increase-usd", "50", "--yes",
+        ]) == 130
+    except KeyboardInterrupt:
+        pytest.fail("the command leaked the interrupt")
+    output = capsys.readouterr()
+    assert not output.out and "Nothing changed" not in output.err
+    if stage == "statement":
+        assert not gateway.applied and "unconfirmed" not in output.err
+    else:
+        assert gateway.limit == 53_000_000 and len(gateway.raises) == len(gateway.applied) == 1
+        assert GRANT in output.err and "unconfirmed" in output.err and "collection-statement --mode live" in output.err
 
 
 def test_unattended_command_raises_by_registration(monkeypatch, capsys):
@@ -484,6 +518,45 @@ def test_menu_confirms_only_the_selected_grant(monkeypatch, capsys, status, retu
     assert ("Cap unavailable" in screen) is missing_cap
     assert "$5.00 limit" in screen
     assert ("collection-statement" in screen) is not confirmed
+
+
+def test_interrupted_pilot_revoke_points_to_the_pilot_statement(monkeypatch, capsys):
+    def post(url, *, json, **kwargs):
+        assert url.endswith("/revoke") and json["body"] == {"registration_id": GRANT}
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(requests, "post", post)
+    try:
+        assert miner_cli.main([
+            "collection-revoke", "--mode", "pilot", "--registration-id", GRANT,
+            "--hotkey-uri", "//CapIncreaseMiner",
+        ]) == 130
+    except KeyboardInterrupt:
+        pytest.fail("the command leaked the interrupt")
+    output = capsys.readouterr()
+    assert not output.out and GRANT in output.err and "collection-statement --mode pilot" in output.err
+
+
+@pytest.mark.parametrize("choice, answers, action", [
+    ("5", ["1", "yes"], "revoke"),
+    ("4", ["1", "50", "yes"], "increase"),
+])
+def test_interrupted_menu_change_leaves_the_selected_id_and_reconciliation_step(
+        monkeypatch, capsys, choice, answers, action):
+    sent = []
+
+    class InterruptedGateway(Gateway):
+        def post(self, url, *, json, **kwargs):
+            if url.endswith("/statement"):
+                return super().post(url, json=json, **kwargs)
+            assert url.endswith("/" + action)
+            sent.append(json["body"]["registration_id"])
+            raise KeyboardInterrupt
+
+    code, screen = drive(monkeypatch, capsys, ["", "", choice, *answers], InterruptedGateway())
+    assert code == 130 and sent == [GRANT]
+    assert "Stopped." not in screen and "Done." not in screen and "Nothing changed" not in screen
+    assert screen.count(f"unconfirmed for {GRANT}") == 1 and "collection-statement --mode live" in screen
 
 
 def test_view_signed_allowance_and_payments_without_new_requests(monkeypatch, capsys):

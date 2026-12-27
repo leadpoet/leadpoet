@@ -103,7 +103,8 @@ def test_unknown_register_response_does_not_repeat_or_revoke(setup, capsys):
     api.post = post
     assert collection_cli.run(args(terms), lambda _: key, session=api) == 2
     assert [a for a, _ in calls] == ['statement', 'register']
-    assert 'Check collection-statement before retrying' in capsys.readouterr().err
+    warning = capsys.readouterr().err
+    assert 'leadpoet collection-statement --mode live' in warning and 'before retrying' in warning
 
 
 def test_multiple_active_grants_require_exact_selection_and_preserve_priority(setup):
@@ -163,3 +164,47 @@ def test_replacement_needs_confirmation_of_the_signed_grant(setup, capsys, wrong
     assert collection_cli.run(args(terms), lambda _: key, session=api) == 2
     output = capsys.readouterr()
     assert not output.out and "collection-statement" in output.err
+
+
+@pytest.mark.parametrize("command, stage", [
+    ("topup", "statement"), ("topup", "register"), ("topup", "confirmation"),
+    ("topup", "malformed"), ("register", "register"),
+])
+def test_interrupted_enrollment_identifies_only_a_possible_write(setup, monkeypatch, capsys, command, stage):
+    terms, key = setup
+    prior, calls = grant(), []
+    api = session(terms, [prior], calls)
+
+    def interrupt():
+        if stage == "malformed":
+            raise RecursionError("unreadable reply")
+        raise KeyboardInterrupt
+
+    def post(url, **kwargs):
+        response = api.post(url, **kwargs)
+        if url.endswith("/" + stage):
+            interrupt()
+        if stage in ("confirmation", "malformed") and url.endswith("/register"):
+            response.json = interrupt
+        return response
+
+    monkeypatch.setattr(miner_cli, "_keypair", lambda _: key)
+    monkeypatch.setattr(requests, "get", api.get)
+    monkeypatch.setattr(requests, "post", post)
+    try:
+        assert miner_cli.main([
+            "collection-" + command, "--spend-limit-usd", "50", "--accept-terms", terms["terms_sha256"],
+        ]) == (2 if stage == "malformed" else 130)
+    except KeyboardInterrupt:
+        pytest.fail("the command leaked the interrupt")
+    output = capsys.readouterr()
+    assert not output.out and OPENROUTER_KEY not in output.err and MANAGEMENT_KEY not in output.err
+    if stage == "statement":
+        assert [a for a, _ in calls] == ["statement"]
+        assert "unconfirmed" not in output.err
+    else:
+        expected = ["statement", "register"] if command == "topup" else ["register"]
+        assert [a for a, _ in calls] == expected
+        new_grant = str(UUID(hex=calls[-1][1]["authorization"]["request_id"]))
+        assert new_grant in output.err and prior["registration_id"] not in output.err
+        assert "unconfirmed" in output.err and "collection-statement --mode live" in output.err

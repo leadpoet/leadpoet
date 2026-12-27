@@ -753,6 +753,7 @@ def test_unavailable_environment_still_records_the_outage(tmp_path, monkeypatch)
     assert watch.main()
     status = json.loads((tmp_path / "status.json").read_text())
     assert status["read_errors"]["collection"] == "OSError"
+    assert status["signals"]["dispatch read unavailable"] and status["signals"]["capacity read unavailable"]
     assert status["signals"]["collection read unavailable"] and "private" not in str(status["read_errors"])
 
 
@@ -856,7 +857,8 @@ def test_runway_stage_reaches_saved_signals_once_per_change(tmp_path, capsys):
 
     def save(draws, preview, starts=1500):
         watch.save(tmp_path, {"reserve": {"windows": 2, "draws": draws, "unissued": preview, "starts_30m": starts},
-                              "capacity": {"preview_slots": preview, "lanes": 128}})
+                              "capacity": {"preview_slots": preview, "lanes": 128,
+                                           "inventory": [], "held_failures": [], "hour": []}})
         status = json.loads((tmp_path / "status.json").read_text())
         return status["runway"]["stage"], status["signals"], status["event"]["number"]
 
@@ -904,7 +906,8 @@ def test_runway_names_unfunded_keys_instead_of_a_missing_window(tmp_path):
          "capacity": {"preview_slots": 0, "lanes": 128, "fundable": False}}, None, now)
     assert unfunded["stage"] == "unfunded"
     watch.save(tmp_path, {"reserve": {"windows": 3, "draws": 0, "unissued": 9000, "starts_30m": 0},
-                          "capacity": {"preview_slots": 0, "lanes": 128, "fundable": False}})
+                          "capacity": {"preview_slots": 0, "lanes": 128, "fundable": False,
+                                       "inventory": [], "held_failures": [], "hour": []}})
     signals = json.loads((tmp_path / "status.json").read_text())["signals"]
     assert not {text for _, _, text in watch.RUNWAY_STAGES} & set(signals)
 

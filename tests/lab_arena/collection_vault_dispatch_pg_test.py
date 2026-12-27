@@ -196,11 +196,12 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
                             "delayed-cost": late_id,
                             "reward-positive": "gen-standing-reward",
                             "reward-new": "gen-standing-reward-new",
+                            "lost-vault-reply": "gen-standing-unseen",
                         }.get(wires[-1]["messages"][0]["content"], gen_id),
                         **(
                             {"usage": {"cost": 0.000010}}
                             if wires[-1]["messages"][0]["content"]
-                            in ("reward-positive", "reward-new")
+                            in ("reward-positive", "reward-new", "lost-vault-reply")
                             else {}
                         ),
                         "model": model,
@@ -628,6 +629,55 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
             )
             == 13
         )
+        # A completed provider POST can be invisible to the caller. Drop the
+        # response after the real TLS vault replies, before the caller sees it.
+        lost = claim(
+            pool, "standing-vault-lost-reply", models=(model,) * 4,
+            cost=10000, token=lease, routes={model: tag},
+        )
+        m.job = dict(lost, lease_token=token)
+        message = dict(params, messages=[{"role": "user", "content": "lost-vault-reply"}])
+        sent = len(wires)
+        original_post = httpx.Client.post
+        completed = []
+
+        def lose_reply(session, endpoint, **kwargs):
+            result = original_post(session, endpoint, **kwargs)
+            if endpoint == url + "/v1/standing/call":
+                assert result.status_code == 200
+                completed.append(result.json()["receipt"]["document"]["generation_id"])
+                raise httpx.ReadTimeout("caller lost the vault response")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx.Client, "post", lose_reply)
+            with pytest.raises(CollectionCallError, match="reservation retained"):
+                m.model_call("unseen", message)
+            with pytest.raises(CollectionCallError):
+                m.model_call("unseen", message)
+        assert completed == ["gen-standing-unseen"] and len(wires) == sent + 1
+        missing = pool.sql(
+            "select jsonb_build_object('hash',c.request_hash,'receipt',d.receipt,'bill',r.cost_microusd,"
+            "'provider_id',r.provider_id) from public.collection_calls c "
+            "join public.collection_vault_dispatches d using(job_id,request_id) "
+            "join public.collection_call_receipts r using(job_id,request_id) "
+            "where c.job_id=%s and c.request_id='unseen' and r.http_status=0",
+            (lost["job_id"],), owner=True,
+        )
+        assert missing["receipt"] is missing["bill"] is missing["provider_id"] is None
+        private = WorkflowJournal(m.objects, lost["batch_id"], lost["job_id"]).read_interrupted_call(
+            "unseen", missing["hash"]
+        )
+        assert private["body_state"] == "unavailable" and private["body_b64"] is None
+        assert private["vault_receipt"] is None and private["provider_generation_id"] is None
+        assert pool.rpc("finish", lost["job_id"], lease, "failed",
+                        Json({"reason": "unresolved_test_call"}), None, None)["status"] == "failed"
+        shown = collection_cli.audit_vault_receipts(entry.vault_receipts(own, {"since": 0})["receipts"],
+                                                     vault.identity(), own)
+        assert any(r["job_id"] == lost["job_id"] and r["request_id"] == "unseen"
+                   for r in shown["awaiting_receipt"])
+        assert all(r["job_id"] != lost["job_id"] for r in shown["calls"])
+
         limited = claim(
             pool, "standing-vault-throttle", models=(model,) * 4,
             cost=10000, token=lease, routes={model: tag},

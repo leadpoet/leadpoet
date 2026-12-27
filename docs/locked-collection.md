@@ -114,7 +114,11 @@ For a failed P-panel or ranked campaign, follow the job’s artifact hash to its
 
 The collection worker stores failures from OpenRouter model and judge calls in the private workflow journal before recording the billing result. Use `WorkflowJournal(objects, batch_id, job_id).read_interrupted_call(request_id, request_hash)` from the private worker environment. Take both arguments from the original reservation in `collection_calls`. Launch review IDs include the attempt UUID and colon. The reader checks the write-once `saved/interrupted-<sha256 of request ID>.json` pointer's target, the reservation and the hashes of any retained bytes. A failed receipt write does not prevent recovery. Keep these records private.
 
-`complete: false` means the attempt did not produce a verified turn. The original request is in `request_b64` unless it echoed a credential. Interpret `body_b64` using `body_state`.
+`complete: false` means this record alone cannot verify the turn. Before a price lookup, the worker saves the POST as `unverified_response` for a model or `awaiting_cost` for a judge. That original stays unchanged even when the lookup succeeds. A reply whose bill could not be parsed can also have an `unverified_response` record. Check the ledger for the final cost and the separate verified artifact for the outcome.
+
+If the worker loses the vault's reply after dispatch, there may be no receipt, provider ID or response bytes. The reservation stays unresolved. Keep it separate from a proven pre-dispatch refusal. Never resend the POST to fill a gap.
+
+The original request is in `request_b64` unless it echoed a credential. Interpret `body_b64` using `body_state`.
 
 - `received` preserves a complete HTTP body, including an empty one. This covers failed HTTP responses and rejected 200 responses without a saved exchange.
 - `partial` preserves bytes observed before a direct transport failure. Even valid JSON here is incomplete.

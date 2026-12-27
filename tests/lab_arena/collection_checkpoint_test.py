@@ -17,6 +17,38 @@ from lab_arena.collection_workflow import (
 )
 
 
+def test_native_files_bound_memory_and_count_utf8_bytes(tmp_path, monkeypatch):
+    from lab_arena import collection_checkpoint as checkpoint
+
+    contents = {name: "{}" for name in checkpoint.FILES}
+    contents["transcript.jsonl"] = '["é"]\n' * 16000
+    for name, text in contents.items():
+        (tmp_path / name).write_bytes(text.encode())
+
+    original = os.fdopen
+
+    def bounded_open(fd, mode):
+        stream = original(fd, mode)
+        read = stream.read
+
+        def checked_read(size=-1):
+            assert 0 < size <= 64 * 1024
+            return read(size)
+
+        stream.read = checked_read
+        return stream
+
+    monkeypatch.setattr(os, "fdopen", bounded_open)
+    assert checkpoint._native_files(tmp_path) == contents
+
+    size = sum(len(text.encode()) for text in contents.values())
+    monkeypatch.setattr(checkpoint, "MAX_SOURCE_BYTES", size)
+    assert checkpoint._native_files(tmp_path) == contents
+    monkeypatch.setattr(checkpoint, "MAX_SOURCE_BYTES", size - 1)
+    with pytest.raises(ValueError, match="bounded regular file"):
+        checkpoint._native_files(tmp_path)
+
+
 @pytest.fixture(scope="module")
 def runtime():
     agent, poet = (

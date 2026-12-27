@@ -11,6 +11,8 @@ import tempfile
 from decimal import Decimal
 from pathlib import Path
 
+from lab_arena.bounded_io import read_bounded
+
 FILES = ("trace.json", "meta.json", "transcript.jsonl", "out.json", "check.json")
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
 SCHEMA = "leadpoet.collection.student-source.v1"
@@ -98,9 +100,7 @@ def _native_files(folder):
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > remaining:
                 raise ValueError("student source is not a bounded regular file")
-            raw = stream.read(remaining + 1)
-            if len(raw) > remaining:
-                raise ValueError("student source exceeds its size limit")
+            raw = read_bounded(stream, remaining, error="student source exceeds its size limit")
             remaining -= len(raw)
             data[name] = raw.decode("utf-8")
     return data

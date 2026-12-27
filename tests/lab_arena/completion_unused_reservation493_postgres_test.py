@@ -1,13 +1,12 @@
 """Finished attempts recover only call reservations that were never dispatched."""
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
-import threading
 from unittest.mock import patch
 
 import pytest
 
+from tests.postgres_migration_harness import run_behind_lock
 from tests.lab_arena import baseline_infrastructure_continuation485_postgres_test as previous
 from tests.lab_arena import bounded_baseline_recovery470_postgres_test as base
 from tests.lab_arena import general_judge_continuation472_postgres_test as judge
@@ -364,25 +363,11 @@ def test_completion_and_dispatch_serialize_on_existing_run_lock(database, winner
     try:
         first = complete(owner, lease, commit=False) if winner == 'completion' else dispatch(owner, lease, identity, commit=False)
         assert first['status'] == ('accepted' if winner == 'completion' else 'dispatched')
-        started = threading.Event()
-        def contender():
-            with psycopg.connect(**dsn) as other:
-                started.set()
-                return dispatch(other, lease, identity) if winner == 'completion' else complete(other, lease)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(contender)
-            assert started.wait(2)
-            with psycopg.connect(**dsn) as observer:
-                for _ in range(200):
-                    with observer.cursor() as cur:
-                        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT public.lab_arena_%'")
-                        if cur.fetchone()[0]:
-                            break
-                    threading.Event().wait(.01)
-                else:
-                    pytest.fail('completion/dispatch contender did not wait on the run lock')
-            owner.commit()
-            result = future.result(timeout=5)
+
+        def contender(other):
+            return dispatch(other, lease, identity) if winner == 'completion' else complete(other, lease)
+
+        result = run_behind_lock(database, owner, contender)
         assert result == ({'status': 'stale'} if winner == 'completion' else {'status': 'accounting_open', 'open_calls': 1})
         with psycopg.connect(**dsn) as conn:
             assert [row['entry_kind'] for row in ledger(conn)] == ['reservation', 'recovery' if winner == 'completion' else 'dispatch']

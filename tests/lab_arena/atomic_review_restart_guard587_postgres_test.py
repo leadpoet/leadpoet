@@ -11,7 +11,7 @@ from tests.lab_arena.test_lab_arena_code_review_postgres import (
     accepted_recovery_submission, recovery_connect, recovery_store, recovery_superuser,
 )
 from tests.lab_arena.unfinished_review_recovery585_postgres_test import _begin, _verdict
-from tests.postgres_migration_harness import SCRIPTS
+from tests.postgres_migration_harness import SCRIPTS, wait_until_blocked as blocked
 
 MIGRATION = SCRIPTS / '587-lab-arena-atomic-review-restart-guard.sql'
 
@@ -65,17 +65,6 @@ def raw_begin(connection, submission, miner, token=None):
         c.execute("SELECT public.lab_arena_begin_submission_review(%s,%s,%s,50000,'anthropic/claude-sonnet-5',2,1000)",
                   (submission, miner, hash_lease_token(token or new_lease_token())))
         return c.fetchone()[0]
-
-
-def blocked(observer, waiter, blocker):
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        with observer.cursor() as c:
-            c.execute('SELECT %s=ANY(pg_blocking_pids(%s))', (blocker, waiter))
-            if c.fetchone()[0]:
-                return
-        time.sleep(.01)
-    pytest.fail('expected transaction lock was not observed')
 
 
 def test_no_guard_and_operator_pause_keep_existing_admission(recovery_store, recovery_superuser):

@@ -1,13 +1,12 @@
 """Paid score abandonment uses actual current PostgreSQL lease/provider RPCs."""
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import threading
 import uuid
 
 import pytest
 
+from tests.postgres_migration_harness import run_behind_lock
 from tests.lab_arena import abandoned_host_recovery412_postgres_test as recovery
 from tests.lab_arena import abandoned_host_restart_guard414_postgres_test as restart
 from tests.lab_arena import oct07_cutoff_recovery419_postgres_test as current
@@ -285,27 +284,11 @@ def test_queued_provider_work_cannot_cross_recovery_fence(database, migrated, wi
             assert _reserve(owner, lease, SECOND_CALL, commit=False)['status'] == 'reserved'
         else:
             assert _expire(owner, commit=False)['expired'] == 1
-        started = threading.Event()
 
-        def losing_call():
-            with psycopg.connect(**dsn) as loser:
-                started.set()
-                return _expire(loser) if winner == 'reservation' else _reserve(loser, lease, SECOND_CALL)
+        def contender(loser):
+            return _expire(loser) if winner == 'reservation' else _reserve(loser, lease, SECOND_CALL)
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(losing_call)
-            assert started.wait(2)
-            with psycopg.connect(**dsn) as observer:
-                for _ in range(100):
-                    with observer.cursor() as cur:
-                        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT public.lab_arena_%'")
-                        if cur.fetchone()[0]:
-                            break
-                    threading.Event().wait(.01)
-                else:
-                    pytest.fail('reservation/recovery race did not reach the DB lock')
-            owner.commit()
-            answer = future.result(timeout=5)
+        answer = run_behind_lock(database, owner, contender)
         assert answer['expired'] == 0 if winner == 'reservation' else answer['status'] == 'stale'
         # A delayed dispatch uses the same lease fence and cannot spend after recovery.
         if winner == 'recovery':

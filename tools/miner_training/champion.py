@@ -17,7 +17,7 @@ from .benchmark import write
 from .intake import _json, check_assets
 from .screen import BASE, canonical, digest, fields, read, require, reveal, validate_plan
 
-RULES = "sn71.glimmer.single-champion.v3"
+RULES = "sn71.glimmer.single-champion.v4"
 ROUND_HASH = "glimmer_champion_round_hash"
 REVIEW_HASH = "glimmer_champion_review_hash"
 STOP_HASH = "glimmer_champion_stop_hash"
@@ -133,7 +133,9 @@ def quote(trust, offer, funding_info, *, slate=None, lock=None):
                 and state["payer_id"] == funding_info["payer_id"], "wrong finalist")
         stage, head, protocol = "confirmation", canonical(state), state["plan"]["protocol"]
         count = trust["champion"]["families"]
+    baseline = lock["baseline"] if lock is not None else state["baseline"]
     terms = dict(**funding_info, head=head, protocol=protocol, stage=stage, cases=count * 6,
+                 limits=baseline["limits"],
                  lease=offer["lease"], hotkey=offer["sealed"]["hotkey"], terms=sponsor.ZERO)
     receipts.consent_message(terms)
     receipts.check_offer(terms, offer)
@@ -149,7 +151,7 @@ def begin(trust, slate, pool, holdout, lock, records):
         admissions = {
             entry["adapter"]: receipts.admit(db, records / entry["adapter"], trust, offer,
                                               canonical(lock), slate["protocol"], "discovery",
-                                              sponsor.FAMILIES * 6)
+                                              sponsor.FAMILIES * 6, lock["baseline"]["limits"])
             for entry, offer in zip(slate["entries"], slate["offers"])
         }
         require(len({item["payer_id"] for item in admissions.values()}) == len(admissions),
@@ -251,7 +253,7 @@ def launch_body(state, reserve, launch):
     access.verify_launch(launch, state["assignment"])
     require(reserve["issued"] <= launch["issued"] < reserve["expires"], "launch outside funding window")
     access.fresh_launch(launch, time.time())
-    return dict(head=canonical(scope), reservation=key, launch=launch)
+    return dict(head=canonical(scope), reservation=key, launch=launch, limits=scope["baseline"]["limits"])
 
 
 def launch_request(trust, folder, observation):
@@ -264,14 +266,14 @@ def launch_request(trust, folder, observation):
 
 def launch(trust, folder, observation):
     """Register exactly one custody-signed launch before handing work to a worker."""
-    fields(observation, "head reservation launch " + LAUNCH_HASH + " signature")
+    fields(observation, "head reservation launch limits " + LAUNCH_HASH + " signature")
     verify(observation, LAUNCH_HASH, custody.PROOF_HASH, trust)
     with ledger(trust) as (db, state):
         reserve = receipts.reservation(folder, trust)
         key = reserve[receipts.RESERVE_HASH]
         require(registered_launch(db, trust, key) is None, "launch already registered")
         body = launch_body(state, reserve, observation["launch"])
-        require(all(observation[k] == v for k, v in body.items()), "wrong launch scope")
+        require(canonical({k: observation[k] for k in body}) == canonical(body), "wrong launch scope")
         # A pre-signed capture cannot know this reservation's registration nonce.
         bound = dict(observation["launch"], registration=secrets.token_hex(32), registered=int(time.time()))
         record = dict(certificate=observation, launch=bound)
@@ -349,7 +351,7 @@ def compare(trust, directory):
             registered = registered_launch(db, trust, single["reservation"])
         require(registered is not None and proof["launch"] == registered, "wrong registered launch")
         result = confirmation.discover(single["plan"], passes, canonical(single["plan"]),
-                                       cohort=len(plan["entries"]))
+                                       cohort=len(plan["entries"]), limits=single["baseline"]["limits"])
         windows.append((proof["device"], proof["started"], proof["finished"]))
         consumed.extend(refs)
         consumed.extend(attempts)
@@ -392,7 +394,8 @@ def confirm_draw(trust, pool, folder):
         count = trust["champion"]["families"]
         head = canonical(state)
         grant = receipts.admit(db, folder, trust, state["offer"], head,
-                               state["plan"]["protocol"], "confirmation", count * 6)
+                               state["plan"]["protocol"], "confirmation", count * 6,
+                               state["baseline"]["limits"])
         require(grant["payer_id"] == state["payer_id"], "changed funding account")
         funding.evidence(folder / "evidence", state["baseline"]["evidence"])
         assigned = access.verify(_json(read_regular_file(folder / "assignment.json")), trust, "confirmation",
@@ -414,7 +417,8 @@ def review_request(state, folder, trust):
     with ledger(trust) as (db, _):
         registered = registered_launch(db, trust, state["reservation"])
     require(registered is not None and proof["launch"] == registered, "wrong registered launch")
-    result = confirmation.confirm(state["plan"], passes, canonical(state["plan"]))
+    result = confirmation.confirm(state["plan"], passes, canonical(state["plan"]),
+                                  limits=state["baseline"]["limits"])
     claims = sorted(set(state["signals"]).intersection(result["signals"]))
     review = sponsor.unsigned(dict(scope=RULES, previous=canonical(state), proof=proof,
                                    result=result, claims=claims), REVIEW_HASH)
@@ -513,13 +517,16 @@ def statement(trust, offer, closure):
         # No rubric, examples, scores, other identities or development signals.
         return sponsor.unsigned(dict(**HOLD, round=closed["round"], closure=closure, offer=canonical(offer),
                                      protocol=plan["protocol"], outcome=result, balances=balances,
+                                     limits=discovery["lock"]["baseline"]["limits"],
                                      claims=closed["claims"] if result == "champion" else []), STATEMENT_HASH)
 
 
 def verify_statement(doc, offer, key, pin):
     from lab_arena.signing import load_public_key_from_document, verify_document_signature
 
-    fields(doc, " ".join(HOLD) + " round closure offer protocol outcome balances claims " + STATEMENT_HASH + " signature")
+    fields(doc, " ".join(HOLD) + " round closure offer protocol outcome balances claims limits "
+           + STATEMENT_HASH + " signature")
+    confirmation.check_limits(doc["limits"])
     verify_document_signature(doc, hash_field=STATEMENT_HASH, public_key_der=load_public_key_from_document(key),
                               expected_public_key_hash=pin)
     sponsor.verify_offer(doc["protocol"], offer)
@@ -539,7 +546,7 @@ def verify_statement(doc, offer, key, pin):
                 "invalid balance")
     require(doc["outcome"] == "cancelled" or
             (len(balances) == 2) == (doc["outcome"] in ("champion", "not_confirmed")), "wrong stages")
-    return {key: doc[key] for key in ("round", "closure", "outcome", "claims", "balances")}
+    return {key: doc[key] for key in ("round", "closure", "outcome", "claims", "balances", "limits")}
 
 
 def main(argv=None):

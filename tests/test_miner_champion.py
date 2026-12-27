@@ -220,7 +220,8 @@ def test_bad_or_stale_review_keeps_signed_round_open(contest):
     assert c.status(x.trust) == state
 
 
-@pytest.mark.parametrize("fault", ["unreviewed", "other_base", "other_settings", "other_protocol", "changed_report"])
+@pytest.mark.parametrize("fault", ["unreviewed", "other_base", "other_settings", "other_protocol",
+                                   "other_limits", "changed_report"])
 def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
     from test_miner_champion_records import _resign
     from tools.miner_training import receipts
@@ -233,6 +234,7 @@ def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
     else:
         signer = contest.issuer if fault == "unreviewed" else contest.reviewer
         changes = dict(unreviewed={}, other_base=dict(base="unmeasured"),
+                       other_limits=dict(limits=dict(tokens=126, wall_ms=125)),
                        other_settings=dict(settings={lane: canonical(lane) for lane in ("decision", "chat", "auto")}),
                        other_protocol=dict(protocol=canonical("old")))[fault]
         _resign(path, signer, receipts.BASELINE_HASH, **changes)
@@ -726,3 +728,35 @@ def test_sales_gains_lead_efficiency_signals_on_equal_minimum():
         assert c.results.shortlist("plan", entries)["review"] == "sales"
         assert c.results.shortlist("plan", [*entries, balanced])["review"] == "balanced"
     assert c.results.shortlist("plan", [first, dict(first, adapter="equal")])["review"] is None
+
+
+def test_wrong_signed_job_limits_never_retire_the_draw(contest):
+    x = contest
+    inputs = cohort(x, "limits")
+    slate, _, _, lock, root = inputs
+    folder = root / slate["entries"][0]["adapter"]
+    prepay(folder, x.billing, slate["offers"][0], slate["protocol"], canonical(lock),
+           192, "discovery", issuer=x.issuer, limits=dict(tokens=126, wall_ms=125))
+    with pytest.raises(ValueError, match="wrong funding scope"):
+        c.begin(x.trust, *inputs)
+    with c.ledger(x.trust) as (db, state):
+        assert state["stage"] == "ready"
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+
+
+def test_custodian_cannot_change_the_approved_limits_at_launch(contest):
+    x = contest
+    state = screen_round(x, "launch-limits", ["quality"])
+    folder = x.root / str(state["round"])
+    observation = access.launch(fixture_chain(), state["assignment"])
+    request = c.launch_request(x.trust, folder, observation)
+    assert request["limits"] == state["baseline"]["limits"]
+    body = {k: v for k, v in request.items() if k != c.LAUNCH_HASH}
+    body["limits"]["wall_ms"] += 1
+    changed = sign_document(x.recorder, sponsor.unsigned(body, c.LAUNCH_HASH), hash_field=c.LAUNCH_HASH)
+    with pytest.raises(ValueError, match="wrong launch scope"):
+        c.launch(x.trust, folder, changed)
+    with c.ledger(x.trust) as (db, live):
+        assert live == state
+        assert c.registered_launch(db, x.trust, state["reservation"]) is None

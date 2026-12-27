@@ -6,7 +6,7 @@ import re
 import stat
 import time
 
-from . import access, custody, draw, funding, judging, results, sponsor
+from . import access, confirmation, custody, draw, funding, judging, results, sponsor
 from .adapter import read_regular_file
 from .intake import _json
 from .screen import BASE, LANES, canonical, digest, fields, require
@@ -23,12 +23,14 @@ ABORT_HASH = "glimmer_workflow_abort_hash"
 
 
 QUOTE_HASH = "glimmer_workflow_quote_hash"
-QUOTE_FIELDS = "head protocol stage cases lease hotkey terms prepaid_micros deposit hard_cap claim payer_id issued expires"
+QUOTE_FIELDS = ("head protocol stage cases lease hotkey terms limits prepaid_micros deposit hard_cap "
+                "claim payer_id issued expires")
 
 
 def consent_message(terms):
     """A discovery signature never authorizes a second stage or a different offer."""
     fields(terms, QUOTE_FIELDS)
+    confirmation.check_limits(terms["limits"])
     for key in ("head", "protocol", "lease", "deposit", "hard_cap", "claim", "payer_id"):
         digest(terms[key])
     require(terms["stage"] in ("discovery", "confirmation") and
@@ -39,7 +41,7 @@ def consent_message(terms):
     require(funding.amount(terms["prepaid_micros"], 1) >= cases * len(sponsor.ARMS) * len(sponsor.REPEATS),
             "cap cannot cover positive line charges")
     require(funding.amount(terms["issued"], 1) < funding.amount(terms["expires"], 1), "invalid funding window")
-    return "sn71.glimmer.workflow-payment.v3/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
+    return "sn71.glimmer.workflow-payment.v4/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
 
 
 def check_offer(terms, offer):
@@ -92,15 +94,16 @@ def reservation(folder, trust):
     return doc
 
 
-def admit(db, folder, trust, offer, head, protocol, stage, cases):
+def admit(db, folder, trust, offer, head, protocol, stage, cases, limits):
     """Verify the reservation and retire its evidence atomically with the draw."""
     doc = reservation(folder, trust)
     check_offer(doc, offer)
     require(doc["head"] == head and doc["protocol"] == protocol and doc["stage"] == stage
-            and doc["cases"] == cases, "wrong funding scope")
+            and doc["cases"] == cases and doc["limits"] == limits, "wrong funding scope")
     require(active(doc), "inactive funding")
     funding.consume(db, doc[RESERVE_HASH], [doc[k] for k in ("deposit", "claim", "hard_cap")])
-    return {k: doc[k] for k in (RESERVE_HASH, "payer_id", "deposit", "claim", "prepaid_micros", "issued", "expires")}
+    return {k: doc[k] for k in (RESERVE_HASH, "payer_id", "deposit", "claim", "prepaid_micros",
+                                "issued", "expires", "limits")}
 
 
 def signed(folder, name, kind, issuer, trust):
@@ -112,7 +115,8 @@ def signed(folder, name, kind, issuer, trust):
 def baseline(folder, trust, slate):
     """The independent reviewer selects the best untrained settings before lock."""
     doc = signed(folder, "baseline.json", BASELINE_HASH, sponsor.RETURN_HASH, trust)
-    fields(doc, "protocol reference parent base hardware settings readers evidence " + BASELINE_HASH + " signature")
+    fields(doc, "protocol reference parent base hardware settings limits readers evidence " + BASELINE_HASH + " signature")
+    confirmation.check_limits(doc["limits"])
     fields(doc["readers"], " ".join(judging.READERS))
     keys = [trust[k] for k in (sponsor.LEASE_HASH, sponsor.RETURN_HASH, custody.PROOF_HASH, funding.FUND_HASH)]
     keys.extend(doc["readers"].values())

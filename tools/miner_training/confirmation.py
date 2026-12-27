@@ -38,39 +38,50 @@ def _resource(obs, name):
     return obs["tokens"] + obs["input_tokens"] if name == "total_tokens" else obs[name]
 
 
-def _mean_savings_p(rows, reference, name, *, shared=False):
-    """Upper bound on a one-sided paired-family t p-value for 20% savings.
+def check_limits(limits):
+    """Hard per-job ceilings from the independent reviewer's pre-draw baseline."""
+    s.fields(limits, " ".join(s.METRICS))
+    s.require(all(type(v) is int and 0 < v <= 10**12 for v in limits.values()),
+              "invalid workflow limits")
 
-    Each independent family contributes D = 4*reference - 5*candidate,
-    summed over its jobs. Shared-only totals use the same families, with zero
-    for a family without shared successes. The null is E[D] <= 0. The t test
-    assumes independent, approximately normal family contrasts, or a large
-    enough sample with finite variance for the studentized mean approximation.
-    For positive t, the Student t survival probability is
-    0.5 * I_x(df/2, 1/2), x = df/(df+t**2), bounded above by
-    0.5 * x**(df/2). Zero sample variance supplies no mean inference here.
-    This is not distribution-free protection against rare, large costs.
+
+def check_usage(rows, limits):
+    """Keep every arm, including misses, inside its signed job limits."""
+    check_limits(limits)
+    s.require(all(obs[name] <= cap for arms in rows.values() for obs in arms.values()
+                  for name, cap in limits.items()), "workflow limit exceeded")
+
+
+def _mean_savings_p(rows, reference, name, limit, *, shared=False):
+    """One-sided bounded-mean test of savings above 20%, by independent family.
+
+    For k scheduled jobs per family, D = sum(4*reference - 5*candidate)
+    cannot fall below -B = -5*k*limit. An unshared job contributes zero
+    to the shared contrast without changing k. Under E[D] <= 0 each
+    nonnegative factor 1 + D/B has expectation at most one. By independence
+    so does their product, so its reciprocal gives a p-value by Markov.
+    The cap must be fixed and enforced before sampling, never fit to a draw.
     """
     contrasts = defaultdict(int)
     for family, arms in rows:
         contrasts[family] += 0
         a, b = arms[reference], arms["candidate"]
         if not shared or a["result"] == b["result"] == "pass":
-            contrasts[family] += 4 * _resource(a, name) - 5 * _resource(b, name)
+            contrasts[family] += 4 * a[name] - 5 * b[name]
     n = len(contrasts)
-    total = sum(contrasts.values())
-    if n < 2 or total <= 0:
+    values = contrasts.values()
+    # Keep the existing hold for constant or insufficient family evidence.
+    if n < 2 or sum(values) <= 0 or min(values) == max(values):
         return 1.
-    spread = n * sum(d * d for d in contrasts.values()) - total * total
-    if spread == 0:
+    # The matched plan fixes the same slice size in every family.
+    bound = 5 * limit * (len(rows) // n)
+    if min(values) <= -bound:
         return 1.
-    # t**2 = (n-1) * sum(D)**2 / (n*sum(D**2) - sum(D)**2).
-    t_squared = (n - 1) * total * total / spread
-    return .5 * math.exp(-(n - 1) / 2 * math.log1p(t_squared / (n - 1)))
+    log_product = math.fsum(math.log((bound + d) / bound) for d in values)
+    return max(math.ulp(0.), math.exp(-max(0., log_product)))
 
 
-def _compare(rows, reference):
-    """Extend the screen's paired-family measures with costs and tail latency."""
+def _compare(rows, reference, limits):
     measured = s._measure(rows, reference, 1)
     shared = [(family, arms) for family, arms in rows
               if arms[reference]["result"] == arms["candidate"]["result"] == "pass"]
@@ -89,8 +100,8 @@ def _compare(rows, reference):
             _tails(metric, name, "shared_", shared, reference)
         if name in s.METRICS:
             score = measured[name]
-            mean_p = _mean_savings_p(rows, reference, name)
-            shared_mean_p = _mean_savings_p(rows, reference, name, shared=True)
+            mean_p = _mean_savings_p(rows, reference, name, limits[name])
+            shared_mean_p = _mean_savings_p(rows, reference, name, limits[name], shared=True)
             metric.update(families_saving_20pct=score["families_saving_20pct"],
                           sign_p=score["p"], mean_p=mean_p, shared_mean_p=shared_mean_p,
                           p=max(score["p"], mean_p, shared_mean_p),
@@ -100,17 +111,17 @@ def _compare(rows, reference):
     return result
 
 
-def discover(plan, passes, pin, *, cohort):
+def discover(plan, passes, pin, *, cohort, limits):
     """Rank observed effects on development cases. No lift claim is made here."""
-    return _evaluate(plan, passes, pin, cohort, discovery=True)
+    return _evaluate(plan, passes, pin, cohort, limits, discovery=True)
 
 
-def confirm(plan, passes, pin):
+def confirm(plan, passes, pin, *, limits):
     """Require adjusted evidence on the single independently selected finalist."""
-    return _evaluate(plan, passes, pin, 1, discovery=False)
+    return _evaluate(plan, passes, pin, 1, limits, discovery=False)
 
 
-def _evaluate(plan, passes, pin, cohort, *, discovery):
+def _evaluate(plan, passes, pin, cohort, limits, *, discovery):
     """Validate two independently collected screen evidence objects and score them.
 
     Each arm adds positive integer cost_micros and nonnegative integer input_tokens
@@ -136,11 +147,12 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
     first_tails = set()
     for index, evidence in enumerate(passes):
         lanes, unsafe, _ = s.validated_groups(plan, evidence, pin, metered=True, receipts=seen)
+        check_usage(evidence["rows"], limits)
         if unsafe:
             vetoes.append(f"pass{index + 1}/unsafe")
         evidence_hashes.append(s.canonical(evidence))
         batches = s.batches(plan, evidence, lanes)
-        scores = {ref: {lane: _compare(rows, ref) for lane, rows in batches.items()}
+        scores = {ref: {lane: _compare(rows, ref, limits) for lane, rows in batches.items()}
                   for ref in CONTROLS}
         comparisons.append(scores)
         for ref, slices in scores.items():
@@ -189,7 +201,7 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
                for name in s.METRICS if name in signals]
     gains = s.sales_gains([scores[ref] for scores in comparisons for ref in CONTROLS])
     return dict(stage="discovery" if discovery else "confirmation",
-                **gains, savings_bps=max(savings, default=0),
+                **gains, limits=dict(limits), savings_bps=max(savings, default=0),
                 plan=pin, adapter=passes[0]["adapter"], evidence=evidence_hashes,
                 comparisons=comparisons, p_values=p_values, holm_p=adjusted,
                 qualifies=qualifies, vetoes=vetoes, signals=[] if vetoes else signals,

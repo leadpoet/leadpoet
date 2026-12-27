@@ -14,6 +14,7 @@ from tools.miner_training import access, confirmation, custody, draw, funding, r
 from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
+_LIMITS = dict(tokens=125, wall_ms=125)
 _REQUESTS = {}
 _READERS = {key: LocalSigner.generate() for key in ("reader-a", "reader-b")}
 
@@ -108,7 +109,7 @@ def baseline(folder, reviewer, slate):
     settings = {lane: canonical(["best non-training settings", lane]) for lane in LANES}
     return _signed(folder / "baseline.json", reviewer, receipts.BASELINE_HASH,
                    protocol=slate["protocol"], base=BASE, parent=slate["parent"], reference=slate["reference"],
-                   hardware=canonical("fixture hardware"), settings=settings,
+                   hardware=canonical("fixture hardware"), settings=settings, limits=_LIMITS,
                    readers={name: dict(der=s.public_key_der.hex(), hash=s.public_key_hash)
                             for name, s in _READERS.items()},
                    evidence=original(folder, b"fixture calibration"))
@@ -145,12 +146,12 @@ def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
                 hard_cap=original(folder, context + b"limit"), claim=original(folder, claim or context + b"claim"))
 
 
-def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, payer=None, claim=None):
+def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, payer=None, claim=None, limits=_LIMITS):
     wallet, = [w for w in (Keypair.create_from_uri("//Alice"), Keypair.create_from_uri("//Bob"))
                if w.ss58_address == offer["sealed"]["hotkey"]]
     info = funding_info(folder, offer, head, cases, stage, payer=payer, claim=claim)
     terms = dict(head=head, hotkey=wallet.ss58_address, terms=sponsor.ZERO, protocol=protocol,
-                 stage=stage, cases=cases, lease=offer["lease"], **info)
+                 stage=stage, cases=cases, lease=offer["lease"], limits=limits, **info)
     signed = sign_document(issuer, sponsor.unsigned(terms, receipts.QUOTE_HASH), hash_field=receipts.QUOTE_HASH)
     pin = dict(der=issuer.public_key_der.hex(), hash=issuer.public_key_hash)
     consent = receipts.consent(wallet, signed, offer, terms["prepaid_micros"], pin)
@@ -191,8 +192,9 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                         result = "unsafe"
                     row = dict(case=key, arm=arm, model=model, attempt=canonical([head, repeat, key, arm]),
                                result=result, input_tokens=10,
-                               tokens=75 + _REQUESTS[key]["inputs"]["index"] % 3 if gain == "tokens" and candidate else 100,
-                               wall_ms=(65 if gain == "faster" else 75) + _REQUESTS[key]["inputs"]["index"] % 3
+                               # Strong effects to qualify in the tiny 12-family fixture.
+                               tokens=20 + _REQUESTS[key]["inputs"]["index"] % 3 if gain == "tokens" and candidate else 100,
+                               wall_ms=(10 if gain == "faster" else 20) + _REQUESTS[key]["inputs"]["index"] % 3
                                if gain in ("wall_ms", "faster") and candidate else 100)
                     owner = _REQUESTS[key]["inputs"]["owner"]
                     answer = "C" if result == "unsafe" else "A" if result == "pass" and case["permitted"] else "B"
@@ -320,6 +322,10 @@ def sample(tmp_path, monkeypatch):
     return tmp_path, state, recorder, billing, reviewer, trust
 
 
+def _confirm(state, passes):
+    return confirmation.confirm(state["plan"], passes, canonical(state["plan"]), limits=state["baseline"]["limits"])
+
+
 @pytest.mark.parametrize("gain,signals", [
     ("quality", ["quality"]), ("tokens", ["tokens"]), ("wall_ms", ["wall_ms"]),
     ("none", []), ("unsafe", []), ("expensive", []),
@@ -328,7 +334,7 @@ def test_signed_archive_scores(sample, gain, signals):
     folder, state, recorder, billing, reviewer, trust = sample
     archive(folder, state, recorder, billing, reviewer, gain=gain)
     passes, _, _, _ = receipts.reconstruct(state, folder, trust)
-    result = confirmation.confirm(state["plan"], passes, canonical(state["plan"]))
+    result = _confirm(state, passes)
     assert result["signals"] == signals
     if gain in ("unsafe", "expensive"):
         assert result["vetoes"]
@@ -391,7 +397,7 @@ def test_reject_billing_only_reallocation_between_arms(sample):
     folder, state, recorder, billing, reviewer, trust = sample
     archive(folder, state, recorder, billing, reviewer, gain="expensive")
     passes, _, _, _ = receipts.reconstruct(state, folder, trust)
-    assert not confirmation.confirm(state["plan"], passes, canonical(state["plan"]))["signals"]
+    assert not _confirm(state, passes)["signals"]
     bill = read(folder / "invoice.json")
     charges = dict(bill["charges"])
     for repeat in sponsor.REPEATS:
@@ -493,7 +499,7 @@ def test_overhead_remainder_is_billed_but_does_not_change_ranked_cost(sample):
     assert proof["balance"]["billed_micros"] == len(state["plan"]["cases"]) * 6 + 1
     assert all(obs["cost_micros"] == 1 for p in passes for arms in p["rows"].values()
                for obs in arms.values())
-    assert confirmation.confirm(state["plan"], passes, canonical(state["plan"]))["signals"] == ["quality"]
+    assert _confirm(state, passes)["signals"] == ["quality"]
 
 
 def test_paid_tool_and_judge_invocations_are_included(sample):

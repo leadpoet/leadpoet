@@ -25,13 +25,12 @@ from lab_arena.collection_workflow import (
 
 def _save_recovery_pointer(objects, persist, batch, run_id, kind, value):
     """Persist an artifact and publish its deterministic `saved/{kind}.json` recovery pointer."""
+    from lab_arena.collection_journal import write_recovery_pointer
+
     ref = persist(objects, batch, run_id, kind, value)
     if hasattr(objects, "put") and hasattr(objects, "get_bounded"):
-        data = judge._json(ref).encode()
         key = f"collection/{batch}/{run_id}/saved/{kind}.json"
-        objects.put(key, data)
-        if objects.get_bounded(key, len(data)) != data:
-            raise ValueError("private recovery pointer failed readback")
+        write_recovery_pointer(objects, key, ref)
     return ref
 
 
@@ -160,14 +159,6 @@ def process_job(
             ) != (agent, builder):
                 raise ValueError("comparison worker loaded the wrong pinned sources")
             journal = WorkflowJournal(objects, batch, run_id)
-            if split is not None:
-                journal.save("split", split)
-            source = (
-                sales_correction_source(objects, correction_source_job)
-                if correction_source_job is not None
-                else None
-            )
-
             workflow_returned = False
 
             def interrupt_workflow(cause):
@@ -178,9 +169,17 @@ def process_job(
                 finally:
                     journal.save("interruption", {
                         "job_id": run_id, "cause": cause, "events": journal.hashes,
+                        **journal.recovery_fields(),
                     })
 
             with record_interruption(interrupt_workflow):
+                if split is not None:
+                    journal.save("split", split)
+                source = (
+                    sales_correction_source(objects, correction_source_job)
+                    if correction_source_job is not None
+                    else None
+                )
                 row, packet = play_workflow(
                     *sources,
                     job,

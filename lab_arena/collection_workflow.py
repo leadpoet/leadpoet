@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from lab_arena import collection_judge as judge
+from lab_arena.collection_journal import preserve_shutdown
 from lab_arena.collection_generation import (
     CAPTURE_V2,
     GenerationCapture,
@@ -601,17 +602,20 @@ def play_workflow(
         )
     except QuarantinedWorkflow:
         raise
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt, SystemExit) as exc:
+        if capture.archive_started:
+            raise
         latest = capture.calls[-1][2] if capture.calls else None
         limited = isinstance(exc, OutputLimitReached) or (
-            latest == "length" and str(exc) == "incomplete model reply"
+            isinstance(exc, Exception) and latest == "length" and str(exc) == "incomplete model reply"
         )
-        run = capture.partial(
-            task, world, job["model"], "output_limit" if limited else "interrupted"
-        )
-        if not limited:
-            capture.archive_run(run, task, job)
-            raise
+        with preserve_shutdown(exc):
+            run = capture.partial(
+                task, world, job["model"], "output_limit" if limited else "interrupted"
+            )
+            if not limited:
+                capture.archive_run(run, task, job)
+                raise
         if extended:
             out = run["out"]
             files = {**task["files"], **out["files"]}

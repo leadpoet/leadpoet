@@ -80,7 +80,7 @@ class GenerationCapture:
         self.tools = []
         self.before = None
         self.index = 0
-        self.archived_run = False
+        self.archive_started = False
         self.raw_tool_bytes = 0
         self.tool_outputs = {}
         self.wire_refs = {}
@@ -366,7 +366,7 @@ class GenerationCapture:
         }
 
     def archive_run(self, run, task, job):
-        if self.archived_run:
+        if self.archive_started:
             return
         doc = {
             "schema": "collection.private-workflow.v1",
@@ -380,6 +380,8 @@ class GenerationCapture:
             **run,
         }
         self.check(doc, "workflow-output")
+        # The answer may already be durable even if the pointer write raises.
+        # Never substitute an empty partial run under that same write-once key.
+        self.archive_started = True
         if self.save is not None:
             self.save("workflow-output", doc)
-        self.archived_run = True

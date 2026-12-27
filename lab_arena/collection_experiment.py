@@ -27,7 +27,7 @@ from lab_arena.collection_intake import (
 )
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH, job_reward_rate, pool_target_microusd
 from lab_arena.collection_workflow import store_artifact
-from lab_arena.collection_journal import WorkflowJournal
+from lab_arena.collection_journal import WorkflowJournal, preserve_shutdown, write_recovery_pointer
 from lab_arena.collection_generation import (
     CAPTURE_V2,
     MAX_RUN_TOKENS,
@@ -969,15 +969,9 @@ def run_experiment(
             return intake.sampled_coverage(run_id) if getattr(intake, "synthetic_audit", None) else {}
 
         def save(kind, doc):
-            ref = store_artifact(objects, batch, run_id, kind, doc)
-            # A process loss before finalization still leaves verifiable object pointers.
-            if kind != "interruption":
-                objects.put(
-                    f"collection/{batch}/{run_id}/saved/{kind}.json",
-                    judge._json(ref).encode(),
-                )
-                archived[kind] = ref
-            return ref
+            if kind == "interruption":
+                return store_artifact(objects, batch, run_id, kind, doc)
+            return journal.save(kind, doc, index=archived)
 
         def record_vote(vote):
             ref = save("claim-vote-" + vote["request_id"], vote)
@@ -1154,26 +1148,29 @@ def run_experiment(
                     manifest_ref["sha256"],
                     epoch(),
                 )
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
             # Keep the original recorder journal and charge receipts even when the
             # worker cannot construct a complete row. Never echo a provider exception.
-            interruption = save(
-                "interruption",
-                {
-                    "job_id": run_id,
-                    "experiment": meta,
-                    **privacy_fields(),
-                    "archived": dict(archived),
-                    "cause": type(exc).__name__,
-                    "generator_finished": generator_finished,
-                    "calls": meter.calls if meter else [],
-                    "events": journal.hashes,
-                },
-            )
-            objects.put(
-                f"collection/{batch}/{run_id}/interruption.json",
-                judge._json(interruption).encode(),
-            )
+            with preserve_shutdown(exc):
+                interruption = save(
+                    "interruption",
+                    {
+                        "job_id": run_id,
+                        "experiment": meta,
+                        **privacy_fields(),
+                        "archived": dict(archived),
+                        **journal.recovery_fields(),
+                        "cause": type(exc).__name__,
+                        "generator_finished": generator_finished,
+                        "calls": meter.calls if meter else [],
+                        "events": journal.hashes,
+                    },
+                )
+                write_recovery_pointer(objects, f"collection/{batch}/{run_id}/interruption.json", interruption)
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                # A stop can arrive after a committed finish. Never submit a
+                # competing terminal outcome or restart the job on shutdown.
+                raise
             failure_ref = interruption["sha256"] if generator_finished else None
             if pool:
                 quality = {"funding_refusal": exc.funding_refusal} if isinstance(exc, OpenRouterBudgetRefusal) else {}

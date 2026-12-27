@@ -28,7 +28,7 @@ from lab_arena.collection_evidence_grant import (  # noqa: F401 (the plan and gr
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_intake import GENERATOR_ROUTES, MAX_MICROUSD
 from lab_arena.collection_pool import LIVE_RESEARCH_POOL_SCOPE, POOL_PAYMENT_RULE, RESEARCH_BATCH_RATE, pool_target_microusd
-from lab_arena.collection_journal import WorkflowJournal
+from lab_arena.collection_journal import WorkflowJournal, record_interruption
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
 from lab_arena.collection_trajectories import verified_grants
@@ -193,16 +193,21 @@ class EvidenceLookup:
             # Every raw reply, refused and non-200 ones included, is stored privately before
             # any privacy check. The refusal later only gates training eligibility and export.
             step = request_id.removeprefix("evidence-")
-            raw[step] = recovery.save("evidence-raw-" + step, {
-                "request_id": request_id, "http_status": http_status, "body_b64": base64.b64encode(data).decode()})
+
+            def verified(ref):
+                raw[step] = ref
+
+            recovery.save("evidence-raw-" + step, {
+                "request_id": request_id, "http_status": http_status, "body_b64": base64.b64encode(data).decode()},
+                on_verified=verified)
+
+        def interrupted(cause):
+            journal.interrupt(cause=cause, trace=trace,
+                              raw_responses=[{"step": s, **ref} for s, ref in raw.items()])
 
         broker.raw_response_sink = keep_raw
-        try:
+        with record_interruption(interrupted):
             return self._execute(job, case, broker, journal, trace, raw)
-        except Exception as exc:
-            journal.interrupt(cause=type(exc).__name__, trace=trace,
-                              raw_responses=[{"step": s, **ref} for s, ref in raw.items()])
-            raise
 
     def _execute(self, job, case, broker, journal, trace, raw):
         slot = self.grant.slots[job["scenario_id"]]

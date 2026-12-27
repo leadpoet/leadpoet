@@ -309,6 +309,48 @@ def test_increase_reports_confirmation_before_reading_the_balance(monkeypatch, c
     assert any("cap" in line.lower() and "unavailable" in line.lower() for line in messages)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("available_microusd", None),
+    ("available_microusd", False),
+    ("available_microusd", -1),
+    ("available_microusd", 3_000_001),
+    ("spend_limit_microusd", "3000000"),
+    ("spend_limit_microusd", 0),
+    ("spend_limit_microusd", collection_cli.MAX_LIMIT_MICROUSD + 1),
+])
+def test_missing_cap_data_keeps_stop_available_but_never_offers_an_increase(
+        monkeypatch, capsys, field, value):
+    gateway = Gateway()
+    entry = gateway.entries()[0]
+    entry[field] = value
+    gateway.entries = lambda: [entry]
+    code, screen = drive(monkeypatch, capsys, ["", "", "3", "4", "5", "n", "6"], gateway)
+    assert code == 0 and not gateway.raises
+    assert "no active submissions" not in screen
+    assert "cap unavailable" in screen.lower() and GRANT in screen
+    assert "Increase spending capacity by" not in screen
+    assert "Stop this submission?" in screen
+
+    args = miner_cli.build_parser().parse_args([
+        "collection-increase", "--hotkey-uri", "//CapIncreaseMiner", "--api-base-url", "http://127.0.0.1:9",
+        "--registration-id", GRANT, "--increase-usd", "1", "--yes"])
+    assert collection_cli.run(args, miner_cli._keypair, session=gateway) == 2
+    assert "cap unavailable" in capsys.readouterr().err.lower()
+    assert not gateway.raises
+
+
+@pytest.mark.parametrize("rows", [
+    None, [None], [{}], [{"task_scope": "sales_sandbox"}],
+    [{"task_scope": "sales_sandbox", "registration_id": "invalid"}],
+])
+def test_unreadable_registration_is_not_an_empty_statement(monkeypatch, capsys, rows):
+    gateway = Gateway()
+    gateway.entries = lambda: rows
+    code, screen = drive(monkeypatch, capsys, ["", "", "3", "6"], gateway)
+    assert code == 0 and "Couldn't load your submissions" in screen
+    assert "no active submissions" not in screen
+
+
 def test_menu_raises_a_submission_by_a_dollar_amount(monkeypatch, capsys):
     gateway = Gateway()
     code, screen = drive(monkeypatch, capsys, ["", "", "4", "1", "fifty", "$50", "y", "6"], gateway)
@@ -388,12 +430,19 @@ def test_menu_refuses_a_new_limit_above_the_maximum(monkeypatch, capsys):
     assert "Traceback" not in screen and "agreement" not in screen
 
 
+@pytest.mark.parametrize("missing_cap", [False, True])
 @pytest.mark.parametrize("status, returned_id, confirmed", [
     ("revoked", GRANT, True), ("revoked", RESEARCH, False), ("enrolled", GRANT, False),
     (None, GRANT, False), ("revoked", None, False),
 ])
-def test_menu_confirms_only_the_selected_grant(monkeypatch, capsys, status, returned_id, confirmed):
+def test_menu_confirms_only_the_selected_grant(monkeypatch, capsys, status, returned_id, confirmed, missing_cap):
     class StopGateway(Gateway):
+        def entries(self):
+            rows = super().entries()
+            if missing_cap:
+                del rows[0]["spend_limit_microusd"]
+            return rows
+
         def post(self, url, *, json, **kwargs):
             if url.endswith("/statement"):
                 return super().post(url, json=json, **kwargs)
@@ -404,6 +453,8 @@ def test_menu_confirms_only_the_selected_grant(monkeypatch, capsys, status, retu
     assert code == 0
     assert ("Stopped." in screen) is confirmed
     assert GRANT in screen and RESEARCH in screen
+    assert ("Cap unavailable" in screen) is missing_cap
+    assert "$5.00 limit" in screen
     assert ("collection-statement" in screen) is not confirmed
 
 

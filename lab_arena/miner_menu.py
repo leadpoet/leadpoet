@@ -72,12 +72,15 @@ def _recent_rewards(targets):
 
 
 def _table(entries):
-    rows = [(
-        _label(e),
-        collection_cli.dollars(e["spend_limit_microusd"]) + " limit",
-        collection_cli.dollars(e["available_microusd"]) + " of cap left",
-        _added(e) + (" (reserve)" if e.get("priority") == 0 else ""),
-    ) for e in entries]
+    rows = []
+    for entry in entries:
+        limit, left = collection_cli.submission_cap(entry)
+        rows.append((
+            _label(entry),
+            collection_cli.dollars(limit) + " limit" if limit is not None else "Cap unavailable",
+            collection_cli.dollars(left) + " of cap left" if left is not None else "",
+            _added(entry) + (" (reserve)" if entry.get("priority") == 0 else ""),
+        ))
     widths = [max(len(row[i]) for row in rows) for i in range(3)]
     for number, (row, entry) in enumerate(zip(rows, entries), 1):
         _say(f"  {number}. {row[0]:<{widths[0]}}   {row[1]:>{widths[1]}}   {row[2]:>{widths[2]}}   {row[3]}".rstrip())
@@ -143,7 +146,7 @@ class Menu:
 
     def increase(self):
         entry = self._pick("do you want to increase")
-        current = entry["spend_limit_microusd"]
+        current = collection_cli.confirmed_limit(entry)
         room = collection_cli.MAX_LIMIT_MICROUSD - current
         room -= room % collection_cli.MIN_INCREASE_MICROUSD
         if room < collection_cli.MIN_INCREASE_MICROUSD:
@@ -175,7 +178,7 @@ class Menu:
             raise
         _say(f"\nDone. Your spending limit is now {collection_cli.dollars(current + added)}.")
         try:
-            left = next((e["available_microusd"] for e in self.submissions()
+            left = next((collection_cli.submission_cap(e)[1] for e in self.submissions()
                          if e["registration_id"] == entry["registration_id"]), None)
         except (MinerSubmissionError, requests.RequestException, ValueError, KeyError, TypeError):
             left = None

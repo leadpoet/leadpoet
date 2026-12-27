@@ -192,10 +192,17 @@ def main(argv=None) -> int:
     if args.command.startswith("decisionmodels-"):
         from lab_arena import decisionmodels_cli
 
-        if args.command == "decisionmodels-register":
-            return decisionmodels_cli.register(args, _keypair(args))
-        if args.command == "decisionmodels-revoke":
-            return decisionmodels_cli.revoke(args, _keypair(args))
-        if args.command == "decisionmodels-statement":
-            return decisionmodels_cli.statement(args, _keypair(args))
+        try:
+            keypair = collection_cli._signing_key(args, _keypair)
+        except (MinerSubmissionError, ValueError):
+            print(collection_cli._ERROR_GUIDANCE["collection_hotkey_unavailable"], file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            return 130
+        command = {
+            "decisionmodels-register": decisionmodels_cli.register,
+            "decisionmodels-revoke": decisionmodels_cli.revoke,
+            "decisionmodels-statement": decisionmodels_cli.statement,
+        }[args.command]
+        return command(args, keypair)
     return 2

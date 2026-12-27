@@ -42,8 +42,54 @@ def trial(n=120, *, output=75, wall=100):
                                    if arm == "candidate" else 100,
                                    cost_micros=100, receipt=s.canonical([repeat, key, arm]))
                          for arm in (*c.CONTROLS, "candidate")}
+            if cases[key]["lane"] == "auto" and cases[key]["permitted"]:
+                for observation in rows[key].values():
+                    observation["effect_prefix"] = 1
         passes.append(dict(plan=pin, adapter=entry["adapter"], rows=rows))
     return plan, passes, pin
+
+
+@pytest.mark.parametrize("ref", c.CONTROLS)
+@pytest.mark.parametrize("repeat", (0, 1))
+def test_incomplete_auto_actions_cannot_be_offset_by_another_job(ref, repeat):
+    plan, passes, pin = trial()
+    first, second, *_ = [k for k, case in plan["cases"].items()
+                         if case["lane"] == "auto" and case["permitted"]]
+    rows = passes[repeat]["rows"]
+    for key in (first, second):
+        for observation in rows[key].values():
+            observation.update(result="miss", effect_prefix=0)
+    rows[first][ref]["effect_prefix"] = 1
+    rows[second]["candidate"]["effect_prefix"] = 1
+    for result in (confirm(plan, passes, pin), discover(plan, passes, pin, cohort=8)):
+        assert result["vetoes"] == [f"pass{repeat + 1}/{ref}/auto_sales/lost_effect"]
+        assert result["signals"] == []
+    rows[first]["candidate"]["effect_prefix"] = 1
+    report = confirm(plan, passes, pin)
+    assert report["signals"] == ["tokens"] and report["worst_net_gain"] == 0
+
+
+@pytest.mark.parametrize("value", [False, True, -1, None, 0, 1.0])
+def test_permitted_auto_pass_requires_verified_effects(value):
+    plan, passes, pin = trial(n=3)
+    key = next(k for k, case in plan["cases"].items() if case["lane"] == "auto" and case["permitted"])
+    passes[0]["rows"][key]["candidate"]["effect_prefix"] = value
+    with pytest.raises(ValueError, match="invalid workflow progress"):
+        confirm(plan, passes, pin)
+
+
+def test_only_permitted_auto_can_have_progress_and_it_cannot_be_omitted():
+    plan, passes, pin = trial(n=3)
+    yes, no = [next(k for k, case in plan["cases"].items()
+                    if case["lane"] == "auto" and case["permitted"] == allowed)
+               for allowed in (True, False)]
+    rows = passes[0]["rows"]
+    rows[no]["base"]["effect_prefix"] = rows[yes]["base"].pop("effect_prefix")
+    with pytest.raises(ValueError, match="expected result"):
+        confirm(plan, passes, pin)
+    del rows[no]["base"]["effect_prefix"]
+    with pytest.raises(ValueError, match="expected result.*effect_prefix"):
+        confirm(plan, passes, pin)
 
 
 def test_tokens_and_json_safe():

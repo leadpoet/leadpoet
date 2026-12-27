@@ -109,7 +109,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
     import bittensor_wallet
     from lab_arena.signing import sign_document, signing_key_document
-    from test_miner_champion import arena
+    from test_miner_champion import arena, audit_round
     from test_miner_champion_records import archive, assignment, baseline, deposit_data, fixture_chain, fixture_pool, funding_info
     from tools.miner_training import access, champion as c, receipts, shadow
     from tools.miner_training.benchmark import write
@@ -197,6 +197,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     fresh = operator("confirm-draw", holdout, final, tmp_path / "fresh")
     observation = launch(final, fresh)
     archive(final, fresh, x.recorder, x.billing, x.reviewer, launch=observation)
+    audit_round(final)
     operator("review", final, final / "request")
     signed(final / "request", final / "review", x.reviewer, c.REVIEW_HASH)
     closed = operator("finish", final, final / "review", final / "closure")

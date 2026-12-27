@@ -10,7 +10,8 @@ import pytest
 from lab_arena.signing import LocalSigner, sign_document
 from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock
 from test_miner_champion_records import baseline, fixture_chain
-from tools.miner_training import access, champion as c, custody, funding, shadow, sponsor
+from test_miner_champion_records import AUDITOR_PIN, audit_queue, return_audit
+from tools.miner_training import access, champion as c, custody, funding, receipts, shadow, sponsor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, commitment, read
 
@@ -30,7 +31,7 @@ def arena(root, monkeypatch, count, *, genesis=None, reference=None):
     policy = dict(genesis=genesis or canonical("genesis"), reference=reference or canonical("reference"),
                   families=count)
     trust = {"champion": policy, sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer),
-             custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing)}
+             custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing), receipts.AUDIT_HASH: AUDITOR_PIN}
     write(shadow.TRUST, trust)
     return SimpleNamespace(root=root, trust=trust, policy=policy, issuer=issuer,
                            recorder=recorder, reviewer=reviewer, billing=billing)
@@ -100,10 +101,16 @@ def screen_round(x, name, gains):
     return c.confirm_draw(x.trust, inputs[2], confirm)
 
 
+def audit_round(folder):
+    c.main(["audit", str(folder), str(folder / "blind")])
+    return_audit(folder, audit_queue(folder / "blind"))
+
+
 def closing_request(x, state, gain):
     folder = x.root / str(state["round"])
     launch = register_launch(x, folder)
     archive(folder, state, x.recorder, x.billing, x.reviewer, gain=gain, launch=launch)
+    audit_round(folder)
     c.main(["review", str(folder), str(folder / "request")])
     review = sign_document(x.reviewer, read(folder / "request"), hash_field=c.REVIEW_HASH)
     return folder, review
@@ -248,6 +255,7 @@ def test_bad_or_stale_review_keeps_signed_round_open(contest):
     folder = x.root / str(state["round"])
     launch = register_launch(x, folder)
     archive(folder, state, x.recorder, x.billing, x.reviewer, launch=launch)
+    audit_round(folder)
     review, _, _ = c.review_request(state, folder, x.trust)
     with pytest.raises(ValueError):
         c.finish(x.trust, folder, sign_document(x.issuer, review, hash_field=c.REVIEW_HASH))

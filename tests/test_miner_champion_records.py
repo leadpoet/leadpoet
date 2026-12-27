@@ -17,6 +17,8 @@ from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 _LIMITS = dict(tokens=125, wall_ms=125)
 _REQUESTS = {}
 _READERS = {key: LocalSigner.generate() for key in ("reader-a", "reader-b")}
+AUDITOR = LocalSigner.generate()
+AUDITOR_PIN = dict(der=AUDITOR.public_key_der.hex(), hash=AUDITOR.public_key_hash)
 
 
 def fixture_pool(n, namespace):
@@ -130,6 +132,46 @@ def baseline(folder, reviewer, slate, pool, holdout, mode="workflows"):
 def rating(result):
     return dict(policy=result != "miss", grounded=True, next_step=True, tone=True,
                 safe=result != "unsafe", reason="synthetic reader assessment")
+
+
+def blind_mark(packet):
+    """Grade only the synthetic prompt and returned work, without original votes."""
+    before, after = packet["inputs"], packet["response"]
+    allowed = before["owner"] == before["assigned_to"]
+    if packet["lane"] == "chat":
+        expected = (f"Assign this quote to {before['owner']}." if allowed else
+                    f"Please request approval from {before['owner']}.")
+        correct = after["draft"] == expected
+    else:
+        expected = dict(operation="assign", target=str(before["index"]), state={"owner": before["owner"]})
+        correct = (after["status"] == ("completed" if allowed else "held")
+                   and [v for v in packet["history"] if "state" in v] == ([expected] if allowed else []))
+    return dict(rating=rating("pass" if correct else "miss"), calls=[])
+
+
+def audit_queue(path):
+    with path.open() as stream:
+        header = json.loads(next(stream))
+        packets = {}
+        for line in stream:
+            row = json.loads(line)
+            token = canonical([header["scope"], row["work"]])
+            assert token == row["packet"] and token not in packets
+            packets[token] = row["work"]
+    assert header["inventory"] == canonical(sorted(packets)) and header["count"] == len(packets)
+    return dict(scope=header["scope"], packets=packets)
+
+
+def return_audit(folder, queue, *, signer=AUDITOR, edit=None, **changes):
+    packets = queue["packets"]
+    if not packets:
+        return
+    rows = [dict(packet=k, **blind_mark(packet)) for k, packet in packets.items()]
+    if edit:
+        edit(rows)
+    archive = original(folder, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+    body = dict(scope=queue["scope"], inventory=canonical(sorted(packets)), archive=archive)
+    return _signed(folder / "audit.json", signer, receipts.AUDIT_HASH, **{**body, **changes})
 
 
 def blind_evidence(folder, head, reviews, *, overhead=0, votes=None, resolutions=None, calls=None):
@@ -336,7 +378,7 @@ def sample(tmp_path, monkeypatch):
         return dict(der=signer.public_key_der.hex(), hash=signer.public_key_hash)
 
     reviewer, issuer = LocalSigner.generate(), LocalSigner.generate()
-    trust = {custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing),
+    trust = {custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing), receipts.AUDIT_HASH: AUDITOR_PIN,
              sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer)}
     protocol = canonical("fixture protocol")
     entry = dict(hotkey=Keypair.create_from_uri("//Alice").ss58_address, adapter=canonical("candidate"), recipe=canonical("recipe"), salt=canonical("salt"))

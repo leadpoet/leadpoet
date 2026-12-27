@@ -12,7 +12,8 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from tools.miner_training import adapter, benchmark, entry, results, runtime, sales, shadow, sponsor as s
-from tools.miner_training import access, champion, custody, funding, replay, supervisor
+from tools.miner_training import access, champion, custody, funding, receipts, replay, supervisor
+from test_miner_champion_records import AUDITOR_PIN
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
@@ -212,6 +213,7 @@ def _prepare_champion_discovery(f, monkeypatch):
     trust = dict(f.trust, champion=dict(genesis=f.parent_id, reference=f.slate["reference"], families=s.FAMILIES))
     verifier = LocalSigner.generate()
     trust[funding.FUND_HASH] = pin(verifier)
+    trust[receipts.AUDIT_HASH] = AUDITOR_PIN
     trust_file = f.tmp_path / "champion-trust"
     write(trust_file, dict(trust, plan=canonical("previous plan")))
 

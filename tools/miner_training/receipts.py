@@ -1,8 +1,11 @@
 """Authenticated full-workflow confirmation records, separate from the action probe."""
 
+import codecs
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 import os
+import re
 import stat
 import time
 
@@ -275,6 +278,26 @@ def check_meter(trace, lane, observed, manifest):
     return steps
 
 
+def _interrupted_tail(line):
+    """A missing newline alone does not make a completed job disappear."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    text = decoder.decode(line)  # A crash can split a character in a string.
+    try:
+        row = _json(text)
+    except json.JSONDecodeError as error:
+        # The outer capture object contains only strings and nonnegative
+        # integers. Accept a cut at EOF or inside a string or Unicode escape.
+        in_string = error.msg.startswith("Unterminated string")
+        in_escape = error.msg.startswith(r"Invalid \u") and re.fullmatch(r"u[0-9A-Fa-f]{0,4}", text[error.pos:])
+        if not text.lstrip().startswith("{") or (decoder.getstate()[0] and not in_string):
+            raise
+        if error.pos == len(text) or in_string or in_escape:
+            return
+        raise
+    require(not decoder.getstate()[0], "extra bytes after interrupted capture")
+    yield line, row
+
+
 def _archive_lines(path, expected, *, interrupted=False):
     """Stream originals. A torn tail counts only as signed interruption evidence."""
     checksum = sha256()
@@ -285,6 +308,7 @@ def _archive_lines(path, expected, *, interrupted=False):
             checksum.update(line)
             if not line.endswith(b"\n"):
                 require(interrupted and not stream.read(1), "torn or oversized exchange")
+                yield from _interrupted_tail(line)
                 break
             yield line, _json(line)
     require(checksum.hexdigest() == digest(expected), "changed capture")

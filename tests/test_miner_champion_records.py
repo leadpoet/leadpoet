@@ -1173,6 +1173,54 @@ def test_overlapping_cases_on_the_same_gpu_are_not_ranked(sample):
         receipts.reconstruct(state, folder, trust)
 
 
+def test_interrupted_line_preserves_every_cut_of_a_job(tmp_path):
+    path = tmp_path / "run-0.jsonl"
+    row = dict(case="Résumé 𐍈", raw='{"quoted": "x"}', tokens=123)
+    for ascii_only in (False, True):
+        data = json.dumps(row, ensure_ascii=ascii_only).encode()
+        for offset in range(1, len(data) + 1):
+            cut = data[:offset]
+            path.write_bytes(cut)
+            pin = sha256(cut).hexdigest()
+            expected = [(data, row)] if offset == len(data) else []
+            assert list(receipts._archive_lines(path, pin, interrupted=True)) == expected
+        with pytest.raises(ValueError, match="torn or oversized"):
+            list(receipts._archive_lines(path, pin))
+
+
+@pytest.mark.parametrize("raw", [
+    b"{}{}", b"{}\xc3", b'{"a":\xc3', b'{"a":0,"a":1}', b'{"a":NaN}', b'{"a":?}', b"broken",
+])
+def test_interrupted_line_cannot_hide_corrupt_or_conflicting_records(tmp_path, raw):
+    path = tmp_path / "run-0.jsonl"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError):
+        list(receipts._archive_lines(path, sha256(raw).hexdigest(), interrupted=True))
+
+
+def test_abort_must_include_last_complete_job_without_newline(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(state)
+    archive(folder, state, recorder, billing, reviewer, launch=launch, capture_only=True)
+    jobs = list(captured_jobs(folder))[:2]
+    path = folder / "run-0.jsonl"
+    data = b"\n".join(path.read_bytes().splitlines()[:2])
+    path.write_bytes(data)
+    path.with_suffix(".json").unlink()
+    (folder / "run-1.json").unlink()
+    (folder / "run-1.jsonl").unlink()
+
+    def reconcile(items):
+        abort(folder, state, recorder, billing, jobs=items, launch=launch)
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                            registered_launch=canonical(launch), cancelled=True, state=state)
+
+    with pytest.raises(ValueError, match="prior work missing"):
+        reconcile(jobs[:-1])
+    assert reconcile(jobs)[0]["billed_micros"] == 2
+    assert path.read_bytes() == data
+
+
 def test_cancellation_preserves_signed_partial_file_and_rejects_later_edits(sample):
     folder, state, recorder, billing, _, trust = sample
     launch = fixture_launch(state)

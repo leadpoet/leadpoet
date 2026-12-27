@@ -589,6 +589,8 @@ def test_private_campaign_reader_checks_identity_and_hashes_even_with_a_new_poin
 
 @pytest.mark.parametrize("fault", ["object", "pointer", "readback", "lost_reply"])
 def test_corrupt_panel_checkpoint_cannot_be_replayed_or_scored(monkeypatch, fault):
+    from lab_arena.collection_journal import WorkflowJournal
+
     job = lease(0)
     args, completed, objects, calls = run_worker(monkeypatch, job)
     put, read = objects.put, objects.get_bounded
@@ -613,10 +615,17 @@ def test_corrupt_panel_checkpoint_cannot_be_replayed_or_scored(monkeypatch, faul
     assert not failure["exchanges"] and failure["grade"] is None
     if fault == "object":
         assert "unindexed" not in failure
+        assert not any(k.endswith(".unindexed.json") for k in objects)
     else:
         ref = failure["unindexed"]["wire-eval-0"]
         assert ref["sha256"] == "sha256:" + sha256(objects[ref["key"]]).hexdigest()
-        assert json.loads(objects[ref["key"]])["vault_receipt"] == {"signature": "private-0"}
+        doc = json.loads(objects[ref["key"]])
+        assert doc["vault_receipt"] == {"signature": "private-0"}
+        journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+        for source in (failure["unindexed"], None):
+            reader = journal.unindexed_calls(source)
+            assert reader.read_campaign_exchange("eval-0", doc["request_sha256"]) == dict(doc, unindexed=True)
+        assert len(calls) == len(completed) == 1
         assert completed[0][4] != ref["sha256"]
 
 

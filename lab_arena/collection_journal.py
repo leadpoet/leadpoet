@@ -268,8 +268,10 @@ def write_recovery_pointer(objects, key, ref):
         raise ValueError("private recovery pointer failed readback")
 
 
-class WorkflowJournal:
-    def __init__(self, objects, batch, run_id):
+class _CallReader:
+    """Recover original bytes. Authorization to grade or pay is separate."""
+
+    def __init__(self, objects, batch, run_id, *, recovery=None):
         if not all(
             isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", s)
             for s in (batch, run_id)
@@ -277,29 +279,7 @@ class WorkflowJournal:
             raise ValueError("invalid collection journal coordinates")
         self.batch, self.run_id = batch, run_id
         self.objects = objects
-        self.path = f"collection/{batch}/{run_id}/events/"
-        self.hashes = []
-        self.unindexed = {}
-
-    def recovery_fields(self):
-        return {"unindexed": dict(self.unindexed)} if self.unindexed else {}
-
-    def save(self, kind, value, *, on_verified=None, index=None):
-        """Publish a private recovery pointer before later grading or billing steps."""
-        from lab_arena.collection_workflow import store_artifact
-
-        ref = store_artifact(self.objects, self.batch, self.run_id, kind, value)
-        # Keep verified objects recoverable across upload, acknowledgment and
-        # readback faults. Only confirmed pointers belong in the replay index.
-        self.unindexed[kind] = ref
-        if on_verified is not None:
-            on_verified(ref)
-        key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
-        write_recovery_pointer(self.objects, key, ref)
-        if index is not None:
-            index[kind] = ref
-        del self.unindexed[kind]
-        return ref
+        self._recovery = recovery
 
     @staticmethod
     def _call_kind(request_id, complete):
@@ -309,15 +289,20 @@ class WorkflowJournal:
             prefix = "research-response-"
         return prefix + hashlib.sha256(request_id.encode()).hexdigest()
 
-    def save_provider_call(self, doc):
-        return self.save(self._call_kind(doc["request_id"], doc["complete"]), doc)
-
     def _read_saved(self, kind):
         from lab_arena.collection_workflow import read_artifact
 
-        key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
-        pointer = json.loads(self.objects.get_bounded(key, 8192))
-        return read_artifact(self.objects, self.batch, self.run_id, kind, pointer, MAX_EVENT_BYTES)
+        if self._recovery is None:
+            key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
+            pointer = json.loads(self.objects.get_bounded(key, 8192))
+        else:
+            pointer = self._recovery(kind)
+        doc = read_artifact(self.objects, self.batch, self.run_id, kind, pointer, MAX_EVENT_BYTES)
+        if not isinstance(doc, dict):
+            raise ValueError("invalid provider call document")
+        if self._recovery is not None:
+            doc["unindexed"] = True
+        return doc
 
     def read_decision_exchange(self, request_id, request_sha256):
         """Recover a single-turn evaluation against its reservation, before settlement."""
@@ -350,6 +335,106 @@ class WorkflowJournal:
     def read_interrupted_call(self, request_id, request_sha256):
         """Recover private evidence against its reservation, even without a receipt."""
         return self._read_provider_call(request_id, request_sha256, complete=False)
+
+    def read_judge_response(self, request_id, request_sha256):
+        """Original HTTP response only. Verdict validation and settlement are independent."""
+        doc = self._read_provider_call(request_id, request_sha256, complete=True)
+        if (doc["provider"] != "judge" or doc["outcome"] != "judge_response"
+                or doc["observed_status"] != 200 or doc["body_state"] != "received"
+                or type(doc["cost_microusd"]) is not int or doc["cost_microusd"] < 0):
+            raise ValueError("invalid original judge response")
+        return doc
+
+    def read_research_response(self, request_id, request_sha256):
+        """Original HTTP response. Billing, identity and research eligibility are separate."""
+        doc = self._read_provider_call(request_id, request_sha256, complete=True)
+        cost = doc["cost_microusd"]
+        if (not request_id.startswith("generate-research-") or doc.get("verified") is not False
+                or doc["provider"] not in ("openrouter", "deepline") or doc["outcome"] != "research_response"
+                or doc["observed_status"] != 200 or doc["body_state"] != "received"
+                or (cost is not None and (type(cost) is not int or cost < 0))):
+            raise ValueError("invalid original research response")
+        return doc
+
+    def _read_provider_call(self, request_id, request_sha256, *, complete):
+        doc = self._read_saved(self._call_kind(request_id, complete))
+        if (
+            doc["run_id"] != self.run_id or doc["request_id"] != request_id
+            or doc["request_sha256"] != request_sha256 or doc["complete"] is not complete
+            or (doc["body_state"] in ("partial", "received")) != (doc["body_b64"] is not None)
+        ):
+            raise ValueError("provider call differs from reservation")
+        for field, sha in (("request_b64", "request_sha256"), ("body_b64", "response_sha256")):
+            if doc[field] is not None:
+                data = base64.b64decode(doc[field], validate=True)
+                if hashlib.sha256(data).hexdigest() != doc[sha]:
+                    raise ValueError("provider call bytes differ from recorded hash")
+        return doc
+
+
+class WorkflowJournal(_CallReader):
+    def __init__(self, objects, batch, run_id):
+        super().__init__(objects, batch, run_id)
+        self.path = f"collection/{batch}/{run_id}/events/"
+        self.hashes = []
+        self.unindexed = {}
+
+    def recovery_fields(self):
+        return {"unindexed": dict(self.unindexed)} if self.unindexed else {}
+
+    def _unindexed_key(self, kind):
+        # Artifact kinds never contain dots. An unconfirmed pointer cannot
+        # collide with, replace or act as a normal saved pointer.
+        return f"collection/{self.batch}/{self.run_id}/saved/{kind}.unindexed.json"
+
+    def unindexed_calls(self, references=None):
+        """Private inspection only, from an interruption's unindexed map or the failed write."""
+        def recover(kind):
+            links = references
+            if links is None:
+                record = json.loads(self.objects.get_bounded(self._unindexed_key(kind), 8192))
+                links = record.get("unindexed") if isinstance(record, dict) else None
+            ref = links.get(kind) if isinstance(links, dict) else None
+            if not isinstance(ref, dict) or set(ref) != {"key", "sha256"}:
+                raise ValueError("invalid unindexed call reference")
+            return ref
+
+        return _CallReader(self.objects, self.batch, self.run_id, recovery=recover)
+
+    def save(self, kind, value, *, on_verified=None, index=None):
+        """Publish a private recovery pointer before later grading or billing steps."""
+        from lab_arena.collection_workflow import store_artifact
+
+        ref = None
+        try:
+            ref = store_artifact(self.objects, self.batch, self.run_id, kind, value)
+            self.unindexed[kind] = ref
+            if on_verified is not None:
+                on_verified(ref)
+            key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
+            write_recovery_pointer(self.objects, key, ref)
+        except (Exception, KeyboardInterrupt, SystemExit) as error:
+            # A lost object acknowledgement or failed readback can leave exact
+            # bytes in storage. Never resend the object or certify the turn.
+            try:
+                if ref is None:
+                    ref = store_artifact(self.objects, self.batch, self.run_id, kind, value, verify_only=True)
+                    self.unindexed[kind] = ref
+                write_recovery_pointer(self.objects, self._unindexed_key(kind), {"unindexed": {kind: ref}})
+            except (Exception, KeyboardInterrupt, SystemExit) as recovery_error:
+                # Honor a stop during ordinary failure handling. If both writes
+                # were interrupted, preserve the first stop and its exit code.
+                if isinstance(error, Exception) and not isinstance(recovery_error, Exception):
+                    raise
+                raise error from recovery_error
+            raise
+        if index is not None:
+            index[kind] = ref
+        del self.unindexed[kind]
+        return ref
+
+    def save_provider_call(self, doc):
+        return self.save(self._call_kind(doc["request_id"], doc["complete"]), doc)
 
     def read_provider_error(self, request_id, request_sha256, vault_identity):
         """Classify a failed POST using the original pinned identity. Never settle it."""
@@ -397,41 +482,6 @@ class WorkflowJournal:
             "auxiliary_charge_status": "unresolved",
             "billing_lookup_status": "separate_evidence_required",
         }
-
-    def read_judge_response(self, request_id, request_sha256):
-        """Original HTTP response only. Verdict validation and settlement are independent."""
-        doc = self._read_provider_call(request_id, request_sha256, complete=True)
-        if (doc["provider"] != "judge" or doc["outcome"] != "judge_response"
-                or doc["observed_status"] != 200 or doc["body_state"] != "received"
-                or type(doc["cost_microusd"]) is not int or doc["cost_microusd"] < 0):
-            raise ValueError("invalid original judge response")
-        return doc
-
-    def read_research_response(self, request_id, request_sha256):
-        """Original HTTP response. Billing, identity and research eligibility are separate."""
-        doc = self._read_provider_call(request_id, request_sha256, complete=True)
-        cost = doc["cost_microusd"]
-        if (not request_id.startswith("generate-research-") or doc.get("verified") is not False
-                or doc["provider"] not in ("openrouter", "deepline") or doc["outcome"] != "research_response"
-                or doc["observed_status"] != 200 or doc["body_state"] != "received"
-                or (cost is not None and (type(cost) is not int or cost < 0))):
-            raise ValueError("invalid original research response")
-        return doc
-
-    def _read_provider_call(self, request_id, request_sha256, *, complete):
-        doc = self._read_saved(self._call_kind(request_id, complete))
-        if (
-            doc["run_id"] != self.run_id or doc["request_id"] != request_id
-            or doc["request_sha256"] != request_sha256 or doc["complete"] is not complete
-            or (doc["body_state"] in ("partial", "received")) != (doc["body_b64"] is not None)
-        ):
-            raise ValueError("provider call differs from reservation")
-        for field, sha in (("request_b64", "request_sha256"), ("body_b64", "response_sha256")):
-            if doc[field] is not None:
-                data = base64.b64decode(doc[field], validate=True)
-                if hashlib.sha256(data).hexdigest() != doc[sha]:
-                    raise ValueError("provider call bytes differ from recorded hash")
-        return doc
 
     def append(self, event):
         index = len(self.hashes)

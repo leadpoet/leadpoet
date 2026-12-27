@@ -140,6 +140,10 @@ Use the `gateway_request` ID to check for a reservation. A local catalog lookup 
 
 The worker tries to save the interruption pointer even when the event index cannot be written. If the frame was saved but its event failed, the interruption contains its reference in `unindexed_frame`. If storage itself is unavailable, use the original reservation and any surviving private artifacts for reconciliation. Never fill a gap by repeating a paid request.
 
+If publication of the normal pointer failed, inspect the same reservation with `journal.unindexed_calls().read_interrupted_call(request_id, request_hash)`. For a judge, research, decision or campaign reply, use the matching response or exchange reader on `journal.unindexed_calls()`. The worker attempts a separate write-once `saved/<kind>.unindexed.json` reference only after verifying the original bytes. If the interruption artifact already includes an `unindexed` map, pass that map to `unindexed_calls` instead. The reader checks the exact private object path, digest and reservation and marks its result `unindexed: true`.
+
+Normal readers never use these references. A lost acknowledgment can leave both pointers in storage. This does not turn one call into two. The recovery copy cannot establish payment, a grade, replay or training permission. An unavailable store or a hard stop during publication can leave neither pointer. Keep the gap explicit and never resend the call.
+
 ### Private participation watch
 
 The gateway’s `leadpoet-collection-export.timer` runs the same private archive reader independently of billing and validator checks. It resumes the existing publication cursor, verifies original evidence and atomically advances the export index. The participation watcher reads its last successful result and flags stale exports after ten minutes. The publisher shares the gateway release lock during each pass. Install both the export service/timer and the matching watch service from one reviewed checkout. To roll back, first stop and drain the export timer/service, then restore the inline watcher.

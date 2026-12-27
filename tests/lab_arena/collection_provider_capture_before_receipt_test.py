@@ -960,18 +960,34 @@ def test_interrupted_openrouter_survives_receipt_outage(tmp_path, status, partia
     b'{"error":"test-key', b'{"private":"test%2Dkey',
     br'{"error":"test\u002dkey', br'{"error":"\u0074est%2Dkey',
 ])
-def test_interruption_withholds_credential_even_in_unfinished_strings(tmp_path, body):
+@pytest.mark.parametrize("missing_index", [False, True])
+def test_interruption_withholds_credential_even_in_unfinished_strings(tmp_path, body, missing_index):
     events = []
     db = Database(events=events)
     meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+    put = meter.objects.put
+
+    def store(key, data):
+        if missing_index and "/saved/" in key and not key.endswith(".unindexed.json"):
+            raise OSError("index unavailable")
+        put(key, data)
 
     def send(**request):
         raise ProviderTransportError("lost", observed_body=body, openrouter_generation_id="test-key")
 
+    meter.objects.put = store
     meter.transport.send = send
-    with pytest.raises(CollectionCallError, match="reservation retained"):
-        call(meter)
+    if missing_index:
+        with pytest.raises(RawCaptureError, match="capture failed"):
+            call(meter)
+    else:
+        with pytest.raises(CollectionCallError, match="reservation retained"):
+            call(meter)
     journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    if missing_index:
+        with pytest.raises(ArenaContractError):
+            journal.read_interrupted_call("generate-2", db.reservation["p_hash"])
+        journal = journal.unindexed_calls()
     doc = journal.read_interrupted_call("generate-2", db.reservation["p_hash"])
     assert doc["body_b64"] is None and doc["body_state"] == "credential_withheld"
     assert doc["response_sha256"] == hashlib.sha256(body).hexdigest()
@@ -1006,7 +1022,7 @@ def test_interruption_storage_error_preserves_receipt_and_privacy_watch(tmp_path
     assert db.receipt["p_status"] == 0 and db.receipt["p_cost"] is None
 
 
-@pytest.mark.parametrize("failure", ["receipt", "storage", None])
+@pytest.mark.parametrize("failure", ["receipt", "storage", "pointer", None])
 def test_original_judge_reply_precedes_billing_and_grading(tmp_path, failure):
     db = Database(fail_receipt=failure == "receipt")
     objects = LocalObjectStore(tmp_path)
@@ -1020,8 +1036,9 @@ def test_original_judge_reply_precedes_billing_and_grading(tmp_path, failure):
 
     def save(key, data):
         if "/saved/" in key:
-            db.events.append("checkpoint")
-            if failure == "storage":
+            backup = key.endswith(".unindexed.json")
+            db.events.append("recovery" if backup else "checkpoint")
+            if failure == "storage" or (failure == "pointer" and not backup):
                 raise OSError("private storage unavailable")
         put(key, data)
 
@@ -1031,7 +1048,7 @@ def test_original_judge_reply_precedes_billing_and_grading(tmp_path, failure):
         return meter._call("review-1", "judge", "https://openrouter.ai/api/v1/chat/completions",
                            wire, 10_000, model=MODEL)
 
-    if failure == "storage":
+    if failure in ("storage", "pointer"):
         with pytest.raises(RawCaptureError):
             invoke()
     elif failure == "receipt":
@@ -1039,11 +1056,20 @@ def test_original_judge_reply_precedes_billing_and_grading(tmp_path, failure):
             invoke()
     else:
         assert invoke() == json.loads(original)
-    assert db.events == ["reserve", "checkpoint", "receipt"]
+    failed_index = failure in ("storage", "pointer")
+    assert db.events == ["reserve", "checkpoint"] + (["recovery"] if failed_index else []) + ["receipt"]
     assert db.receipt["p_cost"] == 3183
-    if failure != "storage":
-        journal = WorkflowJournal(objects, meter.job["batch_id"], "run")
+    journal = WorkflowJournal(objects, meter.job["batch_id"], "run")
+    if failed_index:
+        with pytest.raises(ArenaContractError):
+            journal.read_judge_response("review-1", db.reservation["p_hash"])
+        journal = journal.unindexed_calls()
+    if failure == "storage":
+        with pytest.raises(ArenaContractError):
+            journal.read_judge_response("review-1", db.reservation["p_hash"])
+    else:
         saved = journal.read_judge_response("review-1", db.reservation["p_hash"])
+        assert saved.get("unindexed") is (True if failed_index else None)
         assert base64.b64decode(saved["request_b64"], validate=True) == wire
         assert base64.b64decode(saved["body_b64"], validate=True) == original
         assert saved["response_sha256"] == db.receipt["p_hash"]

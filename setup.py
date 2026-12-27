@@ -33,6 +33,7 @@ setup(
     # in the source tree or a change to deployment's config/ path.
     package_dir={"leadpoet_canonical.config": "config"},
     package_data={
+        "tools.miner_training": ["README.md"],
         "lead_order_vault": ["deployment.json"],
         "leadpoet_verifier": [
             "leadpoet_industry_taxonomy.json",

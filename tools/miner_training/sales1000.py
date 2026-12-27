@@ -217,15 +217,24 @@ def grade(bench, cases, mechanical, records, votes, reviews=None):
     return stats, [r for c, r in zip(cases, outcomes, strict=True) if not disputed(c)]
 
 
-def replay(server, cases, mechanical, folder, plan, inventory_sha256):
+def authenticated_slots(server, folder, plan, inventory_sha256):
     """The independent custodian must authenticate evidence before supplying these pins."""
     bench = server.bench
     raw = read_regular_file(folder / "inventory.json", 65536)
     require(sha256(raw).hexdigest() == digest(inventory_sha256), "inventory changed")
     captures = check_inventory(bench.parse(raw.decode("utf-8")), plan, read(shadow.TRUST))
-    summaries, outcomes, paired, reviews = {}, {}, {}, {}
     for slot in SLOTS:
         _, records, votes = read_slot(server, folder, slot, plan, captures[slot])
+        yield slot, records, votes
+
+
+def replay(server, cases, mechanical, folder, plan, inventory_sha256, *, panel=None):
+    bench = server.bench
+    summaries, outcomes, paired, reviews = {}, {}, {}, {}
+    for slot, records, votes in authenticated_slots(server, folder, plan, inventory_sha256):
+        if panel is not None:
+            require(not votes, "mixed reviews")
+            votes = panel[slot]
         summaries[slot], outcomes[slot] = grade(bench, cases, mechanical, records, votes, reviews)
     eligible = [case for case in cases if not disputed(case)]
     for r in REPEATS:

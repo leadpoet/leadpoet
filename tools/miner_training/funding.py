@@ -1,0 +1,215 @@
+"""Private accounting for one prepaid Sales 1000 development comparison.
+
+No money movement or network access. The independent verifier attests actual
+escrow and provider ceilings. A single persistent controller fences replays.
+"""
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
+import os
+import re
+import sqlite3
+import time
+
+from . import custody, judging, sales1000, shadow, sponsor
+from .adapter import read_regular_file
+from .screen import canonical, digest, fields, require
+
+DOMAIN = "sn71.glimmer.sales1000.prepaid.v1"
+FUND_HASH = "glimmer_sales_funding_hash"
+BILL_HASH = "glimmer_sales_settlement_hash"
+LINES = ("benchmark_gpu", "verification_gpu", "buyers", "tools", "adjudication")
+JUDGE = "openrouter"
+MAX_READS = 450 * len(sales1000.SLOTS) * 2
+TERMS = dict(scope=DOMAIN, payer="miner", control="validator", emission_bps=0,
+             validator_overhead=["cpu", "storage", "bandwidth"], subsidy_micros=0,
+             failed_attempts="included", fallback=False)
+
+
+def amount(n, minimum=0):
+    require(type(n) is int and minimum <= n < 2**63, "invalid miner amount")
+    return n
+
+
+def ceilings(policy):
+    """Reserve the worst case before the first GPU call, including both readers."""
+    fields(policy, "readers caps judge_per_call_micros")
+    judging.validate_policy(policy["readers"])
+    caps = policy["caps"]
+    fields(caps, " ".join(LINES))
+    result = {k: amount(v, int(k.endswith("_gpu"))) for k, v in caps.items()}
+    result[JUDGE] = MAX_READS * amount(policy["judge_per_call_micros"], 1)
+    amount(sum(result.values()), 1)
+    return result
+
+
+def quote(slate, pin, lease, policy, expires):
+    plan = sales1000.prepare(slate, pin, lease)
+    owner = next(o["sealed"]["hotkey"] for o in slate["offers"] if o["lease"] == lease)
+    caps = ceilings(policy)
+    return dict(**TERMS, hotkey=owner, lease=lease, plan=canonical(plan), policy=canonical(policy),
+                expires=amount(expires, 1), caps=caps, total_micros=sum(caps.values()))
+
+
+def message(terms):
+    fields(terms, " ".join(TERMS) + " hotkey lease plan policy expires caps total_micros")
+    require(canonical({k: terms[k] for k in TERMS}) == canonical(TERMS), "wrong terms")
+    fields(terms["caps"], " ".join((*LINES, JUDGE)))
+    for key in ["plan", "lease", "policy"]:
+        digest(terms[key])
+    require(sum(amount(v) for v in terms["caps"].values()) == amount(terms["total_micros"], 1),
+            "wrong total")
+    amount(terms["expires"], 1)
+    return DOMAIN + "/" + canonical(terms)
+
+
+def consent(wallet, terms, miner_max):
+    require(wallet.ss58_address == terms["hotkey"] and terms["total_micros"] <= amount(miner_max, 1),
+            "wrong miner or ceiling")
+    return dict(terms=terms, signature=wallet.sign(message(terms).encode()).hex())
+
+
+def authority(doc, kind, trust):
+    pins = [custody.check_pin(trust[k]) for k in (sponsor.LEASE_HASH, sponsor.RETURN_HASH, FUND_HASH)]
+    require(len(set(pins)) == 3, "separate verifier required")
+    return sponsor.authority(doc, kind, {**trust, kind: trust[FUND_HASH]})
+
+
+def evidence(directory, key):
+    blob = read_regular_file(directory / digest(key), 16 * 1024 * 1024)
+    require(blob and sha256(blob).hexdigest() == key, "missing or changed original")
+
+
+def verify(grant, slate, policy, directory, trust):
+    """Authenticate escrow, scope and original records. Expiry gates new holds only."""
+    from lab_arena.chain import wallet_signature_verifier
+
+    fields(grant, "consent issued claim clearance routing funding " + FUND_HASH + " signature")
+    authority(grant, FUND_HASH, trust)
+    signed = grant["consent"]
+    fields(signed, "terms signature")
+    terms = signed["terms"]
+    text = message(terms)
+    require(isinstance(signed["signature"], str) and re.fullmatch("[0-9a-f]{128}", signed["signature"])
+            and wallet_signature_verifier(terms["hotkey"], signed["signature"], text), "bad miner consent")
+    require(terms["policy"] == digest(trust["sales_policy"]) and
+            canonical(quote(slate, trust["sales_slate"], terms["lease"], policy, terms["expires"]))
+            == canonical(terms), "unapproved plan or budget")
+    require(grant["clearance"] == digest(trust["sales_clearance"]), "wrong clearance")
+    require(0 < terms["expires"] - amount(grant["issued"], 1) <= 86400, "invalid funding window")
+    active = {k: v for k, v in terms["caps"].items() if v}
+    fields(grant["funding"], " ".join(active))
+    origins = [digest(grant["claim"]), grant["clearance"], digest(grant["routing"])]
+    for kind, line in grant["funding"].items():
+        fields(line, "deposit account hard_cap prepaid_micros")
+        digest(line["account"])
+        require(amount(line["prepaid_micros"]) == active[kind], "uncovered charge")
+        origins.extend([digest(line["deposit"]), digest(line["hard_cap"])])
+    require(len(set(origins)) == len(origins), "reused funding evidence")
+    for key in origins:
+        evidence(directory, key)
+    return terms
+
+
+@contextmanager
+def journal():
+    """A single private, pre-created local ledger. Never silently start over."""
+    folder = shadow.SPOOL
+    file = folder / "sales.sqlite"
+    for path in (folder, file):
+        info = path.lstat()
+        require(not path.is_symlink() and info.st_uid == os.geteuid() and not info.st_mode & 0o077,
+                "untrusted accounting path")
+    require(file.is_file() and file.stat().st_nlink == 1, "invalid ledger")
+    with closing(sqlite3.connect(file.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS holds (
+            id TEXT PRIMARY KEY, lease TEXT UNIQUE, plan TEXT UNIQUE, grant_json TEXT,
+            queue TEXT, final TEXT)""")
+        db.execute("CREATE TABLE IF NOT EXISTS used (ref TEXT PRIMARY KEY, owner TEXT)")
+        yield db
+
+
+def active(grant):
+    require(grant["issued"] <= time.time() < grant["consent"]["terms"]["expires"], "funding inactive")
+
+
+def consume(db, owner, references):
+    try:
+        db.executemany("INSERT INTO used VALUES (?,?)", ((digest(ref), owner) for ref in references))
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("reused evidence") from exc
+
+
+def reserve(grant, slate, policy, directory, trust):
+    terms = verify(grant, slate, policy, directory, trust)
+    key = grant[FUND_HASH]
+    with journal() as db:
+        active(grant)
+        try:
+            db.execute("INSERT INTO holds(id,lease,plan,grant_json) VALUES (?,?,?,?)",
+                       (key, terms["lease"], terms["plan"], json.dumps(grant)))
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("duplicate reservation") from exc
+        refs = [grant["claim"], grant["routing"]]
+        for row in grant["funding"].values():
+            refs.extend([row["deposit"], row["hard_cap"]])
+        consume(db, key, refs)
+    return dict(**sales1000.HOLD, funding=key, reserved_micros=terms["total_micros"])
+
+
+def held(db, grant):
+    row = db.execute("SELECT queue,final,grant_json FROM holds WHERE id=?", (grant[FUND_HASH],)).fetchone()
+    require(row and row[1] is None, "missing or closed reservation")
+    require(canonical(json.loads(row[2])) == canonical(grant), "changed reservation")
+    return row[0]
+
+
+def queue_once(grant, batch, *, recover=False):
+    with journal() as db:
+        active(grant)
+        existing = held(db, grant)
+        if recover:
+            require(existing == digest(batch), "only an identical queued batch can be recovered")
+            return
+        require(existing is None, "already queued")
+        db.execute("UPDATE holds SET queue=? WHERE id=?", (digest(batch), grant[FUND_HASH]))
+
+
+def close(grant, statement, directory, trust, batch, judge_cost, references):
+    """Final itemized bill. Missing, uncertain or over-cap lines stay held."""
+    fields(statement, "funding batch archive lines " + BILL_HASH + " signature")
+    authority(statement, BILL_HASH, trust)
+    key = grant[FUND_HASH]
+    require(statement["funding"] == key and statement["batch"] == batch, "wrong settlement")
+    fields(statement["lines"], " ".join(grant["funding"]))
+    if batch is None:
+        require(statement["archive"] is None and statement["lines"][JUDGE]["status"] == "unused"
+                and not references, "unqueued settlement")
+    else:
+        digest(batch)
+        digest(statement["archive"])
+    receipts, spent = [], 0
+    for name, line in statement["lines"].items():
+        fields(line, "invoice attempts account billed_micros status")
+        deposit = grant["funding"][name]
+        billed = amount(line["billed_micros"])
+        require(line["status"] in ("complete", "failed", "unused") and
+                (line["status"] != "unused" or billed == 0), "unresolved charge")
+        require(line["account"] == deposit["account"] and billed <= deposit["prepaid_micros"],
+                "wrong account or excess charge")
+        if name == JUDGE:
+            require(billed == judge_cost, "judge invoice mismatch")
+        evidence(directory, line["invoice"])
+        # A charge may exist even when grading never started. The verifier
+        # binds the private attempt manifest separately from the invoice.
+        evidence(directory, line["attempts"])
+        receipts.extend((line["invoice"], line["attempts"]))
+        spent += billed
+    with journal() as db:
+        require(held(db, grant) == batch, "wrong queue")
+        consume(db, key, [*receipts, *references])
+        db.execute("UPDATE holds SET final=? WHERE id=?", (json.dumps(statement), key))
+    total = grant["consent"]["terms"]["total_micros"]
+    return dict(**sales1000.HOLD, funding=key, billed_micros=spent, unused_micros=total - spent)

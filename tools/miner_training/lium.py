@@ -5,7 +5,9 @@ Usage: python3 -m tools.miner_training.lium inventory.json --gpu-type 'NVIDIA H1
 
 This reads a local file only. Listings can be stale. A match is a candidate
 for independent review, never a reservation, attestation, or spending authority.
-The estimate covers GPU compute only at the regular listed rate.
+The default is for public synthetic development only. Use --confidential to
+require a positive CVM listing as well; protected work still needs independent
+custody verification. The estimate covers GPU compute only at the regular listed rate.
 """
 
 import argparse
@@ -53,12 +55,18 @@ def _id(row):
         return None
 
 
-def prefilter(rows, *, gpu_type, gpu_count, max_usd_per_gpu_hour, hours, max_compute_usd):
+def prefilter(rows, *, gpu_type, gpu_count, max_usd_per_gpu_hour, hours, max_compute_usd,
+              confidential=False):
     """Return candidates and rejection counts from one untrusted snapshot.
 
-    Require explicit free, responsive, non-spot and CVM signals. A later
-    operator must request the full count and verify the actual allocation.
+    Require explicit whole-host availability and non-spot signals. Null liveness
+    fields are common in public listings; an explicit offline signal rejects
+    the host. The confidential mode additionally requires positive responsiveness
+    and a CVM label. An operator must independently verify the actual allocation
+    and any required custody before use.
     """
+    if type(confidential) is not bool:
+        raise ValueError("invalid confidentiality mode")
     if not isinstance(gpu_type, str) or not gpu_type.strip() or gpu_type != gpu_type.strip():
         raise ValueError("invalid exact GPU type")
     if type(gpu_count) is not int or gpu_count < 1:
@@ -95,10 +103,19 @@ def prefilter(rows, *, gpu_type, gpu_count, max_usd_per_gpu_hour, hours, max_com
             reason = "pending_rental_or_unknown"
         elif row.get("spot_offer_only") is not False or specs.get("is_spot") is not False or row.get("tier") != "secure":
             reason = "non_spot_status_unknown_or_false"
-        elif row.get("is_responsive") is not True:
+        elif ("active" not in row or "is_responsive" not in row
+              or (row["active"] is not None and row["active"] is not True)
+              or (row["is_responsive"] is not None and row["is_responsive"] is not True)
+              or row.get("is_slow_machine") is True):
+            reason = "offline_or_invalid_liveness"
+        elif confidential and row.get("is_responsive") is not True:
             reason = "responsiveness_unknown_or_false"
-        elif specs.get("tdx_attestation_passed") is not True:
+        elif confidential and specs.get("tdx_attestation_passed") is not True:
             reason = "cvm_label_missing_or_false"
+        elif row.get("scheduled_notice") is not None or row.get("removal_at") is not None:
+            reason = "scheduled_removal_or_notice"
+        elif row.get("pending_price_per_hour") is not None or row.get("price_change_effective_date") is not None:
+            reason = "pending_price_change"
         else:
             per_gpu = _money(row.get("price_per_gpu"))
             if per_gpu is None:
@@ -109,13 +126,16 @@ def prefilter(rows, *, gpu_type, gpu_count, max_usd_per_gpu_hour, hours, max_com
                 per_hour = per_gpu * gpu_count
                 estimate = per_hour * duration
                 candidates.append(dict(executor_id=executor_id, gpu_type=gpu_type, gpu_count=gpu_count,
-                                       listed_cvm=True, usd_per_gpu_hour=str(per_gpu),
+                                       listed_cvm=specs.get("tdx_attestation_passed") is True,
+                                       usd_per_gpu_hour=str(per_gpu),
                                        usd_per_hour=str(per_hour), estimated_compute_usd=str(estimate)))
         if reason:
             rejected[reason] += 1
     candidates.sort(key=lambda row: (Decimal(row["estimated_compute_usd"]), row["executor_id"]))
     return dict(ok=True, total_listed=len(rows), cvm_listed=cvm_listed, candidates=candidates,
                 rejected=dict(sorted(rejected.items())),
+                use_scope=("confidential_candidate_requires_custody_verification" if confidential
+                           else "public_synthetic_development_only"),
                 authorization=False, limits="snapshot only; GPU compute estimate excludes other charges")
 
 
@@ -137,11 +157,13 @@ def main(argv=None):
     parser.add_argument("--max-usd-per-gpu-hour", type=_decimal_arg, required=True)
     parser.add_argument("--hours", type=_decimal_arg, required=True)
     parser.add_argument("--max-compute-usd", type=_decimal_arg, required=True)
+    parser.add_argument("--confidential", action="store_true",
+                        help="require responsive CVM listings; independent custody checks still apply")
     args = parser.parse_args(argv)
     try:
         result = prefilter(read_inventory(args.inventory), gpu_type=args.gpu_type, gpu_count=args.gpu_count,
                            max_usd_per_gpu_hour=args.max_usd_per_gpu_hour, hours=args.hours,
-                           max_compute_usd=args.max_compute_usd)
+                           max_compute_usd=args.max_compute_usd, confidential=args.confidential)
     except (OSError, UnicodeError, ValueError, ArithmeticError):
         # Avoid copying potentially sensitive inventory contents into diagnostics.
         print(json.dumps(dict(ok=False, error="invalid inventory or constraints")))

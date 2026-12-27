@@ -12,7 +12,7 @@ from tools.miner_training.lium import prefilter, read_inventory
 def node(n=1, **changes):
     row = dict(id=f"00000000-0000-0000-0000-{n:012d}", gpu_class="H100", gpu_count=2,
                available_gpu_count=2, is_whole_host_free=True, has_no_pending_rental=True,
-               spot_offer_only=False, tier="secure", is_responsive=True,
+               spot_offer_only=False, tier="secure", active=True, is_responsive=True,
                specs={"gpu": {"count": 2}, "tdx_attestation_passed": True, "is_spot": False},
                price_per_gpu=Decimal("2.5"))
     return dict(row, **changes)
@@ -32,7 +32,7 @@ class LiumInventoryTest(unittest.TestCase):
                 node(6, specs=dict(base, tdx_attestation_passed=1)),
                 node(7, specs=dict(base, tdx_attestation_passed=False, tdx_host_supported=True)),
                 node(8, price_per_gpu=Decimal("3.1")), node(9, price_per_gpu=Decimal("2.9"))]
-        result = screen(rows, max_compute_usd=Decimal("11"))
+        result = screen(rows, max_compute_usd=Decimal("11"), confidential=True)
         self.assertEqual([r["executor_id"] for r in result["candidates"]], [rows[0]["id"]])
         self.assertEqual(Decimal(result["candidates"][0]["estimated_compute_usd"]), Decimal("10"))
         self.assertEqual(sum(result["rejected"].values()), 8)
@@ -56,11 +56,12 @@ class LiumInventoryTest(unittest.TestCase):
                 node(3, spot_offer_only=True), node(4, specs=dict(base, is_spot=True)),
                 node(5, tier="spot"), node(6, is_responsive=None), node(7, is_responsive=False),
                 node(8, is_whole_host_free=False), node(9, specs=dict(base, tdx_attestation_passed=False))]
-        result = screen(rows)
+        result = screen(rows, confidential=True)
         self.assertEqual(result["candidates"], [])
         self.assertEqual(result["rejected"]["pending_rental_or_unknown"], 2)
         self.assertEqual(result["rejected"]["non_spot_status_unknown_or_false"], 3)
-        self.assertEqual(result["rejected"]["responsiveness_unknown_or_false"], 2)
+        self.assertEqual(result["rejected"]["offline_or_invalid_liveness"], 1)
+        self.assertEqual(result["rejected"]["responsiveness_unknown_or_false"], 1)
         self.assertEqual(result["rejected"]["cvm_label_missing_or_false"], 1)
 
     def test_duplicates_fail_the_entire_snapshot(self):
@@ -92,6 +93,11 @@ class LiumInventoryTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertTrue(json.loads(result.stdout)["ok"])
             self.assertNotIn("private-example", result.stdout)
+            row.update(active=None, is_responsive=None)
+            row["specs"] = dict(row["specs"], tdx_attestation_passed=False)
+            path.write_text(json.dumps([row]), encoding="utf-8")
+            self.assertEqual(subprocess.run(args, capture_output=True, check=False).returncode, 0)
+            self.assertEqual(subprocess.run(args + ["--confidential"], capture_output=True, check=False).returncode, 1)
             path.write_text("[]", encoding="utf-8")
             result = subprocess.run(args, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 1)
@@ -99,6 +105,30 @@ class LiumInventoryTest(unittest.TestCase):
             result = subprocess.run(args, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 2)
             self.assertFalse(json.loads(result.stdout)["ok"])
+
+    def test_standard_public_candidates_allow_unknown_liveness_and_no_cvm(self):
+        specs = dict(node()["specs"], tdx_attestation_passed=False)
+        row = node(active=None, is_responsive=None, specs=specs)
+        result = screen([row])
+        self.assertEqual(len(result["candidates"]), 1)
+        self.assertFalse(result["candidates"][0]["listed_cvm"])
+        self.assertEqual(result["use_scope"], "public_synthetic_development_only")
+        self.assertEqual(screen([row], confidential=True)["candidates"], [])
+
+    def test_standard_still_rejects_offline_partial_spot_pending_and_price_changes(self):
+        rows = [node(1, active=False), node(2, is_responsive=False), node(3, active="true"),
+                node(4, is_whole_host_free=False), node(5, available_gpu_count=1),
+                node(6, has_no_pending_rental=False), node(7, spot_offer_only=True),
+                node(8, tier="spot"), node(9, pending_price_per_hour=99),
+                node(10, removal_at="future"), node(11, scheduled_notice={})]
+        self.assertEqual(screen(rows)["candidates"], [])
+
+    def test_confidential_requires_positive_responsiveness_and_cvm(self):
+        specs = dict(node()["specs"], tdx_attestation_passed=False)
+        rows = [node(1, active=None, is_responsive=None), node(2, specs=specs), node(3)]
+        result = screen(rows, confidential=True)
+        self.assertEqual([r["executor_id"] for r in result["candidates"]], [rows[2]["id"]])
+        self.assertEqual(result["use_scope"], "confidential_candidate_requires_custody_verification")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from lab_arena import contracts, lab_arena_checkpoint, operations, training_capture, training_input
+from lab_arena.bounded_io import read_bounded
 
 LEGACY_SCHEMA_VERSION = "leadpoet.lab_arena.training_observations.v1"
 SCHEMA_VERSION = "leadpoet.lab_arena.training_observations.v2"
@@ -721,10 +722,8 @@ def read_snapshot(objects: Any, run_id: str, kind: str, lease_generation: int, c
     try:
         compressed = objects.get_bounded(object_ref(run_id, lease_generation, claim_request_hash), MAX_COMPRESSED_BYTES)
         with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
-            raw = stream.read(MAX_OBJECT_BYTES + 1)
-        if len(raw) > MAX_OBJECT_BYTES:
-            raise ObservationError("size_limit")
-        snapshot = json.loads(raw)
+            snapshot = json.loads(read_bounded(stream, MAX_OBJECT_BYTES, error="size_limit",
+                                               error_type=ObservationError))
         if (not isinstance(snapshot, dict) or set(snapshot) != {"schema_version", "run_id", "kind", "lease_generation", "claim_request_hash", "payload", "payload_sha256"}
                 or snapshot["schema_version"] not in {SCHEMA_VERSION, LEGACY_SCHEMA_VERSION} or snapshot["run_id"] != run_id
                 or kind not in {"execute", "score"} or snapshot["kind"] != kind
@@ -817,10 +816,8 @@ def read_segment(objects: Any, run_id: str, kind: str, lease_generation: int,
         if compressed is None:
             return None
         with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
-            raw = stream.read(MAX_SEGMENT_BYTES + 1)
-        if len(raw) > MAX_SEGMENT_BYTES:
-            raise ObservationError("segment_size_limit")
-        segment = json.loads(raw)
+            segment = json.loads(read_bounded(stream, MAX_SEGMENT_BYTES, error="segment_size_limit",
+                                              error_type=ObservationError))
         # A fresh existing digest memo shares only unchanged no-secret text.
         # Every stored row still passes all identity, hash and privacy checks.
         if (not isinstance(segment, dict) or set(segment) != {

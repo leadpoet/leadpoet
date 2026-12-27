@@ -8,7 +8,8 @@ from typing import BinaryIO
 READ_CHUNK_BYTES = 64 * 1024
 
 
-def read_bounded(stream: BinaryIO, limit: int, *, error: str) -> bytearray:
+def read_bounded(stream: BinaryIO, limit: int, *, error: str,
+                 error_type: type[ValueError] = ValueError) -> bytearray:
     """Read through EOF, raising *error* if more than *limit* bytes arrive.
 
     Reading in fixed-size chunks keeps a small input from causing an allocation
@@ -24,4 +25,4 @@ def read_bounded(stream: BinaryIO, limit: int, *, error: str) -> bytearray:
             return result
         result.extend(chunk)
         if len(result) > limit:
-            raise ValueError(error)
+            raise error_type(error)

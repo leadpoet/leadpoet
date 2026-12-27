@@ -239,6 +239,34 @@ def test_refusals_are_reported_in_plain_words(code):
     assert raised.value.code == code and code in collection_cli._ERROR_GUIDANCE
 
 
+@pytest.mark.parametrize(("code", "expected"), [
+    ("private-gateway-diagnostic", "Check your submissions"),
+    (["private-gateway-diagnostic"], "Check your submissions"),
+    ("collection_cap_changed", "The limit changed"),
+])
+def test_increase_displays_only_local_refusal_guidance(code, expected, capsys):
+    gateway = Gateway(code=code)
+    args = miner_cli.build_parser().parse_args([
+        "collection-increase", "--registration-id", GRANT, "--increase-usd", "1", "--yes",
+    ])
+    assert collection_cli.run(args, lambda _: MINER, session=gateway) == 2
+    out = capsys.readouterr()
+    assert not out.out and "private-gateway-diagnostic" not in out.err
+    assert expected in out.err
+    assert len(gateway.raises) == 1 and not gateway.applied
+
+
+def test_no_confirmation_channel_stops_before_opening_the_wallet(monkeypatch, capsys):
+    args = miner_cli.build_parser().parse_args([
+        "collection-increase", "--registration-id", GRANT, "--increase-usd", "1",
+    ])
+    monkeypatch.setattr(collection_cli.sys, "stdin", None)
+    gateway = Gateway()
+    assert collection_cli.run(args, lambda _: pytest.fail("opened wallet"), session=gateway) == 2
+    assert "Cancelled" in capsys.readouterr().err
+    assert not gateway.statements and not gateway.raises
+
+
 def test_unattended_command_raises_by_registration(monkeypatch, capsys):
     gateway = Gateway()
     args = miner_cli.build_parser().parse_args([

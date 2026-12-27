@@ -2360,7 +2360,6 @@ def test_http_source_download_does_not_retry_source_integrity_errors(
 def test_runner_source_download_retry_reaches_provider_work_and_completion(tmp_path, monkeypatch):
     events = []
     sleeps = []
-    monkeypatch.setattr(rn.time, "sleep", sleeps.append)
 
     def handler(request):
         assert request.headers["x-lab-arena-lease"] == "tok-r1"
@@ -2380,7 +2379,15 @@ def test_runner_source_download_retry_reaches_provider_work_and_completion(tmp_p
     sandbox = TransitionRuntime(output={"companies": [valid_company(1)]})
     (tmp_path / "work").mkdir()
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        monkeypatch.setattr(api, "source", rn.HttpArenaApiClient("http://localhost", client=client).source)
+        source = rn.HttpArenaApiClient("http://localhost", client=client).source
+
+        def download(*args, **kwargs):
+            # Observe source backoff only. The socket drain must still wait.
+            with monkeypatch.context() as patch:
+                patch.setattr(rn.time, "sleep", sleeps.append)
+                return source(*args, **kwargs)
+
+        monkeypatch.setattr(api, "source", download)
         runner_ = rn.Runner(make_config(tmp_path, api, sandbox))
         assert runner_.run_once() == 1
     assert events == ["source", "source", "execute"]

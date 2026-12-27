@@ -1861,7 +1861,6 @@
 "tests/test_sentry_bootstrap.py": 24,
 "tests/test_sentry_boundary_guard.py": 894,
 "tests/test_sentry_cli.py": 6,
-"tests/test_sentry_host_runtime.py": 74,
 "tests/test_sentry_operations.py": 136,
 "tests/test_sentry_scrubbing.py": 42,
 "tests/test_sentry_sdk_integration.py": 731,

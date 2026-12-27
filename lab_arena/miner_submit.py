@@ -141,33 +141,6 @@ def read_masked_credential(prompt: str, getpass_fn: Callable[[str], str] | None 
         raise MinerSubmissionError("credential_prompt_unavailable") from exc
 
 
-def prompt_submission_credentials(
-    *,
-    environ: Mapping[str, str] | None = None,
-    getpass_fn: Callable[[str], str] = getpass.getpass,
-) -> dict[str, str]:
-    """Read credentials from the environment or masked interactive prompts."""
-
-    values = os.environ if environ is None else environ
-    credentials: dict[str, str] = {}
-    prompts = {
-        "openrouter_api_key": "OpenRouter API key: ",
-        "openrouter_management_key": "OpenRouter management key: ",
-        "deepline_api_key": "Deepline API key: ",
-        "scrapingdog_api_key": "Scrapingdog API key (optional; press Enter to omit): ",
-    }
-    for name, environment_name in SUBMISSION_CREDENTIAL_ENV_VARS.items():
-        value = values.get(environment_name, "")
-        if value:
-            credentials[name] = value
-            continue
-        prompted = read_masked_credential(prompts[name], getpass_fn)
-        if name in OPTIONAL_SUBMISSION_CREDENTIAL_ENV_VARS and prompted == "":
-            continue
-        credentials[name] = prompted
-    return validate_submission_credentials(credentials)
-
-
 def validate_agent_source(
     source_dir: str | Path, *, forbidden_values: Any = ()
 ) -> Path:
@@ -578,52 +551,3 @@ def submit_agent_source(
         }
     finally:
         archive_path.unlink(missing_ok=True)
-
-
-def run_interactive_submission(
-    keypair: Any,
-    api_base_url: str,
-    *,
-    input_fn: Callable[[str], str] = input,
-    output_fn: Callable[[str], None] = print,
-    getpass_fn: Callable[[str], str] = getpass.getpass,
-    environ: Mapping[str, str] | None = None,
-) -> bool:
-    """Collect local source and masked credentials, then submit the model."""
-
-    output_fn("")
-    output_fn("MODEL SUBMISSION")
-    output_fn("Your source must contain harness.py with synchronous run_icp(icp).")
-    output_fn(
-        "Your source must contain LICENSE beside harness.py with the complete AGPL-3.0 text from %s."
-        % source_bundle.REQUIRED_LICENSE_REFERENCE
-    )
-    output_fn("Do not put API keys in your source; credentials are sent separately.")
-    output_fn("The OpenRouter API key and Deepline API key pay for model execution and scoring.")
-    output_fn("A Scrapingdog API key is optional and pays only when your model uses Scrapingdog.")
-    output_fn("The OpenRouter management key is used by the gateway only.")
-    output_fn("If this agent wins, its source will be published as the public baseline.")
-    source_dir = input_fn("Agent source directory: ").strip()
-    if not source_dir:
-        output_fn("Submission cancelled: a source directory is required.")
-        return False
-    if input_fn("Upload and submit this agent? [y/N]: ").strip().lower() not in {"y", "yes"}:
-        output_fn("Submission cancelled.")
-        return False
-    try:
-        credentials = prompt_submission_credentials(
-            environ=environ,
-            getpass_fn=getpass_fn,
-        )
-        result = submit_agent_source(
-            source_dir=source_dir,
-            api_base_url=api_base_url,
-            keypair=keypair,
-            credentials=credentials,
-        )
-    except MinerSubmissionError as exc:
-        output_fn("Submission failed: %s" % exc.format_for_cli(forbidden_values=credentials.values() if 'credentials' in locals() else ()))
-        return False
-    output_fn("Submission accepted: %s" % result["submission_id"])
-    output_fn("Round: %s" % result["round_id"])
-    return True

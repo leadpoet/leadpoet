@@ -177,15 +177,12 @@ def process_job(
                     **({"native_continuation": source} if source else {}),
                 )
             except Exception as exc:
-                journal.finish("interrupted")
-                journal.save(
-                    "interruption",
-                    {
-                        "job_id": run_id,
-                        "cause": type(exc).__name__,
-                        "events": journal.hashes,
-                    },
-                )
+                try:
+                    journal.finish("interrupted")
+                finally:
+                    journal.save("interruption", {
+                        "job_id": run_id, "cause": type(exc).__name__, "events": journal.hashes,
+                    })
                 raise
             journal.finish("completed")
         if (

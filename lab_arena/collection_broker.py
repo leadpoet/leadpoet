@@ -173,6 +173,14 @@ class ReservationExceedsBudget(CollectionCallError):
         self.amount = amount
 
 
+def _response_document(raw, openrouter_post):
+    try:
+        body = provider_costs.parse_openrouter_bill(raw, parse_float=float) if openrouter_post else json.loads(raw)
+    except (ValueError, UnicodeError, RecursionError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -529,6 +537,7 @@ class CollectionBroker:
 
     def _save_call_evidence(
         self, request_id, provider, content, reply, generation, secret, started_ms, ended_ms, outcome, cost,
+        *, vault_receipt=None,
     ):
         """Private evidence only. Never publish a verdict or a replay input."""
         from lab_arena.collection_journal import WorkflowJournal
@@ -546,7 +555,7 @@ class CollectionBroker:
         interrupted = isinstance(reply, broker.ProviderTransportError)
         body = reply.observed_body if interrupted else reply.body
         status = reply.observed_status if interrupted else reply.status
-        receipt = getattr(reply, "vault_receipt", None)
+        receipt = vault_receipt if vault_receipt is not None else getattr(reply, "vault_receipt", None)
         if body is None:
             state = "unavailable"
         elif interrupted and len(body) > broker._UPSTREAM_RESPONSE_CAPTURE_MAX_BYTES:
@@ -558,18 +567,23 @@ class CollectionBroker:
             state = "credential_withheld"
         else:
             state = "partial" if interrupted else "received"
-        complete = outcome == "judge_response" and state == "received" and type(cost) is int and cost >= 0
+        complete = state == "received" and (
+            outcome == "research_response"
+            or (outcome == "judge_response" and type(cost) is int and cost >= 0)
+        )
         run = self.job["job_id"]
         request = self._ledger_request_id(request_id)
         journal = WorkflowJournal(self.objects, self.job["batch_id"], run)
         journal.save_provider_call({
-            "outcome": "unverified_response" if outcome == "judge_response" and not complete else outcome,
+            "outcome": "unverified_response" if outcome in ("judge_response", "research_response") and not complete else outcome,
             "vault_receipt": receipt,
             "run_id": run, "request_id": request, "provider": provider,
             "started_ms": started_ms, "ended_ms": ended_ms,
             "request_sha256": digest(content), "response_sha256": digest(body or b""),
             "provider_generation_id": generation, "observed_status": status,
             "complete": complete, "body_state": state,
+            # HTTP completeness never attests to model identity, price or eligibility.
+            **({"verified": False} if outcome == "research_response" else {}),
             **({"cost_microusd": cost} if complete else {}),
             "request_b64": None if contains_key(content) else base64.b64encode(content).decode(),
             "body_b64": base64.b64encode(body).decode() if state in ("partial", "received") else None,
@@ -648,7 +662,10 @@ class CollectionBroker:
                 watch = self.intake.logging_watch(self.job, reservation_active=True)
         audit = self._audit_for(provider, model, scoped, watch, secret)
         openrouter_post = provider in {"openrouter", "judge"}
-        started_ms = time.time_ns() // 1_000_000 if openrouter_post else None
+        # RemoteResearch assigns these IDs before dispatch. Both providers need
+        # an original even if the subsequent price lookup or receipt write fails.
+        research = provider in ("openrouter", "deepline") and request_id.startswith("generate-research-")
+        started_ms = time.time_ns() // 1_000_000 if openrouter_post or research else None
 
         def record_post(ended_ms, status, outcome, **fields):
             collection_openrouter_log.record(
@@ -663,6 +680,7 @@ class CollectionBroker:
                 self._save_call_evidence(
                     request_id, provider, content, reply, generation, secret,
                     started_ms if scoped is None else scoped.post_started_ms, ended_ms, outcome, cost,
+                    vault_receipt=getattr(scoped, "receipt", None) if research else None,
                 )
             except Exception:
                 # A storage outage must still allow the original receipt and privacy checks.
@@ -685,11 +703,12 @@ class CollectionBroker:
             # Keep the header ID for exact billing, never infer it from a partial body.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
             provider_id = receipt_id if receipt_id and secret not in receipt_id else None
-            if openrouter_post:
+            if openrouter_post or research:
                 ended_ms = time.time_ns() // 1_000_000
                 outcome = "not_forwarded" if getattr(exc, "forwarded", None) is False else "transport_error"
-                record_post(ended_ms, exc.observed_status, outcome)
                 raw_capture_failed = capture_failed(exc, provider_id, outcome, ended_ms)
+                if openrouter_post:
+                    record_post(ended_ms, exc.observed_status, outcome)
             else:
                 raw_capture_failed = self._capture_raw(
                     provider, request_id, exc.observed_status or 0, exc.observed_body or b""
@@ -717,28 +736,31 @@ class CollectionBroker:
         # Keep the private Deepline reply even if the receipt write fails.
         # A storage outage must still allow the original charge to be recorded.
         raw_capture_failed = self._capture_raw(provider, request_id, response.status, response.body)
-        ended_ms = time.time_ns() // 1_000_000 if openrouter_post else None
+        ended_ms = time.time_ns() // 1_000_000 if openrouter_post or research else None
+        upstream_id = cost = None
         try:
-            body = (provider_costs.parse_openrouter_bill(response.body, parse_float=float)
-                    if openrouter_post else json.loads(response.body))
-            if not isinstance(body, dict):
-                body = {}
-        except (ValueError, UnicodeError, RecursionError):
-            body = {}
-        if openrouter_post:
-            _, upstream_id = broker._openrouter_generation_identity(body, dict(response.headers))
-            if upstream_id and secret in upstream_id:
-                upstream_id = None
-            if response.status != 200:
-                # Preserve the original before diagnostics, cost readback or receipt I/O.
-                raw_capture_failed = capture_failed(response, upstream_id, "http_error", ended_ms)
+            body = _response_document(response.body, openrouter_post)
+            if openrouter_post:
+                _, upstream_id = broker._openrouter_generation_identity(body, dict(response.headers))
+                if upstream_id and secret in upstream_id:
+                    upstream_id = None
+                bill = provider_costs.openrouter_cost(body)
+                cost = None if bill is None else bill.microusd
+            else:
+                upstream_id = broker.deepline_response_receipt_id(body, response.headers)
+                cost = deepline_cost_microusd(response.body, response_status=response.status)
+        finally:
+            # Even a bill that fails to parse has an original. Preserve it before
+            # diagnostics, identity checks, network readback or receipt I/O.
+            if research or (openrouter_post and response.status != 200):
+                generation = upstream_id if upstream_id and secret not in upstream_id else None
+                outcome = "research_response" if response.status == 200 else "http_error"
+                raw_capture_failed = capture_failed(response, generation, outcome, ended_ms, cost) or raw_capture_failed
         contains_credential = broker._response_contains_credential(response, secret)
         judge_pending = False
         if openrouter_post:
             outcome = "withheld" if contains_credential or response.internal_provenance is not None else "response"
             record_post(ended_ms, response.status, outcome, body=body, headers=response.headers)
-            cost = provider_costs.openrouter_cost(body)
-            cost = None if cost is None else cost.microusd
             if cost is None and upstream_id is not None:
                 if provider == "judge" and response.status == 200:
                     # The lookup can itself be interrupted. Keep the unpriced POST first.
@@ -765,11 +787,8 @@ class CollectionBroker:
                 except (broker.ProviderTransportError, UnicodeError, ValueError, RecursionError):
                     pass  # NULL receipt below retains the full hold.
 
-        else:
-            upstream_id = broker.deepline_response_receipt_id(body, response.headers)
-            cost = deepline_cost_microusd(response.body, response_status=response.status)
-            if cost is None:
-                cost = self._deepline_readback(upstream_id, deepline_entry, secret, transport)
+        elif cost is None:
+            cost = self._deepline_readback(upstream_id, deepline_entry, secret, transport)
         if (
             not isinstance(upstream_id, str)
             or len(upstream_id) > 256
@@ -826,7 +845,7 @@ class CollectionBroker:
             except Exception:
                 # Record the charge even if private response storage is unavailable.
                 exchange_error = True
-        if (openrouter_post and response.status == 200 and not exchange_saved
+        if (openrouter_post and not research and response.status == 200 and not exchange_saved
                 and (identity_mismatch or contains_credential or cost is None or exchange_error)):
             if not judge_pending:
                 raw_capture_failed = capture_failed(response, upstream_id, "unverified_response", ended_ms)

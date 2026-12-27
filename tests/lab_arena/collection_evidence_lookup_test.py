@@ -292,6 +292,10 @@ def test_replies_remain_recoverable_when_the_journal_cannot_be_sealed(block):
     lookup = ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=objects)
     with pytest.raises(OSError, match="journal seal failed"):
         lookup(job, Broker())
+    pointer = json.loads(objects.data[f"collection/{job['batch_id']}/{job['job_id']}/saved/research-interruption.json"])
+    saved = json.loads(objects.data[pointer["key"]])
+    assert saved["cause"] == "OSError" and not saved["complete"]
+    assert [entry["step"] for entry in saved["raw_responses"]] == list(ev.STEPS)
     for step in ev.STEPS:
         key = f"collection/{job['batch_id']}/{job['job_id']}/saved/evidence-raw-{step}.json"
         pointer = json.loads(objects.data[key])

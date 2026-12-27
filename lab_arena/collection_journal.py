@@ -266,6 +266,8 @@ class WorkflowJournal:
     def _call_kind(request_id, complete):
         # Launch reviews use the ledger's attempt-qualified ID, which contains ":".
         prefix = "judge-response-" if complete else "interrupted-"
+        if complete and request_id.startswith("generate-research-"):
+            prefix = "research-response-"
         return prefix + hashlib.sha256(request_id.encode()).hexdigest()
 
     def save_provider_call(self, doc):
@@ -348,6 +350,17 @@ class WorkflowJournal:
                 or doc["observed_status"] != 200 or doc["body_state"] != "received"
                 or type(doc["cost_microusd"]) is not int or doc["cost_microusd"] < 0):
             raise ValueError("invalid original judge response")
+        return doc
+
+    def read_research_response(self, request_id, request_sha256):
+        """Original HTTP response. Billing, identity and research eligibility are separate."""
+        doc = self._read_provider_call(request_id, request_sha256, complete=True)
+        cost = doc["cost_microusd"]
+        if (not request_id.startswith("generate-research-") or doc.get("verified") is not False
+                or doc["provider"] not in ("openrouter", "deepline") or doc["outcome"] != "research_response"
+                or doc["observed_status"] != 200 or doc["body_state"] != "received"
+                or (cost is not None and (type(cost) is not int or cost < 0))):
+            raise ValueError("invalid original research response")
         return doc
 
     def _read_provider_call(self, request_id, request_sha256, *, complete):

@@ -200,10 +200,8 @@ class EvidenceLookup:
         try:
             return self._execute(job, case, broker, journal, trace, raw)
         except Exception as exc:
-            journal.complete = False
-            journal.finish("interrupted", cause=type(exc).__name__)
-            journal.save_interruption(cause=type(exc).__name__, trace=trace,
-                                      raw_responses=[{"step": s, **ref} for s, ref in raw.items()])
+            journal.interrupt(cause=type(exc).__name__, trace=trace,
+                              raw_responses=[{"step": s, **ref} for s, ref in raw.items()])
             raise
 
     def _execute(self, job, case, broker, journal, trace, raw):

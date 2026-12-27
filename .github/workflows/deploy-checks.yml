@@ -308,24 +308,10 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build gateway image
-        uses: docker/build-push-action@v6
+      - name: Build gateway and Arena Codex runtime images in parallel
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         with:
-          context: .
-          file: gateway/Dockerfile
+          source: .
+          files: .github/docker-smoke.hcl
+          targets: gateway,arena-judge
           push: false
-          tags: leadpoet-gateway:${{ github.sha }}
-          build-args: |
-            BUILD_ID=${{ github.run_id }}
-            GITHUB_SHA=${{ github.sha }}
-            GITHUB_REF_NAME=${{ github.ref_name }}
-
-      - name: Build Arena Codex runtime image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: lab_arena/judge/Dockerfile
-          push: false
-          tags: leadpoet-arena-judge:${{ github.sha }}
-          build-args: |
-            LEADPOET_BUILD_COMMIT=${{ github.sha }}

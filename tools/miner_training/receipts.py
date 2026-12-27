@@ -112,10 +112,19 @@ def signed(folder, name, kind, issuer, trust):
     return doc
 
 
+def baseline_originals(folder, doc):
+    """Keep both independent review originals available through final replay."""
+    review = doc["pool_review"]
+    fields(review, "mode discovery confirmation evidence")
+    require(review["evidence"] != doc["evidence"], "separate pool review required")
+    for report in (doc, review):
+        funding.evidence(folder / "evidence", report["evidence"])
+
+
 def baseline(folder, trust, slate):
-    """The independent reviewer selects the best untrained settings before lock."""
+    """The reviewer approves the controls and the exact task pools before lock."""
     doc = signed(folder, "baseline.json", BASELINE_HASH, sponsor.RETURN_HASH, trust)
-    fields(doc, "protocol reference parent base hardware settings limits readers evidence " + BASELINE_HASH + " signature")
+    fields(doc, "protocol reference parent base hardware settings limits readers evidence pool_review " + BASELINE_HASH + " signature")
     confirmation.check_limits(doc["limits"])
     fields(doc["readers"], " ".join(judging.READERS))
     keys = [trust[k] for k in (sponsor.LEASE_HASH, sponsor.RETURN_HASH, custody.PROOF_HASH, funding.FUND_HASH)]
@@ -128,7 +137,7 @@ def baseline(folder, trust, slate):
     fields(doc["settings"], " ".join(LANES))
     for pin in doc["settings"].values():
         digest(pin)
-    funding.evidence(folder / "evidence", doc["evidence"])
+    baseline_originals(folder, doc)
     return doc
 
 

@@ -229,7 +229,7 @@ def _prepare_champion_discovery(f, monkeypatch):
         nominated = f.tmp_path / "champion-nomination"
         write(f.assets / "slate", f.slate)
         records = f.tmp_path / "billing"
-        baseline(records, f.custodian, f.slate)
+        baseline(records, f.custodian, f.slate, read(pool), read(confirmation_pool), "action_probe")
         call("lock", f.assets / "slate", pool, confirmation_pool, records, unsigned, "--mode", "action_probe")
         write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
         prepay(records / f.reveal["adapter"], verifier, f.item, f.protocol, canonical(read(signed)),

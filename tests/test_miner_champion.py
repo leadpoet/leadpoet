@@ -57,7 +57,7 @@ def cohort(x, name, size=1):
     pool = fixture_pool(sponsor.FAMILIES, name + "-discovery")
     holdout = fixture_pool(x.policy["families"], name + "-confirmation")
     folder = x.root / name
-    baseline(folder, x.reviewer, slate)
+    baseline(folder, x.reviewer, slate, pool, holdout)
     with c.ledger(x.trust) as (db, state):
         request = c.request(db, state, x.trust, slate, pool, holdout, folder)
     lock = sign_document(x.issuer, request, hash_field=c.ROUND_HASH)
@@ -246,10 +246,47 @@ def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
         assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
 
 
-def test_confirmation_needs_the_original_baseline_report(contest):
+@pytest.mark.parametrize("stage", ["discovery", "confirmation"])
+def test_issuer_cannot_lock_a_different_valid_pool_after_independent_review(contest, stage):
+    slate, pool, holdout, _, records = cohort(contest, "reviewed")
+    if stage == "discovery":
+        pool = fixture_pool(sponsor.FAMILIES, "other discovery")
+    else:
+        holdout = fixture_pool(contest.policy["families"], "other confirmation")
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match="unreviewed pool"):
+            c.request(db, state, contest.trust, slate, pool, holdout, records)
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("fault", ["mode", "calibration", "report"])
+def test_pool_review_needs_matching_scope_and_separate_original(contest, fault):
+    from test_miner_champion_records import _resign
+    from tools.miner_training import receipts
+
+    slate, pool, holdout, lock, folder = cohort(contest, "source")
+    review = lock["baseline"]["pool_review"].copy()
+    if fault == "report":
+        (folder / "evidence" / review["evidence"]).write_bytes(b"other source review")
+    else:
+        if fault == "mode":
+            review["mode"] = "action_probe"
+        else:
+            review["evidence"] = lock["baseline"]["evidence"]
+        _resign(folder / "baseline.json", contest.reviewer, receipts.BASELINE_HASH, pool_review=review)
+    reason = {"mode": "unreviewed pool", "calibration": "separate pool review", "report": "original"}[fault]
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match=reason):
+            c.request(db, state, contest.trust, slate, pool, holdout, folder)
+
+
+@pytest.mark.parametrize("kind", ["calibration", "pool_review"])
+def test_confirmation_needs_the_original_baseline_report(contest, kind):
     state = screen_round(contest, "original", ["quality"])
     folder, review = closing_request(contest, state, "quality")
-    (folder / "evidence" / state["baseline"]["evidence"]).write_bytes(b"changed")
+    report = state["baseline"] if kind == "calibration" else state["baseline"]["pool_review"]
+    (folder / "evidence" / report["evidence"]).write_bytes(b"changed")
     with pytest.raises(ValueError, match="original"):
         c.finish(contest.trust, folder, review)
     assert c.status(contest.trust) == state

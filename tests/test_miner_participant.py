@@ -160,7 +160,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     write(holdout, fixture_pool(12, "fresh"))
     lock = tmp_path / "lock"
     records = tmp_path / "records"
-    baseline(records, x.reviewer, screen.read(slate))
+    baseline(records, x.reviewer, screen.read(slate), screen.read(discovery), screen.read(holdout))
     operator("lock", slate, discovery, holdout, records, tmp_path / "request")
     signed(tmp_path / "request", lock, x.issuer, c.ROUND_HASH)
 

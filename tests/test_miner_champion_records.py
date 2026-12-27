@@ -106,12 +106,14 @@ def fixture_launch(state):
     return dict(raw, registered=raw["issued"], registration=canonical(state["reservation"]))
 
 
-def baseline(folder, reviewer, slate):
+def baseline(folder, reviewer, slate, pool, holdout, mode="workflows"):
     (folder / "evidence").mkdir(parents=True, exist_ok=True)
     settings = {lane: canonical(["best non-training settings", lane]) for lane in LANES}
     return _signed(folder / "baseline.json", reviewer, receipts.BASELINE_HASH,
                    protocol=slate["protocol"], base=BASE, parent=slate["parent"], reference=slate["reference"],
                    hardware=canonical("fixture hardware"), settings=settings, limits=_LIMITS,
+                   pool_review=dict(mode=mode, discovery=canonical(pool), confirmation=canonical(holdout),
+                                    evidence=original(folder, b"fixture source and key review")),
                    readers={name: dict(der=s.public_key_der.hex(), hash=s.public_key_hash)
                             for name, s in _READERS.items()},
                    evidence=original(folder, b"fixture calibration"))
@@ -141,6 +143,7 @@ def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
     discovery = stage == "discovery"
     if not discovery:
         original(folder, b"fixture calibration")
+        original(folder, b"fixture source and key review")
     credit = deposit_data(offer["sealed"]) if discovery else context + b"credit"
     return dict(issued=issued, expires=issued + max(3600, cases),
                 payer_id=payer or canonical(["payer", offer["sealed"]["hotkey"]]),
@@ -320,7 +323,7 @@ def sample(tmp_path, monkeypatch):
     receipt = assignment(issuer, "confirmation", canonical("nomination"))
     assigned = access.verify(receipt, trust, "confirmation", canonical("nomination"), [offer])
     state = dict(plan=plan, finalist=entry["adapter"], reservation=reserve[receipts.RESERVE_HASH],
-                 assignment=assigned, baseline=baseline(tmp_path, reviewer, plan))
+                 assignment=assigned, baseline=baseline(tmp_path, reviewer, plan, {}, plan["cases"]))
     return tmp_path, state, recorder, billing, reviewer, trust
 
 

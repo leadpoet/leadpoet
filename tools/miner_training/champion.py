@@ -93,6 +93,9 @@ def request(db, state, trust, slate, pool, holdout, records, mode="workflows"):
     draw.available(pool, discovery, sponsor.FAMILIES, retired, workflows=mode == "workflows")
     draw.available(holdout, confirmation_pin, trust["champion"]["families"], retired, workflows=True)
     require(identifiers(pool, pool).isdisjoint(identifiers(holdout, holdout)), "overlapping confirmation pool")
+    review = baseline["pool_review"]
+    require(review["mode"] == mode and review["discovery"] == discovery
+            and review["confirmation"] == confirmation_pin, "unreviewed pool or mode")
     return sponsor.unsigned(dict(scope=RULES, previous=canonical(state), slate=canonical(slate),
                                  build=sponsor.build_digest(), mode=mode, discovery=discovery,
                                  confirmation=confirmation_pin, baseline=baseline), ROUND_HASH)
@@ -178,6 +181,7 @@ def nominate(trust, bundle, directory, spool, assets, records):
     slate = {key: plan[key] for key in ("protocol", "reference", "parent", "entries")}
     require(canonical(dict(slate, offers=bundle["offers"])) == lock["slate"], "wrong roster")
     consumed = []
+    receipts.baseline_originals(records, lock["baseline"])
     report = results.standings(bundle, directory, spool, trust, assets, admissions=state["admissions"])
     for candidate in report["results"]:
         adapter = candidate["adapter"]
@@ -340,7 +344,7 @@ def compare(trust, directory):
     require(state["lock"]["mode"] == "workflows", "wrong discovery mode")
     require(state["lock"]["build"] == sponsor.build_digest(), "different discovery build")
     plan = state["plan"]
-    funding.evidence(directory / "evidence", state["lock"]["baseline"]["evidence"])
+    receipts.baseline_originals(directory, state["lock"]["baseline"])
     reports, consumed, windows, grades, drafts = [], [], [], {}, {}
     for index, entry in enumerate(plan["entries"]):
         single = entrant(state, index)
@@ -397,7 +401,7 @@ def confirm_draw(trust, pool, folder):
                                state["plan"]["protocol"], "confirmation", count * 6,
                                state["baseline"]["limits"])
         require(grant["payer_id"] == state["payer_id"], "changed funding account")
-        funding.evidence(folder / "evidence", state["baseline"]["evidence"])
+        receipts.baseline_originals(folder, state["baseline"])
         assigned = access.verify(_json(read_regular_file(folder / "assignment.json")), trust, "confirmation",
                                  head, [state["offer"]], prior_owners=state["owners"])
         seed, cases = sample(db, pool, state["pool"], count, head)
@@ -412,7 +416,7 @@ def review_request(state, folder, trust):
     """Build a request only after checking the original ledgers and signed billing."""
     require(state["stage"] == "confirmation", "no open confirmation")
     require(state["build"] == sponsor.build_digest(), "different confirmation build")
-    funding.evidence(folder / "evidence", state["baseline"]["evidence"])
+    receipts.baseline_originals(folder, state["baseline"])
     passes, proof, refs, attempts = receipts.reconstruct(state, folder, trust)
     with ledger(trust) as (db, _):
         registered = registered_launch(db, trust, state["reservation"])

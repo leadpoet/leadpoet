@@ -134,7 +134,9 @@ def rating(result):
 
 def blind_evidence(folder, head, reviews, *, overhead=0, votes=None, resolutions=None, calls=None):
     votes = votes or {k: reviews for k in _READERS}
-    docs = dict(resolutions=resolutions or {}, other_overhead_micros=overhead)
+    decisions = b"".join((json.dumps(dict(packet=key, **row)) + "\n").encode()
+                         for key, row in (resolutions or {}).items())
+    docs = dict(resolutions=original(folder, decisions), other_overhead_micros=overhead)
     for name, reader in _READERS.items():
         lines = [json.dumps(dict(packet=packet, rating=rating(mark), calls=(calls or {}).get(name, [])))
                  for packet, mark in votes[name].items()]
@@ -1385,6 +1387,45 @@ def test_reader_and_dispute_costs_are_covered_exactly_once(sample):
     for wrong in (11, 15, 17):
         with pytest.raises(ValueError, match="review charges"):
             verify(set(), wrong)
+
+
+def test_full_panel_disputes_can_exceed_the_small_evidence_envelope(sample):
+    folder, state, _, _, _, trust = sample
+    head = canonical(state)
+    # One eighth of the 122,880 possible distinct Chat and Auto packets.
+    keys = [canonical(i) for i in range(15_360)]
+    votes = {"reader-a": dict.fromkeys(keys, "pass"), "reader-b": dict.fromkeys(keys, "miss")}
+    resolution = dict(rating=dict(rating("miss"), reason="Insufficient evidence. " * 43), calls=[])
+    decisions = dict.fromkeys(keys, resolution)
+    evidence = blind_evidence(folder, head, {}, votes=votes, resolutions=decisions)
+    report = dict(head=head, evidence=evidence)
+    assert receipts._verify_readers(folder / "evidence", report, state["baseline"]["readers"], trust,
+                                    dict.fromkeys(keys), votes["reader-b"], set(), 0)
+    proof = folder / "evidence" / evidence
+    assert proof.stat().st_size < 16 * 1024
+    assert (folder / "evidence" / read(proof)["resolutions"]).stat().st_size > 16 * 1024 * 1024
+
+
+@pytest.mark.parametrize("fault", ["changed", "torn", "duplicate", "empty", "wrong scope"])
+def test_streamed_resolution_requires_exact_coverage_and_original_bytes(sample, fault):
+    folder, state, _, _, _, trust = sample
+    head, key = canonical(state), canonical("disputed packet")
+    votes = {"reader-a": {key: "pass"}, "reader-b": {key: "miss"}}
+    resolution = {key: dict(rating=rating("pass"), calls=[])}
+    evidence = blind_evidence(folder, head, {}, votes=votes, resolutions=resolution)
+    proof = read(folder / "evidence" / evidence)
+    path = folder / "evidence" / proof["resolutions"]
+    raw = path.read_bytes()
+    if fault == "changed":
+        path.write_bytes(raw.replace(b"synthetic", b"edited"))
+    else:
+        altered = {"torn": raw[:-1], "duplicate": raw * 2, "empty": b"",
+                   "wrong scope": raw.replace(key.encode(), canonical("other").encode())}[fault]
+        proof["resolutions"] = original(folder, altered)
+        evidence = original(folder, json.dumps(proof).encode())
+    with pytest.raises(ValueError):
+        receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
+                                 state["baseline"]["readers"], trust, {key: None}, {key: "pass"}, set(), 0)
 
 
 def test_reader_keys_cannot_overlap_with_each_other_or_the_reviewer(sample):

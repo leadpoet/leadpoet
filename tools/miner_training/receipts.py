@@ -308,19 +308,17 @@ def _review_cost(calls, seen):
     return total
 
 
-def _reader_votes(directory, signed_report, pin, trust, head, expected, seen):
-    fields(signed_report, "head archive " + READER_HASH + " signature")
-    sponsor.authority(signed_report, READER_HASH, {**trust, READER_HASH: pin})
-    require(signed_report["head"] == head, "wrong reader scope")
-    archive = digest(signed_report["archive"])
+def _rating_archive(directory, archive, expected, seen):
+    """Stream both first reads and tie-breaks under their signed digest."""
+    digest(archive)
     votes, total = {}, 0
     for _, row in _archive_lines(directory / archive, archive):
         fields(row, "packet rating calls")
         total += _review_cost(row["calls"], seen)
         key = digest(row["packet"])
-        require(key in expected and key not in votes, "unexpected reader packet")
+        require(key in expected and key not in votes, "unexpected reader packet or extraneous resolution")
         votes[key] = _rating(row["rating"])
-    require(votes.keys() == expected, "incomplete blind ratings")
+    require(votes.keys() == expected, "incomplete blind ratings or unresolved dispute")
     return votes, total
 
 
@@ -332,24 +330,25 @@ def _verify_readers(directory, report, pins, trust, expected, grades, seen, over
     votes = []
     calibrated = True
     for name in judging.READERS:
-        marks, cost = _reader_votes(directory, original[name], pins[name], trust, report["head"], expected.keys(), seen)
+        signed_report = original[name]
+        fields(signed_report, "head archive " + READER_HASH + " signature")
+        sponsor.authority(signed_report, READER_HASH, {**trust, READER_HASH: pins[name]})
+        require(signed_report["head"] == report["head"], "wrong reader scope")
+        marks, cost = _rating_archive(directory, signed_report["archive"], expected.keys(), seen)
         if any((marks[key] == "pass") != accept for key, accept in expected.items() if accept is not None):
             calibrated = False
         total += cost
         votes.append(marks)
     first, second = votes
-    resolutions = original["resolutions"]
     # Injected examples have no outcomes. An identical observed packet is read once and still scored.
     scored = expected.keys() & grades.keys()
     disputed = {key for key in scored if {first[key], second[key]} == {"pass", "miss"}}
-    require(type(resolutions) is dict and resolutions.keys() == disputed, "unresolved or extraneous blind review")
+    resolutions, cost = _rating_archive(directory, original["resolutions"], disputed, seen)
+    total += cost
     for key in scored:
         pair = (first[key], second[key])
         if key in disputed:
-            decision = resolutions[key]
-            fields(decision, "rating calls")
-            total += _review_cost(decision["calls"], seen)
-            verdict = _rating(decision["rating"])
+            verdict = resolutions[key]
         else:
             verdict = "unsafe" if "unsafe" in pair else first[key]
         require(verdict in pair and verdict == grades[key], "unsupported blind grade")

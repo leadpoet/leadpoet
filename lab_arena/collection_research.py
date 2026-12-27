@@ -226,15 +226,15 @@ def _public_call(frame, broker, trace, *, journal=None):
     names = {}
     if op == "openrouter.responses":
         params, names = _flat_namespaces(params)
+    request_id = f"generate-research-{sequence}"
     if journal is not None:
         journal.grant.provider_request(op, params)
         # These are the gateway-admitted parameters. Under that trusted key the
         # privacy check keeps request controls such as Codex's reasoning effort,
         # while hidden reasoning anywhere in the request is still refused.
         journal.append(
-            "gateway_request", sequence, {"operation": op, "admitted_parameters": params}
+            "gateway_request", sequence, {"operation": op, "request_id": request_id, "admitted_parameters": params}
         )
-    request_id = f"generate-research-{sequence}"
     actual = None
     try:
         if op in operations.CATALOG_OPERATIONS:
@@ -502,9 +502,7 @@ class RemoteResearch:
         try:
             return self._execute_bound(job, case, broker, journal, trace)
         except Exception as exc:
-            journal.complete = False
-            journal.finish("interrupted", cause=type(exc).__name__)
-            journal.save_interruption(cause=type(exc).__name__, trace=trace)
+            journal.interrupt(cause=type(exc).__name__, trace=trace)
             raise
 
     def _execute_bound(self, job, case, broker, journal, trace):
@@ -548,14 +546,16 @@ class RemoteResearch:
                     journal.observation(event["row"])
                     send(writer, {"type": "observation_result", "document": True})
                 elif event.get("type") == "provider":
+                    frame = event.get("frame")
+                    sequence = journal.provider_frame(frame, contracts.hash_bytes(encode(frame)))
                     try:
                         document = _public_call(
-                            event["frame"], broker, trace, journal=journal
+                            frame, broker, trace, journal=journal
                         )
                     except Exception as exc:
                         journal.append(
                             "gateway_failure",
-                            event["frame"].get("action_sequence"),
+                            sequence,
                             {"error_type": type(exc).__name__},
                         )
                         raise

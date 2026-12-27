@@ -117,9 +117,9 @@ def make_broker(database, *, events, objects=None):
     )
 
 
-def call(broker):
+def call(broker, request_id="generate-2"):
     return broker._call(
-        "generate-2",
+        request_id,
         "openrouter",
         "https://openrouter.ai/api/v1/chat/completions",
         encoded(
@@ -158,7 +158,8 @@ def test_valid_provider_response_is_durable_before_billing_write_fails():
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_vault_signature_survives_receipt_outage_without_entering_transcript(monkeypatch, tmp_path, wrapped):
+@pytest.mark.parametrize("request_id", ["generate-2", "generate-research-0"])
+def test_vault_signature_survives_receipt_outage_without_entering_transcript(monkeypatch, tmp_path, wrapped, request_id):
     import re
     from lab_arena import collection_vault
     from lab_arena.collection_generation import GenerationCapture
@@ -172,10 +173,11 @@ def test_vault_signature_survives_receipt_outage_without_entering_transcript(mon
     job = meter.job
     journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
     capture = GenerationCapture(job["job_id"], SimpleNamespace(KEYS=re.compile(r"(?!)")), journal.save)
-    meter.record_exchange = capture.exchange
+    if request_id == "generate-2":
+        meter.record_exchange = capture.exchange
     meter.intake = SimpleNamespace(credential=lambda *_: "lov1.fixture")
     signed = {"signature": "fixture-signature", "document": {
-        "outcome": "response", "standing_job": "run", "standing_request": "generate-2",
+        "outcome": "response", "standing_job": "run", "standing_request": request_id,
         "provider": "openrouter", "response_status": 200,
         "response_sha256": hashlib.sha256(response().body).hexdigest(),
     }}
@@ -201,8 +203,22 @@ def test_vault_signature_survives_receipt_outage_without_entering_transcript(mon
     monkeypatch.setattr(collection_vault, "client", lambda: object())
     monkeypatch.setattr(collection_vault, "VaultTransport", transport)
     with pytest.raises(RuntimeError, match="simulated database outage"):
-        call(meter)
+        call(meter, request_id)
     assert events == ["reserve", "post", "receipt"]
+
+    if request_id != "generate-2":
+        assert list(tmp_path.rglob("saved/research-response-*.json"))
+        doc = journal.read_research_response(request_id, db.reservation["p_hash"])
+        assert base64.b64decode(doc["body_b64"]) == response().body
+        assert json.loads(base64.b64decode(doc["request_b64"]))["model"] == MODEL
+        assert doc["vault_receipt"] == signed
+        assert doc["verified"] is False
+        assert doc["cost_microusd"] == 3183
+        assert doc["provider_generation_id"] == "gen-exact-capture-test"
+        assert "lov1.fixture" not in json.dumps(doc)
+        with pytest.raises(ValueError, match="differs from reservation"):
+            journal.read_research_response(request_id, "0" * 64)
+        return
 
     def read(kind):
         pointer = objects.get_bounded(f"collection/{job['batch_id']}/run/saved/{kind}.json", 8192)
@@ -214,6 +230,168 @@ def test_vault_signature_survives_receipt_outage_without_entering_transcript(mon
     assert wire.get("vault_receipt") == signed
     assert "fixture-signature" not in json.dumps(read("provider-0002"))
     assert "lov1.fixture" not in json.dumps(wire)
+
+
+@pytest.mark.parametrize("provider, raw", [
+    ("openrouter", b'{"id":"gen-exact-capture-test","usage":{"cost":"1e1000000"}}'),
+    ("deepline", b'{"billing":{"credits":"1e1000000"}}'),
+])
+def test_research_original_survives_an_unreadable_bill(tmp_path, provider, raw):
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    meter.intake = SimpleNamespace(credential=lambda *_: "fixture-only")
+    rid = "generate-research-5"
+
+    def send(**request):
+        db.events.append(request["method"])
+        return ProviderResponse(200, {}, raw)
+
+    meter.transport.send = send
+    with pytest.raises(ArithmeticError):
+        if provider == "openrouter":
+            call(meter, rid)
+        else:
+            meter._call(rid, provider, "https://code.deepline.com/api/v2/integrations/test/execute", b'{"tool":"test"}', 1)
+    assert db.events == ["reserve", "POST"]
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    saved = journal.read_research_response(rid, db.reservation["p_hash"])
+    assert saved["cost_microusd"] is None and saved["verified"] is False
+    assert base64.b64decode(saved["body_b64"]) == raw
+
+
+@pytest.mark.parametrize("provider, header, upstream", [
+    ("openrouter", "x-generation-id", "gen-exact-capture-test"),
+    ("deepline", "x-deepline-request-id", "exec_licensed_1"),
+])
+def test_forwarded_research_failure_keeps_the_original_vault_receipt(monkeypatch, tmp_path, provider, header, upstream):
+    from lab_arena import collection_vault
+
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    meter.intake = SimpleNamespace(credential=lambda *_: "lov1.fixture")
+    rid = "generate-research-6"
+    signed = {"signature": "fixture-signature", "document": {
+        "outcome": "transport_error", "standing_job": "run", "standing_request": rid, "provider": provider,
+    }}
+
+    def standing_call(document, scope, timeout):
+        assert document["method"] == "POST" and scope["request"] == rid
+        db.events.append("post")
+        return {"receipt": signed, "transport_error": "interrupted", "observed_status": 200,
+                "observed_headers": [[header, upstream]]}
+
+    def rpc(name, params):
+        if name == "collection_reserve_call_v1":
+            return db.rpc(name, params)
+        assert name == "collection_record_vault_call_v1" and params["p_receipt"] == signed
+        assert params["p_provider_id"] == upstream and params["p_status"] == 0 and params["p_cost"] is None
+        db.events.append("receipt")
+        return {"status": "recorded"}
+
+    # Keep both StandingRequest and VaultTransport real. The signed failure
+    # is a vault result before it is exposed as a transport exception.
+    monkeypatch.setattr(collection_vault, "client", lambda: SimpleNamespace(standing_call=standing_call))
+    meter.database = SimpleNamespace(rpc=rpc)
+    with pytest.raises(CollectionCallError, match="transport failed"):
+        if provider == "openrouter":
+            call(meter, rid)
+        else:
+            meter._call(rid, provider, "https://code.deepline.com/api/v2/integrations/test/execute", b'{"tool":"test"}', 1)
+    assert db.events == ["reserve", "post", "receipt"]
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    saved = journal.read_interrupted_call(rid, db.reservation["p_hash"])
+    assert saved["vault_receipt"] == signed and saved["provider_generation_id"] == upstream
+    assert saved["body_state"] == "unavailable" and saved["body_b64"] is None
+
+
+@pytest.mark.parametrize("status", [200, 429, 0])
+def test_research_deepline_original_survives_interruption_before_receipt(tmp_path, status):
+    events = []
+    db = Database(fail_receipt=True, events=events)
+    meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+    meter.intake = SimpleNamespace(credential=lambda *_: "fixture-only")
+    data = b' { "fixture": true }\n' if status else b'{"fixture":'
+    request = b'{"tool":"example"}'
+    rid = "generate-research-1"
+
+    def send(**kwargs):
+        assert kwargs["method"] == "POST"
+        events.append("post")
+        if not status:
+            raise ProviderTransportError("interrupted", observed_body=data, observed_status=200)
+        return ProviderResponse(status, {}, data)
+
+    meter.transport = SimpleNamespace(send=send)
+    with pytest.raises(RuntimeError, match="simulated receipt database outage"):
+        meter._call(rid, "deepline", "https://offline.invalid", request, 1)
+    assert events == ["reserve", "post", "receipt"]
+    assert list(tmp_path.rglob("saved/*.json"))
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    read = journal.read_research_response if status == 200 else journal.read_interrupted_call
+    doc = read(rid, db.reservation["p_hash"])
+    assert doc["provider"] == "deepline"
+    assert doc["body_state"] == ("received" if status else "partial")
+    assert doc["observed_status"] == (status or 200)
+    assert base64.b64decode(doc["request_b64"]) == request
+    assert base64.b64decode(doc["body_b64"]) == data
+
+
+def test_research_capture_failure_does_not_skip_billing_or_resend(tmp_path, monkeypatch):
+    events = []
+    db = Database(events=events)
+    meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+
+    def offline(*args, **kwargs):
+        events.append("unavailable")
+        raise OSError("storage unavailable")
+
+    monkeypatch.setattr(meter.objects, "put", offline)
+    with pytest.raises(RawCaptureError):
+        call(meter, "generate-research-2")
+    assert events == ["reserve", "unavailable", "receipt", "usage"]
+    assert db.receipt["p_cost"] == 3183
+
+
+def test_research_post_survives_an_interrupted_price_lookup(tmp_path):
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    request_id = "generate-research-3"
+    reply = json.loads(response().body)
+    del reply["usage"]["cost"]
+    original = encoded(reply)
+
+    def send(**request):
+        db.events.append(request["method"])
+        if request["method"] == "POST":
+            return ProviderResponse(200, {}, original)
+        saved = journal.read_research_response(request_id, db.reservation["p_hash"])
+        assert base64.b64decode(saved["body_b64"]) == original
+        assert saved["cost_microusd"] is None and saved["verified"] is False
+        raise ProviderTransportError("lookup interrupted")
+
+    meter.transport.send = send
+    with pytest.raises(CollectionCallError, match="unavailable or unverified"):
+        call(meter, request_id)
+    assert db.events == ["reserve", "POST", "GET", "receipt", "usage"]
+    assert db.receipt["p_cost"] is None
+
+
+def test_research_never_saves_a_key_echo_as_an_original(tmp_path):
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    request_id = "generate-research-4"
+    reply = response().body.replace(b"A bounded verifier result.", rb"test\u002dkey")
+    meter.transport.response = ProviderResponse(200, {}, reply)
+    with pytest.raises(CollectionCallError, match="unavailable or unverified"):
+        call(meter, request_id)
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    saved = journal.read_interrupted_call(request_id, db.reservation["p_hash"])
+    assert saved["body_state"] == "credential_withheld" and saved["body_b64"] is None
+    assert saved["response_sha256"] == hashlib.sha256(reply).hexdigest()
+    assert db.receipt["p_cost"] == 3183
+    with pytest.raises(ArenaContractError, match="object store has no object"):
+        journal.read_research_response(request_id, db.reservation["p_hash"])
 
 
 @pytest.mark.parametrize("status, observed", [(200, None), (429, None), (0, None), (0, 200), (0, 429)])
@@ -249,7 +427,8 @@ def test_deepline_private_capture_and_billing_are_independent(status, observed, 
     assert db.receipt["p_status"] == status
 
 
-def test_invalid_provider_identity_is_not_captured_as_training_reply(tmp_path):
+@pytest.mark.parametrize("request_id", ["generate-2", "generate-research-5"])
+def test_invalid_provider_identity_is_not_captured_as_training_reply(tmp_path, request_id):
     events = []
     db = Database(events=events)
     saved = []
@@ -263,12 +442,16 @@ def test_invalid_provider_identity_is_not_captured_as_training_reply(tmp_path):
     broker.record_generation = lambda *args, **kwargs: saved.append((args, kwargs))
 
     with pytest.raises(Exception, match="assigned model revision"):
-        call(broker)
+        call(broker, request_id)
 
-    doc = WorkflowJournal(broker.objects, broker.job["batch_id"], "run").read_interrupted_call(
-        "generate-2", db.reservation["p_hash"]
-    )
-    assert doc["outcome"] == "unverified_response" and doc["body_state"] == "received"
+    journal = WorkflowJournal(broker.objects, broker.job["batch_id"], "run")
+    if request_id == "generate-2":
+        doc = journal.read_interrupted_call(request_id, db.reservation["p_hash"])
+        assert doc["outcome"] == "unverified_response"
+    else:
+        doc = journal.read_research_response(request_id, db.reservation["p_hash"])
+        assert doc["verified"] is False
+    assert doc["body_state"] == "received"
     assert base64.b64decode(doc["body_b64"]) == encoded(body)
     assert not exchange
     assert saved and saved[0][0][6] is None

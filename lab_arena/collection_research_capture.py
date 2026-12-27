@@ -245,9 +245,45 @@ class ResearchJournal:
     def __init__(self, grant, job, objects):
         self.grant, self.job, self.objects = grant, job, objects
         self.hashes = []
+        self.unindexed_frame = None
         self.complete = True
         self.last_agent_id = -1
         self.bytes = 0
+
+    def provider_frame(self, frame, frame_sha256):
+        """Keep untrusted input distinct from admitted parameters and billable calls."""
+        from lab_arena.collection_journal import WorkflowJournal
+
+        self.grant.active()
+        sequence = frame.get("action_sequence") if isinstance(frame, dict) else None
+        if type(sequence) is not int:
+            sequence = None
+        # A rejected frame may have no action number or reuse one. The journal
+        # position is unique. Keep the original out of the admitted trace budget.
+        kind = f"research-frame-{len(self.hashes):05d}"
+        # Use the canonical unadmitted frame shape. The sequence belongs to
+        # the relay, and only a real integer can be restored without filtering.
+        raw = frame
+        if sequence is not None:
+            raw = {k: v for k, v in frame.items() if k != "action_sequence"}
+        # If privacy inspection itself raises, retain only the digest and the
+        # reason. The error must still stop the request before admission.
+        original, redactions = None, ["privacy_scan_failed"]
+        try:
+            clean, redactions = training_capture.sanitize_training_value(
+                {"admitted_parameters": {"raw_frame": raw}, "timeout_ms": 0}
+            )
+            original = clean["admitted_parameters"]["raw_frame"]
+            if sequence is not None:
+                original["action_sequence"] = sequence
+        finally:
+            store = WorkflowJournal(self.objects, self.job["batch_id"], self.job["job_id"])
+            self.unindexed_frame = store.save(
+                kind, {"frame": original, "frame_sha256": frame_sha256, "redactions": redactions}
+            )
+            self.append("gateway_frame", sequence, {"frame_ref": self.unindexed_frame})
+            self.unindexed_frame = None
+        return sequence
 
     def append(self, kind, sequence, data):
         self.grant.active()
@@ -328,6 +364,14 @@ class ResearchJournal:
             raise ValueError("research journal index upload did not verify")
         return doc
 
+    def interrupt(self, *, cause, trace, raw_responses=None):
+        """Try both independent recovery writes even when the index cannot be sealed."""
+        self.complete = False
+        try:
+            self.finish("interrupted", cause=cause)
+        finally:
+            self.save_interruption(cause=cause, trace=trace, raw_responses=raw_responses)
+
     def save_interruption(self, *, cause, trace=None, raw_responses=None):
         """Persist a deterministic private recovery pointer for interrupted research runs."""
         from lab_arena.collection_workflow import store_artifact
@@ -365,6 +409,9 @@ class ResearchJournal:
             "privacy_redacted": redacted,
             "provider_calls": calls,
         }
+        if self.unindexed_frame is not None:
+            # The private frame verified but its journal event did not.
+            payload["unindexed_frame"] = self.unindexed_frame
         if raw_responses is not None:
             # Hashes of raw provider replies kept in the private store, including refused ones.
             payload["raw_responses"] = raw_responses

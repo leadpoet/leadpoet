@@ -25,6 +25,7 @@ from lab_arena import (
 from lab_arena.api import create_app
 from lab_arena.collection_broker import VERSIONS
 from lab_arena.collection_governor import GovernedIntake
+from lab_arena.collection_journal import WorkflowJournal
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
     LIVE_RESEARCH_POOL_TERMS_HASH,
@@ -41,7 +42,7 @@ from lab_arena.collection_research_pool import (
 )
 from lab_arena.lead_orders.vault_client import VaultClient
 from lab_arena.service import ArenaService, LocalObjectStore
-from lead_order_vault import envelope
+from lead_order_vault import envelope, trust
 from lead_order_vault.vault import make_handler, UpstreamResponse
 from scripts.run_locked_collection import main as run_main
 from tests.lab_arena.collection_judge_test import PROMPT
@@ -250,6 +251,28 @@ def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key, *, expire
         with pytest.raises(Exception,match="usable 700, required 1000"):
             work.result(timeout=8)
     p.sql("UPDATE collection_provider_credit SET observed_at=clock_timestamp(),key_room=NULL WHERE key_id=%s",(reserve_key,),owner=True)
+
+
+def _assert_private_originals(p, objects, batch, job_id, identity, expected):
+    """Check the raw POSTs against independent reservations, ledger hashes and vault signatures."""
+    journal = WorkflowJournal(objects, batch, job_id)
+    originals = p.sql("""
+        SELECT jsonb_agg(jsonb_build_array(c.request_id,c.request_hash,c.provider,r.response_hash,d.receipt))
+        FROM public.collection_calls c
+        JOIN public.collection_call_receipts r USING(job_id,request_id)
+        JOIN public.collection_vault_dispatches d USING(job_id,request_id)
+        WHERE c.job_id=%s AND c.request_id LIKE 'generate-research-%%' AND r.http_status=200
+    """, (job_id,), owner=True)
+    assert originals
+    if expected:
+        assert sorted(row[2] for row in originals) == ["deepline", "openrouter", "openrouter"]
+    for request_id, request_hash, provider, response_hash, receipt in originals:
+        original = journal.read_research_response(request_id, request_hash)
+        assert original["vault_receipt"] == receipt
+        signed = trust.verify_signed(identity, receipt)
+        assert signed["request_sha256"] == request_hash
+        assert signed["response_sha256"] == original["response_sha256"] == response_hash
+        assert original["provider"] == provider and original["verified"] is False
 
 
 @pytest.mark.parametrize("rate", [13000, 15000])
@@ -875,6 +898,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert run() == 1
             jobs = p.rpc("batch_jobs", spec.batch_id)
             assert len(jobs) == 1
+            _assert_private_originals(p, objects, spec.batch_id, jobs[0]["job_id"], vault.identity(), expected)
             out = tmp_path / f"research-{count}.zip"
             personal = intake.CollectionIntake(database, None, "live").statement(model_payer.ss58_address)
             personal_job, = (j for j in personal["jobs"] if j["job_id"] == jobs[0]["job_id"])

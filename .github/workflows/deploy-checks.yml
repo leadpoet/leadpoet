@@ -210,6 +210,8 @@ jobs:
             exit
           fi
           if [ "$job" -lt "$SHARED_JOBS" ]; then
+            # Exclusive scale tests need disk for their large ledgers and spills.
+            export CI_POSTGRES_TMPFS=1
             partitions=$(for k in $(seq 0 $((PARTITIONS_PER_JOB - 1))); do echo $((k * SHARED_JOBS + job)); done)
           else
             partitions=$((SHARED_JOBS * PARTITIONS_PER_JOB + job - SHARED_JOBS))

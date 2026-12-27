@@ -29,8 +29,12 @@ def test_unsynced_initdb_uses_a_fresh_directory_and_cleans_up_on_failure(monkeyp
 
 
 @pytest.mark.parametrize("in_ci", [True, False])
-def test_disposable_storage_and_failed_start_on_actions(monkeypatch, in_ci):
+@pytest.mark.parametrize("shared", [True, False])
+def test_disposable_storage_and_failed_start_on_actions(monkeypatch, in_ci, shared):
     monkeypatch.setenv("GITHUB_ACTIONS", "true" if in_ci else "false")
+    monkeypatch.delenv("CI_POSTGRES_TMPFS", raising=False)
+    if shared:
+        monkeypatch.setenv("CI_POSTGRES_TMPFS", "1")
     monkeypatch.setattr(docker_pg, "DOCKER", "docker")
     monkeypatch.setattr(docker_pg, "_free_port", lambda: 15432)
     monkeypatch.setattr(docker_pg.pytest, "importorskip", lambda name: object())
@@ -47,7 +51,7 @@ def test_disposable_storage_and_failed_start_on_actions(monkeypatch, in_ci):
     command, = commands
     assert command[-1] == "postgres:17"
     assert "127.0.0.1:15432:5432" in command
-    if in_ci:
-        assert command[command.index("--tmpfs") + 1] == "/var/lib/postgresql/data:rw,size=1g"
+    if in_ci and shared:
+        assert command[command.index("--tmpfs") + 1] == "/var/lib/postgresql/data:rw,size=2g"
     else:
         assert "--tmpfs" not in command

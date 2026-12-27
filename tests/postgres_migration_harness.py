@@ -36,9 +36,10 @@ def _database_with_migrations(migrations, *, setup_sql="", image="postgres:15", 
     psycopg2 = pytest.importorskip("psycopg2")
     port = _free_port()
     container = "migration-contract-%s" % uuid4().hex[:12]
-    # Each CI database lives for one test. Keep its WAL and data in memory
-    # while exercising the same PostgreSQL image, roles and TCP login.
     in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+    # Only shared jobs opt in. Four 2 GiB mounts leave half the runner's RAM
+    # for PostgreSQL processes, pytest and the OS even at the limit.
+    in_memory = in_ci and os.environ.get("CI_POSTGRES_TMPFS") == "1"
     started = False
     try:
         result = subprocess.run(
@@ -49,7 +50,7 @@ def _database_with_migrations(migrations, *, setup_sql="", image="postgres:15", 
                 "--detach",
                 "--name",
                 container,
-                *(["--tmpfs", "/var/lib/postgresql/data:rw,size=1g"] if in_ci else []),
+                *(["--tmpfs", "/var/lib/postgresql/data:rw,size=2g"] if in_memory else []),
                 *(["--network", network, "--network-alias", "database"] if network else []),
                 "--env",
                 "POSTGRES_PASSWORD=postgres",

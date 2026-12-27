@@ -7,3 +7,9 @@ docs/tool-market-terms.md -text
 # Migration checks compare working files with the exact committed bytes.
 scripts/*.sql text eol=lf
 scripts/*.sql.template text eol=lf
+# Frozen inputs are hashed as committed. Older CRLF copies need a fresh checkout.
+lab_arena/base_skill_*_pins.json text eol=lf
+lab_arena/p_panel_*.json text eol=lf
+lab_arena/p_panel_*.py text eol=lf
+qualification/scoring/**/*.py text eol=lf
+tests/fixtures/**/*.py.txt text eol=lf

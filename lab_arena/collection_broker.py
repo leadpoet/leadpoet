@@ -680,7 +680,7 @@ class CollectionBroker:
                 self._save_call_evidence(
                     request_id, provider, content, reply, generation, secret,
                     started_ms if scoped is None else scoped.post_started_ms, ended_ms, outcome, cost,
-                    vault_receipt=getattr(scoped, "receipt", None) if research else None,
+                    vault_receipt=getattr(scoped, "receipt", None),
                 )
             except Exception:
                 # A storage outage must still allow the original receipt and privacy checks.
@@ -738,6 +738,7 @@ class CollectionBroker:
         raw_capture_failed = self._capture_raw(provider, request_id, response.status, response.body)
         ended_ms = time.time_ns() // 1_000_000 if openrouter_post or research else None
         upstream_id = cost = None
+        parsed = False
         try:
             body = _response_document(response.body, openrouter_post)
             if openrouter_post:
@@ -749,23 +750,29 @@ class CollectionBroker:
             else:
                 upstream_id = broker.deepline_response_receipt_id(body, response.headers)
                 cost = deepline_cost_microusd(response.body, response_status=response.status)
+            parsed = True
         finally:
             # Even a bill that fails to parse has an original. Preserve it before
             # diagnostics, identity checks, network readback or receipt I/O.
-            if research or (openrouter_post and response.status != 200):
+            if research or (openrouter_post and (response.status != 200 or not parsed)):
                 generation = upstream_id if upstream_id and secret not in upstream_id else None
-                outcome = "research_response" if response.status == 200 else "http_error"
+                outcome = "research_response" if research else "unverified_response"
+                if response.status != 200:
+                    outcome = "http_error"
                 raw_capture_failed = capture_failed(response, generation, outcome, ended_ms, cost) or raw_capture_failed
         contains_credential = broker._response_contains_credential(response, secret)
-        judge_pending = False
+        awaiting_cost = False
         if openrouter_post:
             outcome = "withheld" if contains_credential or response.internal_provenance is not None else "response"
             record_post(ended_ms, response.status, outcome, body=body, headers=response.headers)
             if cost is None and upstream_id is not None:
-                if provider == "judge" and response.status == 200:
-                    # The lookup can itself be interrupted. Keep the unpriced POST first.
-                    judge_pending = True
-                    raw_capture_failed = capture_failed(response, upstream_id, "awaiting_cost", ended_ms)
+                if not research and response.status == 200:
+                    # A readback can be interrupted. Research and HTTP errors
+                    # already have a private original before this point.
+                    awaiting_cost = True
+                    # Preserve the existing private outcome names for each reader.
+                    pending = "awaiting_cost" if provider == "judge" else "unverified_response"
+                    raw_capture_failed = capture_failed(response, upstream_id, pending, ended_ms)
                 # Read back the exact original generation through the same account. No second paid POST.
                 try:
                     lookup = transport.send(
@@ -847,7 +854,7 @@ class CollectionBroker:
                 exchange_error = True
         if (openrouter_post and not research and response.status == 200 and not exchange_saved
                 and (identity_mismatch or contains_credential or cost is None or exchange_error)):
-            if not judge_pending:
+            if not awaiting_cost:
                 raw_capture_failed = capture_failed(response, upstream_id, "unverified_response", ended_ms)
         elif provider == "judge" and response.status == 200:
             # A billed reply can still be truncated or fail verdict parsing. Keep

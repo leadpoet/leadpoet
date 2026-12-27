@@ -158,8 +158,12 @@ def test_valid_provider_response_is_durable_before_billing_write_fails():
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-@pytest.mark.parametrize("request_id", ["generate-2", "generate-research-0"])
-def test_vault_signature_survives_receipt_outage_without_entering_transcript(monkeypatch, tmp_path, wrapped, request_id):
+@pytest.mark.parametrize(("request_id", "unpriced"), [
+    ("generate-2", False), ("generate-research-0", False), ("generate-2", True),
+])
+def test_vault_signature_survives_receipt_outage_without_entering_transcript(
+    monkeypatch, tmp_path, wrapped, request_id, unpriced
+):
     import re
     from lab_arena import collection_vault
     from lab_arena.collection_generation import GenerationCapture
@@ -176,26 +180,40 @@ def test_vault_signature_survives_receipt_outage_without_entering_transcript(mon
     if request_id == "generate-2":
         meter.record_exchange = capture.exchange
     meter.intake = SimpleNamespace(credential=lambda *_: "lov1.fixture")
+    reply = response()
+    if unpriced:
+        document = json.loads(reply.body)
+        del document["usage"]["cost"]
+        reply = ProviderResponse(200, {}, encoded(document))
     signed = {"signature": "fixture-signature", "document": {
         "outcome": "response", "standing_job": "run", "standing_request": request_id,
         "provider": "openrouter", "response_status": 200,
-        "response_sha256": hashlib.sha256(response().body).hexdigest(),
+        "response_sha256": hashlib.sha256(reply.body).hexdigest(),
     }}
 
     def transport(scoped):
         def send(**kwargs):
+            if kwargs["method"] == "GET":
+                events.append("readback")
+                pending = journal.read_interrupted_call(request_id, db.reservation["p_hash"])
+                assert pending["vault_receipt"] == signed and pending["outcome"] == "unverified_response"
+                assert base64.b64decode(pending["body_b64"]) == reply.body
+                assert "lov1.fixture" not in json.dumps(pending)
+                data = {"id": "gen-exact-capture-test", "total_cost": "0.003183"}
+                return ProviderResponse(200, {}, encoded({"data": data}))
             signed["document"]["request_sha256"] = hashlib.sha256(kwargs["body"]).hexdigest()
             scoped.receipt = signed
             events.append("post")
             if wrapped:
-                return response()  # A transport wrapper can expose just the provider fields.
-            return VaultResponse(status=200, headers={}, body=response().body, vault_receipt=signed)
+                return reply  # A transport wrapper can expose just the provider fields.
+            return VaultResponse(status=200, headers={}, body=reply.body, vault_receipt=signed)
         return SimpleNamespace(send=send)
 
     def rpc(name, params):
         if name == "collection_reserve_call_v1":
             return db.rpc(name, params)
         assert name == "collection_record_vault_call_v1" and params["p_receipt"] == signed
+        assert params["p_cost"] == 3183
         events.append("receipt")
         raise RuntimeError("simulated database outage")
 
@@ -204,7 +222,7 @@ def test_vault_signature_survives_receipt_outage_without_entering_transcript(mon
     monkeypatch.setattr(collection_vault, "VaultTransport", transport)
     with pytest.raises(RuntimeError, match="simulated database outage"):
         call(meter, request_id)
-    assert events == ["reserve", "post", "receipt"]
+    assert events == (["reserve", "post", "readback", "receipt"] if unpriced else ["reserve", "post", "receipt"])
 
     if request_id != "generate-2":
         assert list(tmp_path.rglob("saved/research-response-*.json"))
@@ -226,7 +244,7 @@ def test_vault_signature_survives_receipt_outage_without_entering_transcript(mon
 
     wire = read("wire-generate-2")
     assert wire["request_sha256"] == db.reservation["p_hash"]
-    assert wire["body_utf8"].encode() == response().body
+    assert wire["body_utf8"].encode() == reply.body
     assert wire.get("vault_receipt") == signed
     assert "fixture-signature" not in json.dumps(read("provider-0002"))
     assert "lov1.fixture" not in json.dumps(wire)
@@ -350,6 +368,91 @@ def test_research_capture_failure_does_not_skip_billing_or_resend(tmp_path, monk
         call(meter, "generate-research-2")
     assert events == ["reserve", "unavailable", "receipt", "usage"]
     assert db.receipt["p_cost"] == 3183
+
+
+@pytest.mark.parametrize("provider", ["openrouter", "judge"])
+def test_invalid_bill_keeps_private_unverified_reply(tmp_path, provider):
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    meter.judge_key = "fixture-judge"
+    meter.record_exchange = lambda *_a, **_kw: pytest.fail("unverified exchange")
+    reply = json.loads(response().body)
+    reply["usage"]["cost"] = "1e1000000"
+    original = encoded(reply)
+    rid = "generate-2" if provider == "openrouter" else "review"
+
+    def send(**request):
+        db.events.append(request["method"])
+        return ProviderResponse(200, {}, original)
+
+    meter.transport.send = send
+    with pytest.raises(ArithmeticError):
+        if provider == "openrouter":
+            call(meter, rid)
+        else:
+            meter._call(rid, provider, "https://offline.invalid", b"{}", 10_000, model=MODEL)
+    assert db.events == ["reserve", "POST"]
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    saved = journal.read_interrupted_call(rid, db.reservation["p_hash"])
+    assert saved["outcome"] == "unverified_response" and saved["complete"] is False
+    assert "cost_microusd" not in saved
+    assert base64.b64decode(saved["body_b64"]) == original
+    assert not list(tmp_path.rglob("judge-response-*.json"))
+
+
+@pytest.mark.parametrize("result", ["resolved", "unresolved", "interrupted", "archive_failure"])
+def test_generator_original_is_durable_before_cost_readback(tmp_path, result):
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    reply = json.loads(response().body)
+    del reply["usage"]["cost"]
+    original = encoded(reply)
+    pending = []
+    if result == "archive_failure":
+        def unavailable(*args, **kwargs):
+            db.events.append("archive")
+            raise OSError("private store down")
+
+        meter._save_call_evidence = unavailable
+
+    def send(**request):
+        db.events.append(request["method"])
+        if request["method"] == "POST":
+            return ProviderResponse(200, {}, original)
+        if result != "archive_failure":
+            doc = journal.read_interrupted_call("generate-2", db.reservation["p_hash"])
+            assert doc["outcome"] == "unverified_response" and doc["complete"] is False
+            assert "cost_microusd" not in doc
+            assert base64.b64decode(doc["body_b64"]) == original
+            pending.append(doc)
+        if result == "interrupted":
+            raise KeyboardInterrupt
+        if result == "unresolved":
+            raise ProviderTransportError("price unavailable")
+        return ProviderResponse(200, {}, encoded({"data": {"id": reply["id"], "total_cost": "0.003183"}}))
+
+    meter.transport.send = send
+    if result == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            call(meter)
+        assert db.events == ["reserve", "POST", "GET"]
+    elif result == "archive_failure":
+        with pytest.raises(RawCaptureError, match="capture failed"):
+            call(meter)
+        assert db.events == ["reserve", "POST", "archive", "GET", "receipt", "usage"]
+        assert db.receipt["p_cost"] == 3183
+        return
+    else:
+        if result == "resolved":
+            assert call(meter) == reply
+            assert db.receipt["p_cost"] == 3183
+        else:
+            with pytest.raises(CollectionCallError, match="unavailable or unverified"):
+                call(meter)
+            assert db.receipt["p_cost"] is None
+        assert db.events == ["reserve", "POST", "GET", "receipt", "usage"]
+    assert pending == [journal.read_interrupted_call("generate-2", db.reservation["p_hash"])]
 
 
 def test_research_post_survives_an_interrupted_price_lookup(tmp_path):

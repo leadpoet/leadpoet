@@ -246,6 +246,8 @@ class ResearchJournal:
         self.grant, self.job, self.objects = grant, job, objects
         self.hashes = []
         self.unindexed_frame = None
+        self.unsaved_frame = None
+        self.completion_attempted = False
         self.complete = True
         self.last_agent_id = -1
         self.bytes = 0
@@ -278,9 +280,15 @@ class ResearchJournal:
                 original["action_sequence"] = sequence
         finally:
             store = WorkflowJournal(self.objects, self.job["batch_id"], self.job["job_id"])
-            self.unindexed_frame = store.save(
-                kind, {"frame": original, "frame_sha256": frame_sha256, "redactions": redactions}
-            )
+            # Keep the sanitized copy only until the object verifies. From then
+            # until the event verifies, recovery can use its exact reference.
+            self.unsaved_frame = {"frame": original, "frame_sha256": frame_sha256, "redactions": redactions}
+
+            def verified(ref):
+                self.unindexed_frame = ref
+                self.unsaved_frame = None
+
+            store.save(kind, self.unsaved_frame, on_verified=verified)
             self.append("gateway_frame", sequence, {"frame_ref": self.unindexed_frame})
             self.unindexed_frame = None
         return sequence
@@ -359,6 +367,7 @@ class ResearchJournal:
         }
         raw = contracts.canonical_json(doc).encode()
         key = f"collection/{self.job['batch_id']}/{self.job['job_id']}/research-events/index.json"
+        self.completion_attempted = status == "completed"
         self.objects.put(key, raw)
         if self.objects.get_bounded(key, len(raw)) != raw:
             raise ValueError("research journal index upload did not verify")
@@ -368,7 +377,9 @@ class ResearchJournal:
         """Try both independent recovery writes even when the index cannot be sealed."""
         self.complete = False
         try:
-            self.finish("interrupted", cause=cause)
+            # A lost acknowledgment does not prove the completed index is absent.
+            if not self.completion_attempted:
+                self.finish("interrupted", cause=cause)
         finally:
             self.save_interruption(cause=cause, trace=trace, raw_responses=raw_responses)
 
@@ -379,23 +390,26 @@ class ResearchJournal:
         calls = []
         redacted = False
         if trace:
-            wire, redactions = training_capture.sanitize_training_value(
+            records = [
                 {
-                    "provider_calls": [
-                        {
-                            "action_sequence": seq,
-                            "operation_id": x["op"],
-                            "request": {"outbound": {"body": x["request"]}},
-                            "response": x["response"],
-                        }
-                        for seq, x in sorted(trace.items())
-                    ]
-                },
-                aggregate_parts=True,
-            )
-            redacted = bool(redactions)
-            if not redacted:
-                calls = wire["provider_calls"]
+                    "action_sequence": seq,
+                    "operation_id": x["op"],
+                    "request": {"outbound": {"body": x["request"]}},
+                    "response": x["response"],
+                }
+                for seq, x in sorted(trace.items())
+            ]
+            try:
+                wire, redactions = training_capture.sanitize_training_value(
+                    {"provider_calls": records}, aggregate_parts=True
+                )
+            except training_capture.CaptureError:
+                # The individual private originals are independent of this projection.
+                redacted = True
+            else:
+                redacted = bool(redactions)
+                if not redacted:
+                    calls = wire["provider_calls"]
         payload = {
             "schema": "collection.research-interruption.v1",
             "batch_id": self.job["batch_id"],
@@ -412,6 +426,8 @@ class ResearchJournal:
         if self.unindexed_frame is not None:
             # The private frame verified but its journal event did not.
             payload["unindexed_frame"] = self.unindexed_frame
+        elif self.unsaved_frame is not None:
+            payload["unsaved_frame"] = self.unsaved_frame
         if raw_responses is not None:
             # Hashes of raw provider replies kept in the private store, including refused ones.
             payload["raw_responses"] = raw_responses

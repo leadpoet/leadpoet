@@ -503,6 +503,23 @@ def test_unscannable_frame_keeps_a_private_digest_without_dispatch(tmp_path):
     assert all(b"private-unscannable-fixture" not in f.read_bytes() for f in base.rglob("*.json"))
 
 
+def test_interruption_keeps_safe_index_when_trace_cannot_be_scanned(tmp_path):
+    j, case, grant, objects = remote_case(tmp_path)
+    journal = grant.bind(j, case, objects)
+    journal.append("gateway_input", None, {"case_ref": case["reference"]})
+    body = "private-unscannable-response"
+    for _ in range(65):
+        body = [body]
+    trace = {0: {"op": "openrouter.chat", "request": {}, "response": body}}
+    journal.interrupt(cause="KeyboardInterrupt", trace=trace)
+    base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
+    ptr = json.loads((base / "saved/research-interruption.json").read_text())
+    doc = json.loads((tmp_path / ptr["key"]).read_text())
+    assert doc["privacy_redacted"] and not doc["complete"] and not doc["provider_calls"]
+    assert doc["event_hashes"] == journal.hashes and doc["cause"] == "KeyboardInterrupt"
+    assert all(b"private-unscannable-response" not in f.read_bytes() for f in base.rglob("*.json"))
+
+
 @pytest.mark.parametrize("failed_write", ["00001.json", "index.json"])
 def test_frame_survives_event_or_index_outage(tmp_path, monkeypatch, failed_write):
     j, case, grant, objects = remote_case(tmp_path)
@@ -541,7 +558,59 @@ def test_frame_survives_event_or_index_outage(tmp_path, monkeypatch, failed_writ
         assert event["data"]["frame_ref"] == frame
 
 
-def test_interrupted_remote_research_persists_event_index_and_recovery_pointer(tmp_path):
+@pytest.mark.parametrize("target", ["artifact", "pointer"])
+@pytest.mark.parametrize("failure", ["upload", "readback"])
+def test_frame_survives_storage_fault_before_its_event(tmp_path, monkeypatch, target, failure):
+    from lab_arena.collection_workflow import read_artifact
+
+    j, case, grant, objects = remote_case(tmp_path)
+    frame = {"action_sequence": 0, "parameters": {"authorization": "fixture-secret", "invalid": "kept"}}
+    stream = io.BytesIO()
+    research.send(stream, {"type": "provider", "frame": frame})
+    stream.seek(0)
+
+    @contextmanager
+    def channel(_):
+        yield stream, io.BytesIO()
+
+    method = "put" if failure == "upload" else "get_bounded"
+    original = getattr(objects, method)
+    kind = "research-frame-00001"
+
+    def broken(key, arg):
+        selected = key.endswith(f"/saved/{kind}.json") if target == "pointer" else f"/{kind}-" in key
+        if selected:
+            if failure == "upload":
+                raise OSError("storage unavailable")
+            return b"corrupt"
+        return original(key, arg)
+
+    monkeypatch.setattr(objects, method, broken)
+    run = research.RemoteResearch(channel, lambda _: case, lambda *_: pytest.fail("graded"),
+                                  grant=grant, objects=objects)
+    error = OSError if failure == "upload" else (ValueError if target == "pointer" else RuntimeError)
+    with pytest.raises(error):
+        run(j, SimpleNamespace(job=j, model_call=lambda *_a, **_kw: pytest.fail("dispatched")))
+    base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
+    ptr = json.loads((base / "saved/research-interruption.json").read_text())
+    recovery = read_artifact(objects, j["batch_id"], j["job_id"], "research-interruption", ptr, 65536)
+    assert not recovery["complete"] and not recovery["provider_calls"]
+    assert len(recovery["event_hashes"]) == 1 and recovery["cause"] == error.__name__
+    assert not (base / "research-events/00001.json").exists()
+    if target == "pointer":
+        saved = read_artifact(objects, j["batch_id"], j["job_id"], kind, recovery["unindexed_frame"], 65536)
+        assert "unsaved_frame" not in recovery
+    else:
+        assert "unindexed_frame" not in recovery
+        saved = recovery["unsaved_frame"]
+    assert saved["frame_sha256"] == contracts.hash_bytes(research.encode(frame))
+    assert saved["redactions"] == ["credential"]
+    assert saved["frame"]["parameters"]["invalid"] == "kept"
+    assert all(b"fixture-secret" not in f.read_bytes() for f in base.rglob("*.json"))
+
+
+@pytest.mark.parametrize("stop", [ValueError, KeyboardInterrupt, SystemExit])
+def test_interrupted_remote_research_persists_event_index_and_recovery_pointer(tmp_path, monkeypatch, stop):
     j, c, grant, objects = remote_case(tmp_path)
     source = io.BytesIO()
     research.send(
@@ -559,6 +628,15 @@ def test_interrupted_remote_research_persists_event_index_and_recovery_pointer(t
     # Truncate stream without research_result to simulate mid-run worker crash after a paid turn.
     source.seek(0)
     upstream = io.BytesIO()
+    if stop is not ValueError:
+        receive = research.receive
+
+        def interrupted(reader):
+            if reader.tell():
+                raise stop(93)
+            return receive(reader)
+
+        monkeypatch.setattr(research, "receive", interrupted)
 
     @contextmanager
     def channel(_):
@@ -585,25 +663,26 @@ def test_interrupted_remote_research_persists_event_index_and_recovery_pointer(t
         grant=grant,
         objects=objects,
     )
-    with pytest.raises(ValueError, match="missing or oversized research frame"):
+    with pytest.raises(stop, match="missing or oversized research frame" if stop is ValueError else "93"):
         run(j, SimpleNamespace(job=j, model_call=fetch))
 
     base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
     idx_doc = json.loads((base / "research-events" / "index.json").read_text())
     assert idx_doc["status"] == "interrupted"
-    assert idx_doc["cause"] == "ValueError"
+    assert idx_doc["cause"] == stop.__name__
     assert idx_doc["complete"] is False
     assert len(idx_doc["event_hashes"]) == 4  # input, original frame, admitted request, result
 
     ptr_doc = json.loads((base / "saved" / "research-interruption.json").read_text())
     interruption_doc = json.loads((tmp_path / ptr_doc["key"]).read_text())
-    assert interruption_doc["cause"] == "ValueError"
+    assert interruption_doc["cause"] == stop.__name__
     assert interruption_doc["event_hashes"] == idx_doc["event_hashes"]
     assert len(interruption_doc["provider_calls"]) == 1
     assert interruption_doc["provider_calls"][0]["action_sequence"] == 0
 
 
-def test_comparison_worker_keeps_interruption_when_index_upload_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stop", [TimeoutError, KeyboardInterrupt, SystemExit])
+def test_comparison_worker_keeps_interruption_when_index_upload_fails(tmp_path, monkeypatch, stop):
     from lab_arena import collection_judge as judge, collection_worker
     from lab_arena.service import LocalObjectStore
     from tests.lab_arena.collection_judge_test import PROMPT
@@ -616,12 +695,13 @@ def test_comparison_worker_keeps_interruption_when_index_upload_fails(tmp_path, 
 
     def interrupted(*args, record, **kwargs):
         record({"index": 0, "data": "partial"})
-        raise TimeoutError("worker stopped")
+        raise stop("worker stopped")
 
     monkeypatch.setattr(collection_worker, "play_workflow", interrupted)
     j = dict(job(), scenario_id="P7-s1", mode="pilot")
     policy = judge.BatchPolicy(j["batch_id"], "fixed", judge.digest(PROMPT), pilot=True)
-    with pytest.raises(OSError, match="index unavailable"):
+    expected = OSError if stop is TimeoutError else stop
+    with pytest.raises(expected, match="index unavailable" if expected is OSError else "worker stopped"):
         collection_worker.process_job(
             job=j, assignment={"run_id": j["job_id"]}, policy=policy, prompt=PROMPT,
             intake=None, broker=None, objects=FailedIndex(tmp_path), sources=(None, None), epoch=lambda: 1,
@@ -629,11 +709,58 @@ def test_comparison_worker_keeps_interruption_when_index_upload_fails(tmp_path, 
     base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
     ptr = json.loads((base / "saved/interruption.json").read_text())
     saved = json.loads((tmp_path / ptr["key"]).read_text())
-    assert saved == {"cause": "TimeoutError", "job_id": j["job_id"],
+    assert saved == {"cause": stop.__name__, "job_id": j["job_id"],
                      "events": [contracts.hash_bytes((base / "events/00000.json").read_bytes())]}
 
 
-def test_process_job_research_interruption_and_pre_judge_recovery_pointers(tmp_path):
+@pytest.mark.parametrize("failure", ["upload", "acknowledgment", "readback"])
+def test_completed_index_fault_keeps_event_pointer_without_replacing_index(tmp_path, monkeypatch, failure):
+    from lab_arena import collection_judge as judge, collection_worker
+    from lab_arena.service import LocalObjectStore
+    from tests.lab_arena.collection_judge_test import PROMPT
+
+    attempts = []
+
+    class FailedCompletion(LocalObjectStore):
+        def put(self, key, value):
+            if key.endswith("/events/index.json"):
+                attempts.append(json.loads(value)["status"])
+                if failure == "upload":
+                    raise OSError("index unavailable")
+            super().put(key, value)
+            if key.endswith("/events/index.json") and failure == "acknowledgment":
+                raise KeyboardInterrupt
+
+        def get_bounded(self, key, limit):
+            if key.endswith("/events/index.json") and failure == "readback":
+                return b"corrupt"
+            return super().get_bounded(key, limit)
+
+    def finished(*args, record, **kwargs):
+        record({"index": 0, "kind": "finish"})
+        return {}, {}
+
+    monkeypatch.setattr(collection_worker, "play_workflow", finished)
+    j = dict(job(), scenario_id="P7-s1", mode="pilot")
+    policy = judge.BatchPolicy(j["batch_id"], "fixed", judge.digest(PROMPT), pilot=True)
+    error = {"upload": OSError, "acknowledgment": KeyboardInterrupt, "readback": ValueError}[failure]
+    with pytest.raises(error):
+        collection_worker.process_job(
+            job=j, assignment={"run_id": j["job_id"]}, policy=policy, prompt=PROMPT,
+            intake=None, broker=None, objects=FailedCompletion(tmp_path), sources=(None, None), epoch=lambda: 1,
+        )
+    base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
+    ptr = json.loads((base / "saved/interruption.json").read_text())
+    saved = json.loads((tmp_path / ptr["key"]).read_text())
+    assert saved == {"cause": error.__name__, "job_id": j["job_id"],
+                     "events": [contracts.hash_bytes((base / "events/00000.json").read_bytes())]}
+    assert attempts == ["completed"]
+    if failure != "upload":
+        assert json.loads((base / "events/index.json").read_text())["status"] == "completed"
+
+
+@pytest.mark.parametrize("stop", [TimeoutError, KeyboardInterrupt, SystemExit])
+def test_process_job_research_interruption_and_pre_judge_recovery_pointers(tmp_path, stop):
     from lab_arena import collection_judge as judge
     from lab_arena.collection_worker import process_job
     from lab_arena.service import LocalObjectStore
@@ -645,9 +772,9 @@ def test_process_job_research_interruption_and_pre_judge_recovery_pointers(tmp_p
     assignment = {"run_id": j["job_id"]}
 
     def failing_research(_job, _broker):
-        raise TimeoutError("worker timed out")
+        raise stop("worker timed out")
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(stop, match="worker timed out"):
         process_job(
             job=j,
             assignment=assignment,
@@ -664,7 +791,7 @@ def test_process_job_research_interruption_and_pre_judge_recovery_pointers(tmp_p
     base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
     err_ptr = json.loads((base / "saved" / "interruption.json").read_text())
     err_doc = json.loads((tmp_path / err_ptr["key"]).read_text())
-    assert err_doc == {"cause": "TimeoutError", "job_id": j["job_id"], "scenario_id": j["scenario_id"]}
+    assert err_doc == {"cause": stop.__name__, "job_id": j["job_id"], "scenario_id": j["scenario_id"]}
 
     # Now succeed in `research(...)` and fail in `judge`, proving `saved/generator.json` preserves the trajectory.
     j2 = dict(j, job_id=str(uuid.uuid4()))

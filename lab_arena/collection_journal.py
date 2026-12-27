@@ -238,6 +238,21 @@ def ordered_reads(objects, read, items):
         yield from results
 
 
+@contextmanager
+def record_interruption(save):
+    """Preserve the attempt on trapped shutdown without turning a stop into a retryable error."""
+    try:
+        yield
+    except (Exception, KeyboardInterrupt, SystemExit) as exc:
+        try:
+            save(type(exc).__name__)
+        except Exception as write_error:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise exc from write_error
+            raise
+        raise
+
+
 class WorkflowJournal:
     def __init__(self, objects, batch, run_id):
         if not all(
@@ -250,11 +265,14 @@ class WorkflowJournal:
         self.path = f"collection/{batch}/{run_id}/events/"
         self.hashes = []
 
-    def save(self, kind, value):
+    def save(self, kind, value, *, on_verified=None):
         """Publish a private recovery pointer before later grading or billing steps."""
         from lab_arena.collection_workflow import store_artifact
 
         ref = store_artifact(self.objects, self.batch, self.run_id, kind, value)
+        if on_verified is not None:
+            # A later pointer outage must not orphan a verified private object.
+            on_verified(ref)
         data = judge._json(ref).encode()
         key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
         self.objects.put(key, data)

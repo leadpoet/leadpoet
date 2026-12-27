@@ -203,7 +203,7 @@ class Broker:
         if isinstance(reply, CollectionCallError):
             self.raw_response_sink(request_id, 404, NOT_FOUND_RAW)
             raise reply
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
         self.raw_response_sink(request_id, 200, json.dumps(reply[0]).encode())
         return reply
@@ -303,18 +303,44 @@ def test_replies_remain_recoverable_when_the_journal_cannot_be_sealed(block):
         assert json.loads(base64.b64decode(raw["body_b64"])) == REPLIES[step][0]
 
 
-def test_interruption_saves_the_journal_and_recovery_pointer(block):
-    broker = Broker({**REPLIES, "news": RuntimeError("worker stopped")})
+@pytest.mark.parametrize("stop", [RuntimeError, KeyboardInterrupt, SystemExit])
+def test_interruption_saves_the_journal_and_recovery_pointer(block, stop):
+    broker = Broker({**REPLIES, "news": stop("worker stopped")})
     objects = Objects()
     lookup = ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=objects)
     job = job_for(block)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(stop, match="worker stopped"):
         lookup(job, broker)
     index = journal_index(objects, job)
-    assert index["status"] == "interrupted" and index["cause"] == "RuntimeError" and len(index["event_hashes"]) == 4
+    assert index["status"] == "interrupted" and index["cause"] == stop.__name__ and len(index["event_hashes"]) == 4
     pointer = json.loads(objects.data[f"collection/{job['batch_id']}/{job['job_id']}/saved/research-interruption.json"])
     saved = json.loads(objects.data[pointer["key"]])
     assert [c["response"] for c in saved["provider_calls"]] == [PDL_BODY]
+    assert len(broker.sent) == 2 and [r["step"] for r in saved["raw_responses"]] == ["info"]
+
+
+@pytest.mark.parametrize("failed_key", ["saved/evidence-raw-info.json", "research-events/index.json"])
+def test_lookup_recovers_a_verified_reply_after_lost_write_ack(block, failed_key):
+    class LostAck(Objects):
+        def put(self, key, value):
+            assert key not in self.data, "must not replace a possibly committed index"
+            super().put(key, value)
+            if key.endswith(failed_key):
+                raise KeyboardInterrupt
+
+    objects, job, broker = LostAck(), job_for(block), Broker()
+    with pytest.raises(KeyboardInterrupt):
+        ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=objects)(job, broker)
+    root = f"collection/{job['batch_id']}/{job['job_id']}"
+    ptr = json.loads(objects.data[f"{root}/saved/research-interruption.json"])
+    doc = ev.read_artifact(objects, job["batch_id"], job["job_id"], "research-interruption", ptr, 1 << 20)
+    assert not doc["complete"] and doc["cause"] == "KeyboardInterrupt"
+    assert len(doc["raw_responses"]) == len(broker.sent)
+    assert raw_reply(objects, doc["raw_responses"][0]["sha256"])["http_status"] == 200
+    if failed_key.startswith("saved/"):
+        assert len(broker.sent) == 1 and journal_index(objects, job)["status"] == "interrupted"
+    else:
+        assert len(broker.sent) == 4 and journal_index(objects, job)["status"] == "completed"
 
 
 def test_runner_refuses_other_harness_scenario_or_unfunded_jobs(block):

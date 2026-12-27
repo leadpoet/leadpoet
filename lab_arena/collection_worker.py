@@ -58,7 +58,7 @@ def process_job(
     correction_source_job=None,
 ):
     """The journal stores judge bytes separately. Only scores and tags reach the public statement."""
-    from lab_arena.collection_journal import WorkflowJournal
+    from lab_arena.collection_journal import WorkflowJournal, record_interruption
 
     run_id, batch = job["job_id"], job["batch_id"]
     capture = (
@@ -136,9 +136,8 @@ def process_job(
         if is_research:
             if research is None:
                 raise ValueError("missing trusted research runner")
-            try:
-                row, packet = research(job, broker)
-            except Exception as exc:
+
+            def interrupt_research(cause):
                 _save_recovery_pointer(
                     objects,
                     persist,
@@ -148,10 +147,12 @@ def process_job(
                     {
                         "job_id": run_id,
                         "scenario_id": job["scenario_id"],
-                        "cause": type(exc).__name__,
+                        "cause": cause,
                     },
                 )
-                raise
+
+            with record_interruption(interrupt_research):
+                row, packet = research(job, broker)
         else:
             if capture and (
                 getattr(sources[0], "source_revision", None),
@@ -166,7 +167,20 @@ def process_job(
                 if correction_source_job is not None
                 else None
             )
-            try:
+
+            workflow_returned = False
+
+            def interrupt_workflow(cause):
+                try:
+                    # A completed index may have committed despite a lost reply.
+                    if not workflow_returned:
+                        journal.finish("interrupted")
+                finally:
+                    journal.save("interruption", {
+                        "job_id": run_id, "cause": cause, "events": journal.hashes,
+                    })
+
+            with record_interruption(interrupt_workflow):
                 row, packet = play_workflow(
                     *sources,
                     job,
@@ -176,15 +190,8 @@ def process_job(
                     capture_version=capture_version,
                     **({"native_continuation": source} if source else {}),
                 )
-            except Exception as exc:
-                try:
-                    journal.finish("interrupted")
-                finally:
-                    journal.save("interruption", {
-                        "job_id": run_id, "cause": type(exc).__name__, "events": journal.hashes,
-                    })
-                raise
-            journal.finish("completed")
+                workflow_returned = True
+                journal.finish("completed")
         if (
             row["run"] != run_id
             or row["teacher"] != job["model"]

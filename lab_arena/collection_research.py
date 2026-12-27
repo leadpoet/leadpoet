@@ -24,6 +24,7 @@ from lab_arena import (
 )
 from lab_arena.collection_broker import ReservationExceedsBudget
 from lab_arena.collection_generation import visible_reply
+from lab_arena.collection_journal import record_interruption
 from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV, store_artifact
 from lab_arena.public_pages import plain_html_payload, verify_scraped_page
 
@@ -499,11 +500,8 @@ class RemoteResearch:
             )
         journal = self.grant.bind(job, case, self.objects)
         trace = {}
-        try:
+        with record_interruption(lambda cause: journal.interrupt(cause=cause, trace=trace)):
             return self._execute_bound(job, case, broker, journal, trace)
-        except Exception as exc:
-            journal.interrupt(cause=type(exc).__name__, trace=trace)
-            raise
 
     def _execute_bound(self, job, case, broker, journal, trace):
         journal.append(

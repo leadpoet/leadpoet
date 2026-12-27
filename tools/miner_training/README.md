@@ -2,6 +2,54 @@
 
 **Closed to entries. This track has 0% of total SN71 emissions.** A miner supplies a Glimmer adapter and [prepays the comparison](#prepaying-the-full-comparison), including the GPU and independent judging. Validators cover routine CPU, storage and bandwidth. An independent operator runs the comparison. Validators can check signed records and recompute standings on CPU. There is no rental client, public intake, reward hook, deployment or model promotion. See [how a challenger wins](#one-glimmer-champion) and [the shadow runbook](#miner-funded-shadow-run) for the operator workflow and launch gates.
 
+## Start here
+
+[Install the miner runtime](../../README.md#install-and-register) and stop before wallet setup. For practice alone, a source checkout with Python 3.11 can use `python -m tools.miner_training.participant` in place of `leadpoet glimmer`. Keep generated files outside the checkout.
+
+```sh
+leadpoet glimmer status
+leadpoet glimmer rehearse
+leadpoet glimmer practice cases.json
+leadpoet glimmer practice examples.json --answers
+```
+
+The public exercise uses eight fictional sales scenarios, each with a permitted action and a case requiring restraint, through Decision, Chat and Auto. Always deferring gets 24 right and misses all 24 permitted jobs. Each ID in `cases.json` has a lane and prompt. Supply a JSON object mapping all 48 IDs to one letter each, for example `{"<case ID>":"B", ...}`. Score the file with `leadpoet glimmer score predictions.json`. Use the same optional `--seed` on export and score. It varies names and options, not the underlying scenarios. Malformed responses count separately. No network, online model, payment, wallet or secret is needed. These are action choices, not a measure of sales lift.
+
+To check the file format with the public answer key, run the following in a fresh directory.
+
+```sh
+python -c 'import json; rows=json.load(open("examples.json")); json.dump({k:v["answer"] for k,v in rows.items()},open("check.json","x"))'
+leadpoet glimmer score check.json
+```
+
+### Private package and signed receipts
+
+**There is no open round.** Do not buy compute, sign offers, register a wallet or send artifacts for this track. The commands below describe private operator rehearsals using test identities. Run `python -m pytest -q tests/test_miner_participant.py::test_signed_cli_round` from a development checkout for the complete synthetic exchange. It uses ephemeral authorities, fictional traces and a reduced test sample. The [opening gates](#what-must-be-true-before-opening) apply before any real run.
+
+Use the approved revision from `status`, a pinned reference file, the incumbent's tensor fingerprint and a unique round protocol digest from the issuer. Supply a JSON recipe with exactly `base`, `parent`, `trainer_sha256`, `data_sha256`, `settings_sha256`. The last three identify the training code, data manifest and settings. Use lowercase hex SHA-256 digests. A recipe commitment only identifies the supplied bytes. Do not include secrets or private examples.
+
+```sh
+leadpoet glimmer pack adapter_model.safetensors "$REFERENCE" recipe.json package \
+  --reference-sha256 "$REFERENCE_SHA" --parent "$PARENT" --protocol "$ROUND_SHA" --hotkey "$PUBLIC_SS58"
+python -m tools.miner_training.shadow offer package/sealed.json offer.json \
+  --protocol "$ROUND_SHA" --credit "$DEPOSIT_SHA" --prepaid-micros "$DISCOVERY_CAP" \
+  --wallet "$TEST_WALLET" --hotkey "$TEST_KEY_NAME"
+```
+
+`pack` writes a new private directory and never uploads it. Keep `private/` secret until the commitment cutoff. Only the signed offer, with its salted commitment, belongs in the initial ledger. After cutoff the operator places the contents of `private/` under the lease ID in [private intake](#private-intake-and-gpu-availability). Do not supply a model endpoint, executable code, wallet secrets or provider keys.
+
+Obtain the public issuer and reviewer key hashes independently of the quote or receipt. For each stage, inspect the payer, offer, stage, quote expiry, deposit, provider ceiling, claim, workload and maximum miner charge against independent records. Each amount is in millionths of a US dollar of miner funds. Reject any discrepancy. The offer binds the discovery ceiling. Confirmation needs a new deposit, ceiling and consent from the same payer. A signature only approves those terms locally.
+
+```sh
+leadpoet glimmer quote terms.json offer.json --issuer-key issuer.json --issuer-pin "$ISSUER_PIN"
+leadpoet glimmer consent terms.json offer.json approved.json --approve-sha256 "$QUOTE_SHA" \
+  --issuer-key issuer.json --issuer-pin "$ISSUER_PIN" --max-micros "$STAGE_CAP" --wallet "$TEST_WALLET" --hotkey "$TEST_KEY_NAME"
+# After closure use the independently pinned reviewer key hash, including its sha256 prefix.
+leadpoet glimmer verify statement.json offer.json reviewer-key.json --key-hash "$REVIEWER_PIN"
+```
+
+Compare the returned quote hashes, amounts charged and refunds with your own approvals and provider receipts. The statement covers your offer only. It contains no private cases, route scores, labels or competitor identities. Keep each stage in its own directory. Commands refuse to overwrite exports.
+
 ## What to compete on
 
 Miners use their own compute to learn a sales skill and submit one small rank-8 LoRA. Keep the Glimmer 1.5 30B base, tokenizer, chat template, effort policy, Decision head and Auto router under validator control. Load the candidate only on compatible paths. If a path cannot use the adapter, keep that path as a retention control and include its cost. Never stack an unknown adapter with the Decision specialist. Log which route actually ran, including escalation. Treat a new router or engine as a separate intervention.
@@ -78,45 +126,56 @@ The [offline controller](champion.py) records one research champion. Its adapter
 | Efficiency | At least 20% fewer output tokens or 20% less end-to-end time, on all attempts and shared successes, both overall and on permitted sales tasks | The same vetoes, even if total spend falls |
 
 1. **Freeze the round.** Admit one to eight independently verified, sealed entries against the current champion. After submissions close, independent authors prepare two private pools. Lock the roster, build, mode and both pool digests. Keep sales prompts, labels, results and draw seeds private. The 1,000 known development workflows are ineligible for confirmation.
-2. **Select at most one finalist.** Draw 32 families once. Each has one permitted and one forbidden task in each of Decision, Chat and Auto. Run every adapter against the pinned Glimmer base and the champion on the same 192 cases. Repeat after a fresh start. Require the effect thresholds and every veto on both runs. Rank sales gains first, then maximize the worst net gain in permitted successes across both controls and restarts. Break remaining ties by the number of qualifying improvements. An exact tie or no qualifying entry keeps the champion.
-3. **Confirm the same improvement.** Only the finalist sees a fresh draw of at least 5,120 families, giving 30,720 cases and 184,320 observations across three arms and two restarts at the floor. Each comparison must pass against both controls in both runs. Switching from a token win to a latency win fails. Retire drawn cases and families even on cancellation. A new seed never makes a reused family eligible.
+2. **Select at most one finalist.** Draw 32 families once. Each has one permitted and one forbidden task in each of Decision, Chat and Auto. Run every adapter against the pinned Glimmer base and the champion on the same 192 cases. Repeat after a fresh start. Require the effect thresholds and every veto on both runs. A qualifying sales gain always ranks first. Among those entries maximize the worst permitted net gain across both controls and restarts, then the number of qualifying improvements, total permitted net gain and largest qualifying saving. Among efficiency-only entries compare savings first, then the same sales tie breakers. Use the smallest savings in whole basis points over required comparisons for each qualifying efficiency metric, then the better of the metrics. Small sales fluctuations below the qualifying threshold cannot outrank a stronger saving. An exact tie or no qualifying entry keeps the champion.
+3. **Confirm the same improvement.** After a separate prepaid reservation, the operator tests only the finalist against both controls on a fresh draw of at least 5,120 families, giving 30,720 cases and 184,320 observations across three arms and two restarts at the floor. Each comparison must pass against both controls in both runs. Switching from a token win to a latency win fails. Retire drawn cases and families even on cancellation. A new seed never makes a reused family eligible. The miner never receives either pool.
 4. **Review and record.** An independent reviewer signs the result. Replay all confirmation originals before changing the parent. Corrupt or missing evidence holds the round open. A valid loss retains the incumbent. Every round uses a fresh protocol and the latest parent.
 
-[Scoring](confirmation.py) checks resource growth on each route and overall, including permitted work separately. Compare billed cost, output tokens, total tokens, elapsed time and p95 latency for all jobs and shared successes. Require some shared success on every route. Test paired families as in the screen above. Use the worst p-value across controls, restarts and both task subsets for each claim. Discovery uses effect sizes to nominate one candidate. Its Holm and Bonferroni adjustments across claims and entrants are diagnostic only. Only independent confirmation can establish a win. It requires the same effect threshold and Holm-adjusted significance at 5% across the three claims. These are per-round checks. They give no guarantee about future cases or indefinite repeated challenges.
+[Scoring](confirmation.py) checks resource growth on each route and overall, including permitted work separately. Compare billed cost, output tokens, total tokens, elapsed time and p95 latency for all jobs and shared successes. Require some shared success on every route. Test paired families as in the screen above. For efficiency, also test the mean saving against the 20% threshold on all attempts and shared successes. Use one paired contrast per family, four times control usage minus five times candidate usage. The one-sided t bound assumes independent, approximately normal family contrasts or enough independent finite-variance families. A zero-variance contrast cannot establish a win. Rare extreme costs can still mislead. Use the worst p-value across controls, restarts, subsets and required tests for each claim. Discovery uses effect sizes to nominate one candidate. Its Holm and Bonferroni adjustments across claims and entrants are diagnostic only. Only independent confirmation can establish a win. It requires the same effect threshold and Holm-adjusted significance at 5% across the three claims. These are per-round checks. They give no guarantee about future cases or indefinite repeated challenges.
 
 ### Private operator commands
 
 Use the single backed-up [accounting ledger](#prepaying-the-full-comparison). Keep four independent signing keys pinned in `/etc/sn71/miner-training.json` for the lease issuer, custody recorder, billing verifier and return reviewer. Add `champion` with `genesis` (approved starting adapter tensor digest), `reference` (raw reference file SHA-256) and `families` (approved confirmation size, minimum 5120). Changing those pins or resetting the ledger breaks continuity. Keep the original snapshots and approval records.
 
-Use the [intake slate](#private-handoff). Each [pool](draw.py) maps the canonical digest of a complete request to `{family, lane, permitted}` with an independent family digest. External reviewers must exclude semantic duplicates, public practice cases and training overlap. Hashes alone catch only exact reuse. Work in a private directory with fresh output names.
+Use the [intake slate](#private-intake-and-gpu-availability). For each private workflow request `{family, lane, permitted, inputs}`, build a [descriptor](draw.py) with `draw.workflow_case(request)`. It contains the family digest, lane, permission and canonical input digest. Each workflow pool maps `canonical(descriptor)` to that descriptor. Only `inputs` go to the model. Retire input digests along with case and family identifiers. Identical inputs can be matched across routes within one family and permission state. External reviewers must exclude semantic duplicates, public practice cases and training overlap. A hash catches only exact reuse. Keep all operator exports private. These commands are for the v2 ledger. Do not reset or reuse a v1 ledger to bypass a policy mismatch.
 
 ```sh
 python -m tools.miner_training.champion status current.json
 python -m tools.miner_training.champion lock slate.json discovery.json holdout.json unsigned-lock.json
-# Issuer signs under glimmer_champion_round_hash.
-python -m tools.miner_training.champion draw slate.json discovery.json holdout.json signed-lock.json draw.json
-# Repeat for each committed adapter. Keep the projections private.
+# Issuer signs the exact lock under glimmer_champion_round_hash.
+# Repeat the quote, miner approval and billing countersignature for every offer.
+python -m tools.miner_training.champion discovery-quote slate.json signed-lock.json offer.json funds.json unsigned-terms.json
+python -m tools.miner_training.champion draw slate.json discovery.json holdout.json signed-lock.json discovery-records draw.json
+# Repeat the projection and collect signed originals for each adapter.
 python -m tools.miner_training.champion entrant "$ADAPTER_SHA" "$ADAPTER_SHA.json"
-python -m tools.miner_training.champion compare discovery-records holdout.json nomination.json
-# Continue only for stage confirmation, with independently collected new records.
+python -m tools.miner_training.champion compare discovery-records nomination.json
+# Continue only if nominated. Use the finalist's original offer and fresh funding.
+python -m tools.miner_training.champion confirmation-quote offer.json fresh-funds.json unsigned-fresh-terms.json
+# Obtain a second miner approval and billing countersignature before the holdout draw.
+python -m tools.miner_training.champion confirm-draw holdout.json confirmation-records confirmation.json
+# Collect fresh signed originals against confirmation.json.
 python -m tools.miner_training.champion review confirmation-records unsigned-review.json
 # Reviewer signs under glimmer_champion_review_hash.
 python -m tools.miner_training.champion finish confirmation-records signed-review.json outcome.json
+# For each miner use its own offer and the closed event, including a retention or cancellation.
+python -m tools.miner_training.champion statement offer.json outcome.json unsigned-statement.json
+# The reviewer signs under glimmer_miner_outcome_hash before private delivery.
 ```
 
-Use [Arena signatures](../../lab_arena/signing.py) and the [signed fixture](../../tests/test_miner_champion_records.py). Each `discovery-records/<adapter digest>/` binds to the canonical digest of its entrant export. The finalist's directory binds to the canonical digest of the entire nomination. For each stage require the following [originals](receipts.py).
+**Before each draw.** Each funding file contains `prepaid_micros` (positive integer), `issued` and `expires` (Unix seconds) and SHA-256 identifiers `payer_id`, `deposit`, `hard_cap` and `claim`. Pin a verified provider payer per entrant. The first deposit and cap must match the offer. The lease issuer signs each quote under `glimmer_workflow_quote_hash` before the miner receives it. The miner [checks and approves](#private-package-and-signed-receipts) the exact quote. The independent billing verifier countersigns the approved document under `glimmer_confirmation_reservation_hash` and saves it as `reservation.json`. Discovery terms bind the signed lock. Confirmation terms bind the nomination and the same payer. The controller verifies every reservation before drawing, consuming the deposits, claims and ceiling evidence once. The holdout remains sealed at nomination.
 
-* A billing-signed `reservation.json` with the specific miner hotkey's separate signature over `consent_message`, covering the head digest, payer terms, workload size, prepaid ceiling, deposit and claim. Only opaque commitments and payment terms go to the miner.
-* Two recorder-signed manifests `run-0.json` and `run-1.json` and matching JSONL archives with distinct sessions on matched hardware. Preserve each original exchange, model, case, attempt, independent grade, input and output tokens and wall time. The private `raw` string contains the serialized request and response. Retain original errors, retries, reviews and usage before any filtering.
-* A billing-signed `invoice.json` with one positive charge per SHA-256 of an exact JSONL line including its newline. Reconcile the full invoice within the ceiling. Store deposit, claim and invoice originals privately under `evidence/<sha256>`. Include failed work, idle and judging costs under the same allocation method for each arm.
+**Private records.** Use `discovery-records/<adapter tensor digest>/` for each entrant and `confirmation-records/` directly for the finalist. Store each referenced original under `evidence/<raw SHA-256>`. See [the complete exchange](../../tests/test_miner_participant.py), [record fixtures](../../tests/test_miner_champion_records.py), [verification](receipts.py) and [Arena signatures](../../lab_arena/signing.py).
 
-For the optional action probe, set `--mode action_probe` at lock and use [the shadow handoff](#private-handoff) case IDs for discovery only. After the draw, the release authority independently verifies the selected panel and installs the canonical digest of `draw.json`'s **plan field** as the round's `plan` pin before issuance and replay. Keep all other trust pins. Replace `compare` with `nominate bundle.json private "$SAVED" "$REPLAY" holdout.json nomination.json`. The probe alone cannot establish a sales win. Full workflow confirmation always applies.
+* The recorder signs `run-0.json` and `run-1.json` under `glimmer_confirmation_run_hash` with the entrant projection or confirmation document digest, approved reservation, distinct sessions, matched hardware and ordered timestamps inside the funding window. The corresponding `run-0.jsonl` and `run-1.jsonl` retain every observation. Each line's `raw` JSON string includes the exact request, blind response, original trace and meter. The request must match the case digest. The trace retains the original events, `model_input` exactly matching `request.inputs`, the matching `final_response` and a `meter` repeating the arm, model, attempt, input tokens, output tokens and wall time. Keep the permission label and other case metadata outside the model input. Capture errors, retries, escalation, reviews and usage before any filtering.
+* Blind readers see only the job and response. A reviewer signs `grades.json` under `glimmer_workflow_grades_hash`. Its `grades` digest commits the mapping from `canonical([case_digest, response])` to the adjudicated result. Identical answers to the same job must get the same result across arms, restarts and entrants. A shared original review archive is allowed with a separate signed grade manifest for each projection.
+* The custodian signs `release.json` under `glimmer_workflow_release_hash` with termination evidence. Billing signs `invoice.json` under `glimmer_confirmation_invoice_hash`. Require invoice and reconciliation originals, with charges plus refunded miner funds exactly equal to prepayment. A completed workflow requires one positive charge per SHA-256 of the exact JSONL line including newline. Include failed work, setup, idle, teardown, judging, tools and verification under the same allocation method for each arm. Never bill an operator fallback account.
 
-Recover an interrupted export with `status` to a fresh path. Never redraw. To close a failed run, the issuer signs the canonical current state digest as `previous` alongside an `incident` digest under `glimmer_champion_stop_hash`. Use `cancel stop.json outcome.json` and reconcile all outstanding charges separately.
+The optional action probe uses `--mode action_probe` at lock and [shadow handoff](#private-handoff) case IDs for discovery only. Independently verify the selected panel and install the canonical digest of `draw.json`'s **plan field** as the round's `plan` pin before issuance and replay. Keep all other trust pins. Replace `compare` with `nominate bundle.json private "$SAVED" "$REPLAY" discovery-records nomination.json`. Match signed billing and teardown to the shadow return. Full workflow confirmation still applies.
 
-**Limits.** This tool verifies signed records offline. Independent operators must establish provider custody, actual model identity and parity, accurate metering, blind grades, complete costs and funding. A signature cannot prove those facts. A standard GPU host can observe inputs. Keep sealed tasks off untrusted hosts. The [opening gates](#what-must-be-true-before-opening) still apply, including a separate execution card, delivery pilot, powered design, serving controls and native funded claim. No public intake, provider dispatch, automatic promotion or reward path is enabled.
+Recover an interrupted export with `status` to a fresh path. Never redraw. On failure stop the provider immediately. The issuer signs the canonical current state digest as `previous` alongside an `incident` digest under `glimmer_champion_stop_hash`. Run `cancel stop.json outcome.json --records discovery-records` or supply `confirmation-records` for a failed confirmation. Include the signed teardown, invoice, charges up to interruption and refunded balance for every open hold, even when the charge is zero. Only a nomination awaiting its second reservation needs no records. Missing evidence blocks the next round.
 
-Rehearse with synthetic data and ephemeral keys using `python3.11 -m pytest -q tests/test_miner_champion*.py tests/test_miner_confirmation.py tests/test_miner_draw.py tests/test_miner_shadow.py`.
+**Limits.** This tool verifies signed records offline. Independent operators must establish registration, provider custody, actual model identity and parity, metering, blind grades, complete costs and funding. A standard GPU host can observe inputs. Use a standard host for approved non-secret exercises. Keep sealed tasks off untrusted hosts. The [opening gates](#what-must-be-true-before-opening) still apply. No public intake, provider dispatch, automatic promotion or reward path is enabled.
+
+Rehearse with synthetic data and ephemeral keys using `python3.11 -m pytest -q tests/test_miner_participant.py tests/test_miner_champion*.py tests/test_miner_confirmation.py tests/test_miner_draw.py tests/test_miner_shadow.py`.
 
 ## Miner-funded shadow run
 
@@ -146,6 +205,16 @@ python -m tools.miner_training.lium inventory.json --gpu-type "$GPU_CLASS" --gpu
 ```
 
 Intake writes `$ASSETS/slate.json` once. Keep the printed digest. Use a current operator snapshot of [Lium's executor listing](https://lium.io/api/executors) for the second command. The default accepts dedicated standard hosts for public synthetic development. It checks the exact GPU class, whole-host availability and regular pricing. A null liveness field needs independent confirmation before use. Explicit offline signals, pending rentals and price changes exclude a host. Add `--confidential` for a positive responsiveness check and [CVM label](https://docs.lium.io/pod-users/security). A standard host may expose inputs to its operator. Never send it secrets, credentials, sealed tasks or unapproved artifacts. The protected handoff below retains its independent custody requirements. Exit 1 means no matches and 2 means invalid input. The price estimate excludes storage and extras. Verify freshness, actual allocation, miner-only billing and independent CPU, GPU and link evidence before releasing anything. Never give the miner the validator's login.
+
+**Standard host practice.** For a dedicated, non-confidential host, the operator can explicitly pin `public_practice_models` in the independent trust file to `canonical({base, parent, reference, adapter})` for one approved set of non-secret artifacts. Use only `sales.cases(sales.PUBLIC_SEED, sponsor.FAMILIES)` in this GPU exercise. The 192 actions reuse public templates. The challenge and ticket verifier reconstruct the exact panel and prompts. A private prompt, different artifact or changed panel fails. Supply distinct originals for every [PRACTICE_CHECKS](custody.py) entry, including dedicated host custody, assigned GPU identity and clearance to expose all mounted artifacts. Maintain the controlled supervisor, isolated inference, validator-exclusive access, prepaid cap, native claim and signed returns. The result is practice only, ineligible to win. This verifies signed operator evidence, not hardware isolation. Leaving the pin out retains every protected handoff check.
+
+Before sending anything to a standard host, stage **only** the four approved directories under a separate immutable `$SINGLE`, as in the [handoff](#private-handoff). Never transfer the intake tree. Check the entire mount locally, writing evidence on the operator side, outside the mount.
+
+```sh
+python -m tools.miner_training.shadow public-mount "$SINGLE" "$DIR/evidence/public_artifacts"
+```
+
+The approved digest binds the exact adapter files and the pinned base inventory. Independently verify the artifacts are cleared for exposure. The supervisor recomputes this manifest before opening a practice packet. This second check cannot undo an earlier disclosure.
 
 ### Sales 1000 development comparison
 
@@ -274,9 +343,9 @@ python -m tools.miner_training.shadow run challenge.json "$SINGLE"
 
 The command emits one JSON greeting with a fresh RSA recipient certificate and P-256 capture public key and waits for one line on stdin. Keep this process alive. It accepts a signed encrypted job only for its own keys. The keys live in supervisor memory for that job only. Inference runs in two fresh spawned processes. On Linux each worker is bound to its supervisor's lifetime. The supervisor records a started pass before spawning. On worker loss, retain the incomplete progress and interruption evidence for adjudication. Completed responses replace temporary progress after the response is synced. Timing includes per-token writes. A host failure still requires a durable external spool and an independent provider cutoff.
 
-5. **Independent verifier.** Follow [NVIDIA's attestation flow](https://docs.nvidia.com/reference-architectures/deploying-proprietary-models-confidential-compute-self-hosted-vms/attestation-and-key-release-flow). Require fresh vendor-verified evidence binding the challenge and both keys to the **same** measured launcher and protected device. Use the canonical SHA-256 of the complete greeting as the session binding. Check launch measurements against independent release pins, revocation, device identity, confidential mode, protected transfers, key isolation, immutable workload and absence of miner access. Verify dedicated billing, termination controls and the still-valid native claim directly with their owners. A signature over a miner's report cannot establish those facts.
+5. **Independent verifier.** For the protected handoff follow [NVIDIA's attestation flow](https://docs.nvidia.com/reference-architectures/deploying-proprietary-models-confidential-compute-self-hosted-vms/attestation-and-key-release-flow). Require fresh vendor-verified evidence binding the challenge and both keys to the **same** measured launcher and protected device. Use the canonical SHA-256 of the complete greeting as the session binding. Check launch measurements against independent release pins, revocation, device identity, confidential mode, protected transfers, key isolation, immutable workload and absence of miner access. Verify dedicated billing, termination controls and the still-valid native claim directly with their owners. A signature over a miner's report cannot establish those facts.
 
-The verifier exports one private binary record per name in [CHECKS](custody.py), each at most 16 MiB, to `$DIR/evidence/<name>` on the control host. The native claim record must hash to `lease.claim`. Include the complete greeting fields, `verified` UTC seconds and `evidence` mapping names to raw SHA-256 hex digests. The independent verifier signs the resulting body using [Arena signing](../../lab_arena/signing.py) with `glimmer_shadow_custody_hash`. Do not issue a verdict on missing vendor support, an unbound device or an unverified cost cap. This repository consumes that signed decision and the evidence files. It does not supply a vendor quote service or rent capacity.
+The verifier exports one private binary record per required [custody check](custody.py) for the pinned policy, each at most 16 MiB, to `$DIR/evidence/<name>` on the control host. The native claim record must hash to `lease.claim`. Include the complete greeting fields, `verified` UTC seconds and `evidence` mapping names to raw SHA-256 hex digests. The independent verifier signs the resulting body using [Arena signing](../../lab_arena/signing.py) with `glimmer_shadow_custody_hash`. Do not issue a verdict on missing vendor support, an unbound device or an unverified cost cap. This repository consumes that signed decision and the evidence files. It does not supply a vendor quote service or rent capacity.
 
 6. **Validator.** Set `DIR=private/<lease>` locally. The verifier, issuer and final custodian require distinct keys. Release checks the challenge, evidence bytes and policy before encrypting. Independently sign `request.json` using the issuer's `glimmer_shadow_lease_hash` key and save the signed document as `ticket.json` in the same directory.
 

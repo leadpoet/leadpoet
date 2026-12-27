@@ -77,7 +77,7 @@ def release(folder, proof, trust):
     work = read(folder / "work.json")
     validate_job(work)
     custody.verify_proof(proof, trust)
-    custody.bind(work, proof)
+    custody.bind(work, proof, trust)
     custody.check_evidence(folder, proof)
     custody.fresh(proof, time.time())
     require(proof["challenge"] == read(folder / "challenge.json"), "challenge substitution")
@@ -106,6 +106,7 @@ def main(argv=None):
         miner.add_argument("--" + arg, required=True)
     miner.add_argument("--prepaid-micros", type=int, required=True)
     command("snapshot", "base")
+    command("public-mount", "assets", "out")
     command("freeze", "slate", "panel", "bundle")
     command("preflight", "bundle", "assets")
     command("stage", "bundle", "leases", "assets", "directory")
@@ -119,6 +120,9 @@ def main(argv=None):
         from bittensor_wallet import Wallet
         wallet = Wallet(name=args.wallet, hotkey=args.hotkey)
         write(args.out, offer(wallet.hotkey, args.protocol, read(args.sealed), args.credit, args.prepaid_micros))
+    elif args.command == "public-mount":
+        require(not args.out.resolve().is_relative_to(args.assets.resolve()), "write evidence outside mount")
+        write(args.out, custody.public_mount(args.assets, read(TRUST)))
     elif args.command == "snapshot":
         files, _ = replay.inventory(args.base)
         print(json.dumps(dict(base_snapshot=canonical(files), files=files, build=build_digest())))

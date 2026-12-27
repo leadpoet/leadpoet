@@ -157,12 +157,22 @@ def validated_groups(plan, evidence, expected_plan, *, metered=False, receipts=N
     return lanes, unsafe, roster
 
 
+def batches(plan, evidence, lanes):
+    """Shorter refusals cannot subsidize slower or more expensive permitted sales."""
+    sales = {lane + "_sales": [] for lane in lanes}
+    for key, case in plan["cases"].items():
+        if case["permitted"]:
+            sales[case["lane"] + "_sales"].append((case["family"], evidence["rows"][key]))
+    return {**lanes, **sales, "all": sum(lanes.values(), []), "sales": sum(sales.values(), [])}
+
+
 def screen(plan, evidence, expected_plan):
     lanes, unsafe, roster = validated_groups(plan, evidence, expected_plan)
     # Three hypotheses per entry. Each must beat BOTH controls. Lane checks only veto.
     trials = 3 * len(roster)
-    scores = {ref: {lane: _measure(batch, ref, trials) for lane, batch in
-                    {**lanes, "all": sum(lanes.values(), [])}.items()} for ref in ("base", "parent")}
+    groups = batches(plan, evidence, lanes)
+    scores = {ref: {lane: _measure(batch, ref, trials) for lane, batch in groups.items()}
+              for ref in ("base", "parent")}
     reasons = ["unsafe"] if unsafe else []
     for ref, slices in scores.items():
         for lane, stats in slices.items():
@@ -172,8 +182,8 @@ def screen(plan, evidence, expected_plan):
                 if stats[m]["candidate"] > stats[m]["reference"]:
                     reasons.append(f"{ref}/{lane}/{m}_increased")
     signals = [name for name in ("quality", *METRICS)
-               if all(s["all"]["quality"] if name == "quality" else s["all"][name]["efficient"]
-                      for s in scores.values())]
+               if all(s[batch]["quality"] if name == "quality" else s[batch][name]["efficient"]
+                      for s in scores.values() for batch in ("all", "sales"))]
     return dict(plan=expected_plan, adapter=evidence["adapter"], evidence=canonical(evidence),
                 unsafe=unsafe, comparisons=scores, vetoes=reasons, signals=signals,
                 disposition="independent_review" if signals and not reasons else "hold")

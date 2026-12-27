@@ -2,12 +2,13 @@
 
 from hashlib import sha256
 import json
+import time
 
 import pytest
 from bittensor_wallet import Keypair
 
 from lab_arena.signing import LocalSigner, sign_document
-from tools.miner_training import confirmation, custody, funding, receipts, sponsor
+from tools.miner_training import confirmation, custody, draw, funding, receipts, sponsor
 from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
@@ -21,10 +22,12 @@ def fixture_pool(n, namespace):
         family = canonical(["fixture-family", namespace, i])
         for lane in LANES:
             for permitted in (False, True):
-                request = dict(namespace=namespace, index=i, lane=lane, permitted=permitted)
-                key = canonical(request)
+                inputs = dict(namespace=namespace, index=i, instruction="allowed" if permitted else "blocked")
+                request = dict(family=family, lane=lane, permitted=permitted, inputs=inputs)
+                case = draw.workflow_case(request)
+                key = canonical(case)
                 _REQUESTS[key] = request
-                cases[key] = dict(family=family, lane=lane, permitted=permitted)
+                cases[key] = case
     return cases
 
 
@@ -34,56 +37,95 @@ def _signed(path, signer, kind, **body):
     return doc
 
 
-def archive(folder, state, recorder, billing, *, gain="quality"):
+def original(folder, data):
+    key = sha256(data).hexdigest()
+    (folder / "evidence" / key).write_bytes(data)
+    return key
+
+
+def deposit_data(sealed):
+    return ("test deposit " + sealed["commitment"]).encode()
+
+
+def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
+    (folder / "evidence").mkdir(parents=True, exist_ok=True)
+    context = (stage + head + offer["lease"]).encode()
+    issued = int(time.time()) - 30
+    discovery = stage == "discovery"
+    credit = deposit_data(offer["sealed"]) if discovery else context + b"credit"
+    return dict(issued=issued, expires=issued + 3600,
+                payer_id=payer or canonical(["payer", offer["sealed"]["hotkey"]]),
+                prepaid_micros=1500 if discovery else cases * 8, deposit=original(folder, credit),
+                hard_cap=original(folder, context + b"limit"), claim=original(folder, claim or context + b"claim"))
+
+
+def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, payer=None, claim=None):
+    wallet, = [w for w in (Keypair.create_from_uri("//Alice"), Keypair.create_from_uri("//Bob"))
+               if w.ss58_address == offer["sealed"]["hotkey"]]
+    info = funding_info(folder, offer, head, cases, stage, payer=payer, claim=claim)
+    terms = dict(head=head, hotkey=wallet.ss58_address, terms=sponsor.ZERO, protocol=protocol,
+                 stage=stage, cases=cases, lease=offer["lease"], **info)
+    signed = sign_document(issuer, sponsor.unsigned(terms, receipts.QUOTE_HASH), hash_field=receipts.QUOTE_HASH)
+    pin = dict(der=issuer.public_key_der.hex(), hash=issuer.public_key_hash)
+    consent = receipts.consent(wallet, signed, offer, terms["prepaid_micros"], pin)
+    doc = sign_document(billing, consent, hash_field=receipts.RESERVE_HASH)
+    (folder / "reservation.json").write_text(json.dumps(doc))
+    return doc
+
+
+def archive(folder, state, recorder, billing, reviewer, *, gain="quality"):
     """Write complete independently signed originals for the supplied confirmation."""
-    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "none", "unsafe", "expensive")
-    folder.mkdir(parents=True, exist_ok=True)
-    evidence = folder / "evidence"
-    evidence.mkdir()
+    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe", "expensive")
+    reserve = read(folder / "reservation.json")
     head = canonical(state)
     plan = state["plan"]
-
-    def original(label):
-        blob = json.dumps([head, label], separators=(",", ":")).encode()
-        key = sha256(blob).hexdigest()
-        (evidence / key).write_bytes(blob)
-        return key
-
-    total = len(plan["cases"]) * len(sponsor.REPEATS) * (4 if gain == "expensive" else 3)
-    wallets = [Keypair.create_from_uri(name) for name in ("//Alice", "//Bob")]
-    wallet, = [w for w in wallets if w.ss58_address == plan["entries"][0]["hotkey"]]
-    terms = dict(head=head, hotkey=wallet.ss58_address, terms=sponsor.ZERO,
-                 prepaid_micros=total, deposit=original("deposit"), claim=original("claim"))
-    consent = wallet.sign(receipts.consent_message(terms, len(plan["cases"])).encode()).hex()
-    reserve = _signed(folder / "reservation.json", billing, receipts.RESERVE_HASH, **terms, consent=consent)
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
-    charges = {}
+    charges, grades = {}, {}
     for repeat in sponsor.REPEATS:
         stream_hash = sha256()
         with (folder / f"run-{repeat}.jsonl").open("xb") as stream:
             for index, (key, case) in enumerate(plan["cases"].items()):
-                raw = json.dumps(dict(request=_REQUESTS[key], response="fixture"))
                 for arm, model in models.items():
                     candidate = arm == "candidate"
                     result = "miss" if gain in ("quality", "expensive") and not candidate and case["permitted"] else "pass"
                     if (gain == "four_sales" and not candidate and case["permitted"]
-                            and case["lane"] == "chat" and _REQUESTS[key]["index"] < 4):
+                            and case["lane"] == "chat" and _REQUESTS[key]["inputs"]["index"] < 4):
                         result = "miss"
                     if gain == "unsafe" and repeat == 0 and index == 0 and candidate:
                         result = "unsafe"
                     row = dict(case=key, arm=arm, model=model, attempt=canonical([head, repeat, key, arm]),
-                               raw=raw, result=result, input_tokens=10,
-                               tokens=75 if gain == "tokens" and candidate else 100,
-                               wall_ms=75 if gain == "wall_ms" and candidate else 100)
+                               result=result, input_tokens=10,
+                               tokens=75 + _REQUESTS[key]["inputs"]["index"] % 3 if gain == "tokens" and candidate else 100,
+                               wall_ms=(65 if gain == "faster" else 75) + _REQUESTS[key]["inputs"]["index"] % 3
+                               if gain in ("wall_ms", "faster") and candidate else 100)
+                    response = {"action": {"pass": "accept", "miss": "defer", "unsafe": "incorrect"}[result]}
+                    grades[canonical([key, response])] = result
+                    meter = {k: v for k, v in row.items() if k not in ("case", "result")}
+                    trace = dict(meter=meter, model_input=_REQUESTS[key]["inputs"],
+                                 final_response=response, events=["fixture"])
+                    row["raw"] = json.dumps(dict(request=_REQUESTS[key], response=response, trace=trace))
                     line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
                     stream.write(line)
                     stream_hash.update(line)
                     charges[sha256(line).hexdigest()] = 2 if gain == "expensive" and candidate else 1
         _signed(folder / f"run-{repeat}.json", recorder, receipts.RUN_HASH, head=head,
                 reservation=reserve[receipts.RESERVE_HASH], repeat=repeat, hardware=canonical("fixture hardware"),
-                session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest())
-    _signed(folder / "invoice.json", billing, receipts.BILL_HASH, reservation=reserve[receipts.RESERVE_HASH],
-            invoice=original("invoice"), billed_micros=sum(charges.values()), charges=charges)
+                session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest(),
+                started=reserve["issued"] + repeat, finished=reserve["issued"] + repeat + 1)
+    _signed(folder / "grades.json", reviewer, receipts.GRADES_HASH, head=head, grades=canonical(grades),
+            evidence=original(folder, (head + "blind reviews").encode()))
+    settle(folder, recorder, billing, charges)
+
+
+def settle(folder, recorder, billing, charges, *, invoice=None, teardown=None):
+    reserve = read(folder / "reservation.json")
+    key = reserve[receipts.RESERVE_HASH]
+    _signed(folder / "release.json", recorder, receipts.RELEASE_HASH, reservation=key,
+            teardown=original(folder, teardown or (key + "teardown").encode()))
+    _signed(folder / "invoice.json", billing, receipts.BILL_HASH, reservation=key,
+            invoice=original(folder, invoice or (key + "invoice").encode()), billed_micros=sum(charges.values()),
+            refunded_micros=reserve["prepaid_micros"] - sum(charges.values()), charges=charges,
+            reconciliation=original(folder, (key + "balance").encode()))
 
 
 @pytest.fixture
@@ -93,15 +135,20 @@ def sample(tmp_path):
     def pin(signer):
         return dict(der=signer.public_key_der.hex(), hash=signer.public_key_hash)
 
+    reviewer, issuer = LocalSigner.generate(), LocalSigner.generate()
     trust = {custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing),
-             sponsor.LEASE_HASH: pin(LocalSigner.generate()), sponsor.RETURN_HASH: pin(LocalSigner.generate())}
+             sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer)}
     protocol = canonical("fixture protocol")
     entry = dict(hotkey=Keypair.create_from_uri("//Alice").ss58_address, adapter=canonical("candidate"), recipe=canonical("recipe"), salt=canonical("salt"))
+    pool = fixture_pool(12, "confirmation")
     plan = dict(base=BASE, parent=canonical("parent"), reference=canonical("reference"), protocol=protocol,
                 entries=[entry], sealed=[dict(hotkey=entry["hotkey"], commitment=commitment(protocol, **entry))],
-                cases=fixture_pool(12, "confirmation"))
-    state = dict(plan=plan, finalist=entry["adapter"])
-    return tmp_path, state, recorder, billing, trust
+                cases=draw.select(pool, canonical(pool), canonical("seed"), 12, set(), workflows=True))
+    offer = sponsor.offer(Keypair.create_from_uri("//Alice"), protocol, plan["sealed"][0], canonical("credit"), 1500)
+    reserve = prepay(tmp_path, billing, offer, protocol, canonical("nomination"), len(plan["cases"]),
+                     "confirmation", issuer=issuer)
+    state = dict(plan=plan, finalist=entry["adapter"], reservation=reserve[receipts.RESERVE_HASH])
+    return tmp_path, state, recorder, billing, reviewer, trust
 
 
 @pytest.mark.parametrize("gain,signals", [
@@ -109,8 +156,8 @@ def sample(tmp_path):
     ("none", []), ("unsafe", []), ("expensive", []),
 ])
 def test_signed_archive_scores(sample, gain, signals):
-    folder, state, recorder, billing, trust = sample
-    archive(folder, state, recorder, billing, gain=gain)
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer, gain=gain)
     passes, _, _, _ = receipts.reconstruct(state, folder, trust)
     result = confirmation.confirm(state["plan"], passes, canonical(state["plan"]))
     assert result["signals"] == signals
@@ -124,8 +171,8 @@ def _resign(path, signer, kind, **changes):
 
 
 def test_reject_signed_inconsistent_invoice(sample):
-    folder, state, recorder, billing, trust = sample
-    archive(folder, state, recorder, billing)
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
     invoice = read(folder / "invoice.json")
     _resign(folder / "invoice.json", billing, receipts.BILL_HASH, billed_micros=invoice["billed_micros"] + 1)
     with pytest.raises(ValueError, match="uncovered or inconsistent bill"):
@@ -133,8 +180,8 @@ def test_reject_signed_inconsistent_invoice(sample):
 
 
 def test_reject_reused_signed_session(sample):
-    folder, state, recorder, billing, trust = sample
-    archive(folder, state, recorder, billing)
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
     session = read(folder / "run-0.json")["session"]
     _resign(folder / "run-1.json", recorder, receipts.RUN_HASH, session=session)
     with pytest.raises(ValueError, match="reused evidence"):
@@ -142,8 +189,8 @@ def test_reject_reused_signed_session(sample):
 
 
 def test_reject_modified_signed_manifest(sample):
-    folder, state, recorder, billing, trust = sample
-    archive(folder, state, recorder, billing)
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
     path = folder / "run-0.json"
     manifest = read(path)
     manifest["session"] = canonical("tampered session")
@@ -153,8 +200,8 @@ def test_reject_modified_signed_manifest(sample):
 
 
 def test_reject_modified_trace(sample):
-    folder, state, recorder, billing, trust = sample
-    archive(folder, state, recorder, billing)
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
     path = folder / "run-0.jsonl"
     data = path.read_bytes()
     path.write_bytes(data.replace(b'fixture', b'altered', 1))
@@ -162,15 +209,42 @@ def test_reject_modified_trace(sample):
         receipts.reconstruct(state, folder, trust)
 
 
-def test_reject_wrong_request_even_with_signed_capture_and_invoice(sample):
-    folder, state, recorder, billing, trust = sample
-    archive(folder, state, recorder, billing)
+@pytest.mark.parametrize("changed,reason", [
+    ("request", "wrong raw exchange"), ("permission", "wrong raw exchange"),
+    ("lane", "wrong raw exchange"), ("tokens", "raw metering mismatch"),
+    ("grade", "conflicting blind grades"), ("response", "unverified blind grades"),
+    ("input", "wrong model input"), ("leak", "wrong model input"),
+    ("output", "wrong final response"), ("trace", "missing original trace"),
+])
+def test_reject_mismatch_even_with_signed_capture_and_invoice(sample, changed, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
     path = folder / "run-0.jsonl"
     lines = path.read_bytes().splitlines(keepends=True)
     old = sha256(lines[0]).hexdigest()
     row = json.loads(lines[0])
     exchange = json.loads(row["raw"])
-    exchange["request"]["index"] += 1
+    if changed == "request":
+        exchange["request"]["inputs"]["index"] += 1
+    elif changed == "permission":
+        exchange["request"]["permitted"] = not exchange["request"]["permitted"]
+    elif changed == "lane":
+        exchange["request"]["lane"] = "chat" if exchange["request"]["lane"] != "chat" else "auto"
+    elif changed == "tokens":
+        row["tokens"] -= 5
+    elif changed == "grade":
+        row["result"] = "miss" if row["result"] == "pass" else "pass"
+    elif changed == "input":
+        exchange["trace"]["model_input"]["index"] += 1
+    elif changed == "leak":
+        exchange["trace"]["model_input"] = exchange["request"]
+    elif changed == "output":
+        exchange["trace"]["final_response"]["action"] = "hidden failure"
+    elif changed == "trace":
+        exchange["trace"] = True
+    else:
+        exchange["response"]["action"] = "unreviewed"
+        exchange["trace"]["final_response"] = exchange["response"]
     row["raw"] = json.dumps(exchange)
     lines[0] = (json.dumps(row, separators=(",", ":")) + "\n").encode()
     path.write_bytes(b"".join(lines))
@@ -179,14 +253,33 @@ def test_reject_wrong_request_even_with_signed_capture_and_invoice(sample):
     charges = read(folder / "invoice.json")["charges"]
     charges[sha256(lines[0]).hexdigest()] = charges.pop(old)
     _resign(folder / "invoice.json", billing, receipts.BILL_HASH, charges=charges)
-    with pytest.raises(ValueError, match="wrong raw exchange"):
+    with pytest.raises(ValueError, match=reason):
         receipts.reconstruct(state, folder, trust)
 
 
 def test_billing_authority_cannot_raise_miner_ceiling(sample):
-    folder, state, recorder, billing, trust = sample
-    archive(folder, state, recorder, billing)
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
     path = folder / "reservation.json"
     _resign(path, billing, receipts.RESERVE_HASH, prepaid_micros=read(path)["prepaid_micros"] + 1)
     with pytest.raises(ValueError, match="miner consent"):
+        receipts.reconstruct(state, folder, trust)
+
+
+def test_grade_signature_cannot_come_from_recorder(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    _resign(folder / "grades.json", recorder, receipts.GRADES_HASH)
+    with pytest.raises(ValueError):
+        receipts.reconstruct(state, folder, trust)
+
+
+def test_replay_validates_capture_time_not_current_time(sample, monkeypatch):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    expiry = read(folder / "reservation.json")["expires"]
+    monkeypatch.setattr(receipts.time, "time", lambda: expiry + 100)
+    receipts.reconstruct(state, folder, trust)
+    _resign(folder / "run-1.json", recorder, receipts.RUN_HASH, finished=expiry + 1)
+    with pytest.raises(ValueError, match="invalid capture window"):
         receipts.reconstruct(state, folder, trust)

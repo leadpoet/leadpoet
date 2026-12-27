@@ -18,7 +18,7 @@ def put(path, value):
 
 
 @pytest.fixture
-def sample(tmp_path):
+def sample(tmp_path, request):
     root = tmp_path / "private"
     root.mkdir(mode=0o700)
     candidate, reference = _valid_pair(value=.25)
@@ -28,12 +28,17 @@ def sample(tmp_path):
         directory.mkdir()
         (directory / adapter.ADAPTER_FILENAME).write_bytes(blob)
     protocol = screen.canonical("unique test round")
+    parent_id = adapter.validate_adapter_bytes(parent, reference).sha256
     offers = []
     for name, value in (("//Alice", .25), ("//Bob", .5)):
         wallet = Keypair.create_from_uri(name)
         candidate, _ = _valid_pair(value=value)
         recipe = root / "recipe-input.json"
-        recipe.write_text('{"synthetic":"recipe"}')
+        manifest = dict(base=screen.BASE, parent=parent_id, trainer_sha256=screen.canonical("trainer"),
+                        data_sha256=screen.canonical("data"), settings_sha256=screen.canonical("settings"))
+        if hasattr(request, "param"):
+            manifest.update(request.param)
+        put(recipe, manifest)
         path = root / "candidate-input" / adapter.ADAPTER_FILENAME
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(candidate)
@@ -47,9 +52,16 @@ def sample(tmp_path):
         (folder / "recipe.json").write_bytes(recipe.read_bytes())
         put(folder / "reveal.json", reveal)
     ledger = dict(protocol=protocol, reference=sha256(reference).hexdigest(),
-                  parent=adapter.validate_adapter_bytes(parent, reference).sha256, offers=offers)
+                  parent=parent_id, offers=offers)
     pin = put(root / "ledger.json", ledger)
     return SimpleNamespace(root=root, ledger=ledger, pin=pin)
+
+
+@pytest.mark.parametrize("sample", [{"parent": screen.canonical("stale")}, {"extra": 1}], indirect=True)
+def test_signed_but_out_of_scope_recipe_does_not_reach_the_slate(sample):
+    with pytest.raises(ValueError, match="recipe scope|expected base"):
+        intake.prepare(sample.root, sample.pin)
+    assert not (sample.root / "slate.json").exists()
 
 
 def test_prepares_ordered_slate_once(sample):

@@ -21,7 +21,7 @@ import os
 import stat
 
 from .adapter import ADAPTER_FILENAME, MAX_FILE_BYTES, validate_adapter_bytes
-from . import screen, sponsor
+from . import screen
 
 JSON_LIMIT = 1024 * 1024
 
@@ -55,6 +55,14 @@ def _json(raw):
     return json.loads(raw, object_pairs_hook=screen._unique, parse_constant=invalid_constant)
 
 
+def check_recipe(raw, parent):
+    manifest = _json(raw)
+    screen.fields(manifest, "base parent trainer_sha256 data_sha256 settings_sha256")
+    screen.require(manifest["base"] == screen.BASE and manifest["parent"] == parent, "wrong recipe scope")
+    for key in ("trainer_sha256", "data_sha256", "settings_sha256"):
+        screen.digest(manifest[key])
+
+
 def _adapter(fd, name):
     with _directory(name, fd) as directory:
         screen.require(os.listdir(directory) == [ADAPTER_FILENAME], "invalid adapter directory")
@@ -62,6 +70,8 @@ def _adapter(fd, name):
 
 
 def _prepare(root, expected_ledger):
+    from . import sponsor
+
     raw = _read(root, "ledger.json", JSON_LIMIT)
     screen.require(hashlib.sha256(raw).hexdigest() == screen.digest(expected_ledger),
                    "ledger digest mismatch")
@@ -97,10 +107,11 @@ def _prepare(root, expected_ledger):
                            "candidate mismatch")
             recipe = _read(directory, "recipe.json", JSON_LIMIT)
             screen.require(hashlib.sha256(recipe).hexdigest() == reveal["recipe"], "recipe mismatch")
+            screen.require(reveal["adapter"] != parent_hash, "parent replay")
+            check_recipe(recipe, parent_hash)
             entries.append(reveal)
 
     screen.reveal(entries, protocol, [offer["sealed"] for offer in offers])
-    screen.require(parent_hash not in {entry["adapter"] for entry in entries}, "parent replay")
     return dict(protocol=protocol, reference=reference_hash, parent=parent_hash,
                 offers=offers, entries=entries)
 

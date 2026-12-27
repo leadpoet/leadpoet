@@ -43,6 +43,8 @@ def distributions(tmp_path_factory):
                 directory, source / directory.name,
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )
+    shutil.copytree(ROOT / "tools/miner_training", source / "tools/miner_training",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     dist = root / "dist"
     _run(
         [sys.executable, "setup.py", "sdist", "--dist-dir", str(dist)],
@@ -113,6 +115,9 @@ import json
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
+from tools.miner_training import participant
+assert participant.STATUS["entries_open"] is False
+assert participant.STATUS["emission_bps"] == 0
 import leadpoet_canonical.config
 from leadpoet_canonical.subtensor_events_v2 import (
     DEFAULT_PROFILE_PATHS,

@@ -3,7 +3,16 @@
 from .screen import LANES, canonical, digest, fields, require
 
 
-def available(pool, pool_pin, count, retired):
+def workflow_case(request):
+    """Commit the private case metadata and exact input. Only inputs go to the model."""
+    fields(request, "family lane permitted inputs")
+    require(request["lane"] in LANES and type(request["permitted"]) is bool, "invalid workflow metadata")
+    require(type(request["inputs"]) is dict and request["inputs"], "missing workflow input")
+    return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
+                input_sha256=canonical(request["inputs"]))
+
+
+def available(pool, pool_pin, count, retired, *, workflows=False):
     """Check the complete pool and return available families without drawing.
 
     The caller verifies the independent task and family identities and the
@@ -18,13 +27,20 @@ def available(pool, pool_pin, count, retired):
     for item in retired:
         digest(item)
 
-    families = {}
+    families, inputs, reused = {}, {}, set()
     for key, case in pool.items():
         digest(key)
-        fields(case, "family lane permitted")
+        fields(case, "family lane permitted input_sha256" if workflows else "family lane permitted")
         family = digest(case["family"])
         lane, permitted = case["lane"], case["permitted"]
         require(lane in LANES and type(permitted) is bool, "invalid case")
+        if workflows:
+            fingerprint = digest(case["input_sha256"])
+            require(key == canonical(case), "unbound workflow metadata")
+            require(inputs.setdefault(fingerprint, (family, permitted)) == (family, permitted),
+                    "input shared across families or permissions")
+            if fingerprint in retired:
+                reused.add(family)
         pairs = families.setdefault(family, {})
         require((lane, permitted) not in pairs, "duplicate family control")
         pairs[lane, permitted] = key
@@ -33,15 +49,15 @@ def available(pool, pool_pin, count, retired):
     require(all(pairs.keys() == controls for pairs in families.values()),
             "incomplete family controls")
     fresh = [family for family, pairs in families.items()
-             if family not in retired and retired.isdisjoint(pairs.values())]
+             if family not in reused and family not in retired and retired.isdisjoint(pairs.values())]
     require(len(fresh) >= count, "insufficient fresh families")
     return {family: families[family] for family in fresh}
 
 
-def select(pool, pool_pin, seed, count, retired):
+def select(pool, pool_pin, seed, count, retired, *, workflows=False):
     """Randomize at the family level with a locked seed."""
     digest(seed)
-    families = available(pool, pool_pin, count, retired)
+    families = available(pool, pool_pin, count, retired, workflows=workflows)
     ranked = sorted(families, key=lambda family: (canonical(["sn71-family-draw-v1", seed, family]), family))
     keys = sorted(key for family in ranked[:count] for key in families[family].values())
-    return {key: dict(pool[key]) for key in keys}
+    return {key: {k: pool[key][k] for k in ("family", "lane", "permitted")} for key in keys}

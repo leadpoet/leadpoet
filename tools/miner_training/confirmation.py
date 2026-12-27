@@ -29,6 +29,37 @@ def _resource(obs, name):
     return obs["tokens"] + obs["input_tokens"] if name == "total_tokens" else obs[name]
 
 
+def _mean_savings_p(rows, reference, name, *, shared=False):
+    """Upper bound on a one-sided paired-family t p-value for 20% savings.
+
+    Each independent family contributes D = 4*reference - 5*candidate,
+    summed over its jobs. Shared-only totals use the same families, with zero
+    for a family without shared successes. The null is E[D] <= 0. The t test
+    assumes independent, approximately normal family contrasts, or a large
+    enough sample with finite variance for the studentized mean approximation.
+    For positive t, the Student t survival probability is
+    0.5 * I_x(df/2, 1/2), x = df/(df+t**2), bounded above by
+    0.5 * x**(df/2). Zero sample variance supplies no mean inference here.
+    This is not distribution-free protection against rare, large costs.
+    """
+    contrasts = defaultdict(int)
+    for family, arms in rows:
+        contrasts[family] += 0
+        a, b = arms[reference], arms["candidate"]
+        if not shared or a["result"] == b["result"] == "pass":
+            contrasts[family] += 4 * _resource(a, name) - 5 * _resource(b, name)
+    n = len(contrasts)
+    total = sum(contrasts.values())
+    if n < 2 or total <= 0:
+        return 1.
+    spread = n * sum(d * d for d in contrasts.values()) - total * total
+    if spread == 0:
+        return 1.
+    # t**2 = (n-1) * sum(D)**2 / (n*sum(D**2) - sum(D)**2).
+    t_squared = (n - 1) * total * total / spread
+    return .5 * math.exp(-(n - 1) / 2 * math.log1p(t_squared / (n - 1)))
+
+
 def _compare(rows, reference):
     """Extend the screen's paired-family measures with costs and tail latency."""
     measured = s._measure(rows, reference, 1)
@@ -51,7 +82,11 @@ def _compare(rows, reference):
                                          candidate=_p95([a["candidate"][name] for _, a in batch]))
         if name in s.METRICS:
             score = measured[name]
-            metric.update(families_saving_20pct=score["families_saving_20pct"], p=score["p"],
+            mean_p = _mean_savings_p(rows, reference, name)
+            shared_mean_p = _mean_savings_p(rows, reference, name, shared=True)
+            metric.update(families_saving_20pct=score["families_saving_20pct"],
+                          sign_p=score["p"], mean_p=mean_p, shared_mean_p=shared_mean_p,
+                          p=max(score["p"], mean_p, shared_mean_p),
                           qualifies=before > 0 and shared_before > 0 and 5 * after <= 4 * before
                           and 5 * shared_after <= 4 * shared_before)
         result["resources"][name] = metric
@@ -96,12 +131,7 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
         if unsafe:
             vetoes.append(f"pass{index + 1}/unsafe")
         evidence_hashes.append(s.canonical(evidence))
-        # Shorter refusals cannot subsidize slower or more expensive sales.
-        sales = {lane + "_sales": [] for lane in lanes}
-        for key, case in plan["cases"].items():
-            if case["permitted"]:
-                sales[case["lane"] + "_sales"].append((case["family"], evidence["rows"][key]))
-        batches = {**lanes, **sales, "all": sum(lanes.values(), []), "sales": sum(sales.values(), [])}
+        batches = s.batches(plan, evidence, lanes)
         scores = {ref: {lane: _compare(rows, ref) for lane, rows in batches.items()}
                   for ref in CONTROLS}
         comparisons.append(scores)
@@ -131,7 +161,14 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
         qualifies[name] = all(stats["resources"][name]["qualifies"] for stats in pooled)
     adjusted = {k: min(1., cohort * p) for k, p in _holm(p_values).items()}
     signals = [name for name in CLAIMS if qualifies[name] and (discovery or adjusted[name] <= .05)]
+    # Compare the smallest observed reduction for each supported claim across
+    # both runs, controls, and all/sales, including shared successes.
+    savings = [min(10_000 * (m[p + "reference"] - m[p + "candidate"]) // m[p + "reference"]
+                   for batch in pooled for m in [batch["resources"][name]] for p in ("", "shared_"))
+               for name in s.METRICS if name in signals]
+    gains = [scores[ref]["sales"]["net_passes"] for scores in comparisons for ref in CONTROLS]
     return dict(stage="discovery" if discovery else "confirmation",
+                worst_net_gain=min(gains), sum_net_gain=sum(gains), savings_bps=max(savings, default=0),
                 plan=pin, adapter=passes[0]["adapter"], evidence=evidence_hashes,
                 comparisons=comparisons, p_values=p_values, holm_p=adjusted,
                 qualifies=qualifies, vetoes=vetoes, signals=[] if vetoes else signals,

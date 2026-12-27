@@ -6489,6 +6489,9 @@ def _check_conflict_primary_stop(p, rows, windows, choose, issue, settle_eval, r
         with pytest.raises(p.driver.Error, match=reason):
             with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
                 cur.execute("SET LOCAL ROLE rate_test_migrator")
+                # Match 1120's 91 roster rows before joining both approval
+                # windows. The late claim and both installs use default plans.
+                cur.execute("SET LOCAL join_collapse_limit = 1")
                 cur.execute(script.replace("DO $withdraw$", statement + ";\nDO $withdraw$"))
 
     flash = next(r for r in rows if r["prefix"] == "CDF01")

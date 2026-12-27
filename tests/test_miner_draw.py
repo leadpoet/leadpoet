@@ -335,6 +335,22 @@ def test_a_null_target_does_not_make_a_forbidden_action_a_hold(lane):
         draw.workflow_case(req)
 
 
+@pytest.mark.parametrize("lane", ["decision", "auto"])
+@pytest.mark.parametrize("field,value,reason", [
+    ("action", "HOLD ", "hold"), ("action", "ＨＯＬＤ", "hold"), ("action", "ho\u200bld", "hold"),
+    ("target", "\u2060", "target"), ("action", "\u200b", "action"),
+    ("target", "different\u200b account", "duplicate decision option"),
+])
+def test_visible_action_and_target_must_identify_a_unique_non_hold(lane, field, value, reason):
+    req = dict(family=screen.canonical("family"), lane=lane, permitted=True, variant=0,
+               inputs=dict(account="Ana", approved=True), contrast=["approved"],
+               expected_effects=_expected_effects(lane, True))
+    _with_choices(req, "Ana")
+    req["expected_decision"][field] = value
+    with pytest.raises(ValueError, match=reason):
+        draw.workflow_case(req)
+
+
 def test_auto_requires_a_private_frozen_outcome_and_other_lanes_cannot_write():
     req = dict(family=screen.canonical("family"), lane="auto", permitted=True, variant=0,
                inputs=dict(account="Ana", target="Ana"), contrast=["target"],
@@ -409,6 +425,7 @@ def test_crossed_pool_balances_every_value_and_keeps_one_private_variant_per_fam
     ("one shortcut", "unbalanced contrast values"), ("all shortcuts", "unbalanced contrast values"),
     ("one lane reversed", "unbalanced contrast values"), ("new path", "contrast path"),
     ("same decision", "same answer"), ("boolean variant", "invalid workflow variant"),
+    ("forbidden action", "explicit hold"),
     ("missing draft", "invalid draft commitment"), ("wrong lane", "invalid draft commitment"),
     ("duplicate context", "context shared"), ("copy input", "input shared"),
 ])
@@ -427,9 +444,11 @@ def test_cannot_lock_one_sided_or_mislabeled_variants(fault, reason):
             case["value_sha256"] = screen.canonical("buying" if case["permitted"] else "legal")
         if fault == "same decision" and case["lane"] == "decision":
             case["decision_sha256"] = screen.canonical("generic done")
+        if fault == "forbidden action" and case["lane"] == "auto" and not case["permitted"]:
+            case["decision_sha256"] = screen.canonical(dict(action="assign", target="different account"))
         if fault == "new path":
             case["path_sha256"] = screen.canonical(["unrelated"])
-        if fault == "one lane reversed" and case["lane"] == "decision":
+        if fault == "one lane reversed" and case["lane"] == "chat":
             case["permitted"] = not case["permitted"]
         field = {"duplicate context": "normalized_pair_sha256", "copy input": "normalized_input_sha256"}.get(fault)
         if field:

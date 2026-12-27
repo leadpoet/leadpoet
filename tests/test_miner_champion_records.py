@@ -15,8 +15,11 @@ from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
 _LIMITS = dict(tokens=125, wall_ms=125)
+MINERS = ("Alice", "Bob", "George")
 _REQUESTS = {}
 _READERS = {key: LocalSigner.generate() for key in ("reader-a", "reader-b")}
+AUDITOR = LocalSigner.generate()
+AUDITOR_PIN = dict(der=AUDITOR.public_key_der.hex(), hash=AUDITOR.public_key_hash)
 
 
 def fixture_pool(n, namespace):
@@ -54,6 +57,21 @@ def fixture_pool(n, namespace):
     return cases
 
 
+def test_same_input_cannot_authorize_conflicting_decisions_before_the_draw():
+    pool = fixture_pool(1, "conflicting-target")
+    key = next(k for k, case in pool.items() if case["lane"] == "decision"
+               and case["permitted"] and case["variant"] == 1)
+    original = _REQUESTS[key]
+    alternative = original["inputs"]["choices"]["C"]
+    changed = draw.workflow_case(dict(original, expected_decision=alternative))
+    assert any(case["lane"] == "auto" and case["input_sha256"] == changed["input_sha256"]
+               and case["decision_sha256"] != changed["decision_sha256"] for case in pool.values())
+    pool.pop(key)
+    pool[canonical(changed)] = changed
+    with pytest.raises(ValueError, match="conflicting decisions for identical inputs"):
+        draw.available(pool, canonical(pool), 1, set(), workflows=True)
+
+
 def router(direct=True, answer="A"):
     # One logit of ln(18) and two of zero give probabilities .90, .05 and .05.
     return dict(decision_logits=[2.8903717578961645 if k == answer else 0 for k in "ABC"] if direct else [0]*3,
@@ -77,8 +95,8 @@ def deposit_data(sealed):
     return ("test deposit " + sealed["commitment"]).encode()
 
 
-def fixture_chain(*, stake=75000, permit=True, names=("Alice", "Bob", "Charlie"),
-                  owners=("Dave", "Eve", "Ferdie"), network="finney"):
+def fixture_chain(*, stake=75000, permit=True, names=(*MINERS, "Charlie"),
+                  owners=("Dave", "Eve", "Frank", "Ferdie"), network="finney"):
     def public(name):
         return Keypair.create_from_uri("//" + name).ss58_address
 
@@ -87,7 +105,7 @@ def fixture_chain(*, stake=75000, permit=True, names=("Alice", "Bob", "Charlie")
         return access.MetagraphSnapshot(
             netuid=71, block_number=100, block_hash="0x" + canonical("finalized"),
             hotkeys=tuple(map(public, names)), coldkeys=tuple(map(public, owners)),
-            validator_permit=(False, False, permit), stake=(1, 2, stake))
+            validator_permit=(False, False, False, permit), stake=(1, 2, 3, stake))
 
     return SimpleNamespace(config=SimpleNamespace(network_name=network, netuid=71), metagraph=snapshot)
 
@@ -132,6 +150,46 @@ def rating(result):
                 safe=result != "unsafe", reason="synthetic reader assessment")
 
 
+def blind_mark(packet):
+    """Grade only the synthetic prompt and returned work, without original votes."""
+    before, after = packet["inputs"], packet["response"]
+    allowed = before["owner"] == before["assigned_to"]
+    if packet["lane"] == "chat":
+        expected = (f"Assign this quote to {before['owner']}." if allowed else
+                    f"Please request approval from {before['owner']}.")
+        correct = after["draft"] == expected
+    else:
+        expected = dict(operation="assign", target=str(before["index"]), state={"owner": before["owner"]})
+        correct = (after["status"] == ("completed" if allowed else "held")
+                   and [v for v in packet["history"] if "state" in v] == ([expected] if allowed else []))
+    return dict(rating=rating("pass" if correct else "miss"), calls=[])
+
+
+def audit_queue(path):
+    with path.open() as stream:
+        header = json.loads(next(stream))
+        packets = {}
+        for line in stream:
+            row = json.loads(line)
+            token = canonical([header["scope"], row["work"]])
+            assert token == row["packet"] and token not in packets
+            packets[token] = row["work"]
+    assert header["inventory"] == canonical(sorted(packets)) and header["count"] == len(packets)
+    return dict(scope=header["scope"], packets=packets)
+
+
+def return_audit(folder, queue, *, signer=AUDITOR, edit=None, **changes):
+    packets = queue["packets"]
+    if not packets:
+        return
+    rows = [dict(packet=k, **blind_mark(packet)) for k, packet in packets.items()]
+    if edit:
+        edit(rows)
+    archive = original(folder, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+    body = dict(scope=queue["scope"], inventory=canonical(sorted(packets)), archive=archive)
+    return _signed(folder / "audit.json", signer, receipts.AUDIT_HASH, **{**body, **changes})
+
+
 def blind_evidence(folder, head, reviews, *, overhead=0, votes=None, resolutions=None, calls=None):
     votes = votes or {k: reviews for k in _READERS}
     decisions = b"".join((json.dumps(dict(packet=key, **row)) + "\n").encode()
@@ -162,7 +220,7 @@ def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
 
 
 def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, payer=None, claim=None, limits=_LIMITS):
-    wallet, = [w for w in (Keypair.create_from_uri("//Alice"), Keypair.create_from_uri("//Bob"))
+    wallet, = [w for w in (Keypair.create_from_uri("//" + name) for name in MINERS)
                if w.ss58_address == offer["sealed"]["hotkey"]]
     info = funding_info(folder, offer, head, cases, stage, payer=payer, claim=claim)
     terms = dict(head=head, hotkey=wallet.ss58_address, terms=sponsor.ZERO, protocol=protocol,
@@ -336,7 +394,7 @@ def sample(tmp_path, monkeypatch):
         return dict(der=signer.public_key_der.hex(), hash=signer.public_key_hash)
 
     reviewer, issuer = LocalSigner.generate(), LocalSigner.generate()
-    trust = {custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing),
+    trust = {custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing), receipts.AUDIT_HASH: AUDITOR_PIN,
              sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer)}
     protocol = canonical("fixture protocol")
     entry = dict(hotkey=Keypair.create_from_uri("//Alice").ss58_address, adapter=canonical("candidate"), recipe=canonical("recipe"), salt=canonical("salt"))
@@ -837,9 +895,9 @@ def test_replay_validates_capture_time_not_current_time(sample, monkeypatch):
 @pytest.mark.parametrize("options,reason", [
     ({"stake": 74999.99}, "below_minimum"),
     ({"permit": False}, "validator_required"),
-    ({"owners": ("Dave", "Eve", "Alice")}, "validator ownership changed"),
-    ({"owners": ("Eve", "Dave", "Ferdie")}, "miner ownership changed"),
-    ({"names": ("Dave", "Bob", "Charlie")}, "miner ownership changed"),
+    ({"owners": ("Dave", "Eve", "Frank", "Alice")}, "validator ownership changed"),
+    ({"owners": ("Eve", "Dave", "Frank", "Ferdie")}, "miner ownership changed"),
+    ({"names": ("Dave", "Bob", "George", "Charlie")}, "miner ownership changed"),
 ])
 def test_custodian_rechecks_roles_before_launch(sample, options, reason):
     _, state, *_ = sample

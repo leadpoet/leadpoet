@@ -102,6 +102,43 @@ def test_p95_growth_even_when_mean_improves():
     assert any("p95_increased" in reason for reason in result["vetoes"])
 
 
+@pytest.mark.parametrize("metric", ["cost_micros", "wall_ms"])
+def test_repeated_slow_or_costly_job_cannot_hide_in_an_unchanged_distribution(metric):
+    plan, passes, pin = trial()
+    first, second, *rest = [k for k, case in plan["cases"].items() if case["lane"] == "chat"
+                            and case["permitted"]]
+    for evidence in passes:
+        # The candidate moves a spike between successful jobs on both restarts.
+        evidence["rows"][first]["base"][metric] = 10_000
+        evidence["rows"][second]["candidate"][metric] = 10_000
+        evidence["rows"][second]["parent"][metric] = 10_000
+    for stage in (c.confirm, partial(c.discover, cohort=2)):
+        report = stage(plan, passes, pin, limits=dict(tokens=125, wall_ms=10_000))
+        assert report["signals"] == ["tokens"] and not report["vetoes"]
+        assert report["paired_spikes"] == [dict(reference="base", metric=metric, count=1,
+                                                 case=second, before=[100, 100], after=[10_000, 10_000])]
+    # A single spike, exactly twice, or a different job on the second run
+    # does not establish a persistent regression on this same shared job.
+    passes[1]["rows"][second]["candidate"][metric] = 200
+    passes[1]["rows"][rest[0]]["candidate"][metric] = 10_000
+    assert c.confirm(plan, passes, pin, limits=dict(tokens=125, wall_ms=10_000))["paired_spikes"] == []
+
+
+def test_spike_summary_counts_only_repeated_shared_jobs_and_keeps_worst_recurring_increase():
+    plan, passes, pin = trial()
+    keys = list(plan["cases"])[:3]
+    for repeat, evidence in enumerate(passes):
+        for key, cost in zip(keys, (301, 401 if repeat else 201, 10_000), strict=True):
+            evidence["rows"][key]["candidate"]["cost_micros"] = cost
+    passes[1]["rows"][keys[2]]["candidate"]["result"] = "miss"
+    expected = [dict(reference=ref, metric="cost_micros", count=2, case=keys[0],
+                     before=[100, 100], after=[301, 301]) for ref in c.CONTROLS]
+    assert confirm(plan, passes, pin)["paired_spikes"] == expected
+    assert {(job["reference"], job["case"]) for job in c.paired_spikes(passes)} == {
+        (ref, case) for ref in c.CONTROLS for case in keys[:2]
+    }
+
+
 def test_shared_successes_cannot_hide_resource_growth():
     plan, passes, pin = trial()
     for evidence in passes:

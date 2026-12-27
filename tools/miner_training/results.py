@@ -281,7 +281,7 @@ def standings(bundle, directory, spool, trust, assets, *, admissions=None):
     return shortlist(canonical(plan), reports)
 
 
-def shortlist(plan_hash, reports):
+def leaders(reports):
     # Never break ties by registration order. A tied slate needs a new independent review.
     def rank(r):
         sales = r["worst_net_gain"], r["sum_net_gain"], r["worst_route_gain"], len(r["signals"])
@@ -293,6 +293,10 @@ def shortlist(plan_hash, reports):
 
     eligible = sorted((r for r in reports if r["disposition"] == "independent_review"),
                       key=rank, reverse=True)
-    best = [r["adapter"] for r in eligible if rank(r) == rank(eligible[0])]
+    return [r["adapter"] for r in eligible if rank(r) == rank(eligible[0])]
+
+
+def shortlist(plan_hash, reports):
+    best = leaders(reports)
     return dict(plan=plan_hash, emission_bps=0, results=reports, scope="shadow_only",
                 review=best[0] if len(best) == 1 else None, tied=len(best) > 1)

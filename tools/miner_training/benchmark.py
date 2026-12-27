@@ -1,5 +1,6 @@
 """Keyless worker. Operate only inside the independently controlled GPU lease."""
 
+from contextlib import contextmanager
 import json
 import os
 import time
@@ -14,13 +15,19 @@ from .sponsor import ARMS, REPEATS, arm_order, verify_ticket
 WARMUP = "Reply with A only. A. Ready B. Hold C. Cancel"
 
 
-def write(path, value):
+@contextmanager
+def private_output(path):
     """Exclusive private write. Any torn record blocks grading and survives inspection."""
-    with open(path, "x", encoding="utf-8",
+    with open(path, "x", encoding="utf-8", newline="\n",
               opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
-        json.dump(value, stream, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        yield stream
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def write(path, value):
+    with private_output(path) as stream:
+        json.dump(value, stream, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 def snapshot(path):

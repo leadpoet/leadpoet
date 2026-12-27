@@ -11,13 +11,13 @@ from pathlib import Path
 import secrets
 import time
 
-from . import access, confirmation, custody, draw, funding, receipts, results, shadow, sponsor
+from . import access, audit, confirmation, custody, draw, funding, receipts, results, shadow, sponsor
 from .adapter import read_regular_file
 from .benchmark import write
 from .intake import _json, check_assets
 from .screen import BASE, canonical, digest, fields, read, require, reveal, validate_plan
 
-RULES = "sn71.glimmer.single-champion.v6"
+RULES = "sn71.glimmer.single-champion.v7"
 ROUND_HASH = "glimmer_champion_round_hash"
 REVIEW_HASH = "glimmer_champion_review_hash"
 STOP_HASH = "glimmer_champion_stop_hash"
@@ -31,7 +31,7 @@ def genesis(trust):
     fields(policy, "genesis reference families")
     require(type(policy["families"]) is int and policy["families"] >= MIN_FAMILIES,
             "confirmation below registered floor")
-    keys = (sponsor.LEASE_HASH, sponsor.RETURN_HASH, funding.FUND_HASH, custody.PROOF_HASH)
+    keys = (sponsor.LEASE_HASH, sponsor.RETURN_HASH, funding.FUND_HASH, custody.PROOF_HASH, receipts.AUDIT_HASH)
     require(len({custody.check_pin(trust[k]) for k in keys}) == len(keys), "separate custody required")
     return dict(**HOLD, stage="ready", champion=digest(policy["genesis"]), round=0,
                 policy=canonical([RULES, BASE, policy, [trust[k]['hash'] for k in keys]]), reference=digest(policy["reference"]))
@@ -385,7 +385,7 @@ def compare(trust, directory):
 def advance(trust, state, report, consumed):
     plan, lock = state["plan"], state["lock"]
     keys = ("adapter", "disposition", "signals", "worst_net_gain", "sum_net_gain", "worst_route_gain",
-            "savings_bps", "vetoes", "proof", "holm_p")
+            "savings_bps", "vetoes", "proof", "holm_p", "paired_spikes")
     standings = [{k: r[k] for k in keys if k in r} for r in report["results"]]
     with ledger(trust) as (db, live):
         require(canonical(live) == canonical(state), "round already advanced")
@@ -429,8 +429,8 @@ def confirm_draw(trust, pool, folder):
                       signals=state["signals"], standings=state["standings"], baseline=state["baseline"])
 
 
-def review_request(state, folder, trust):
-    """Build a request only after checking the original ledgers and signed billing."""
+def _confirmation(state, folder, trust):
+    """Replay the original ledgers, captures, grades and billing before either review."""
     require(state["stage"] == "confirmation", "no open confirmation")
     require(state["build"] == sponsor.build_digest(), "different confirmation build")
     receipts.baseline_originals(folder, state["baseline"])
@@ -441,9 +441,36 @@ def review_request(state, folder, trust):
     result = confirmation.confirm(state["plan"], passes, canonical(state["plan"]),
                                   limits=state["baseline"]["limits"])
     claims = sorted(set(state["signals"]).intersection(result["signals"]))
-    review = sponsor.unsigned(dict(scope=RULES, previous=canonical(state), proof=proof,
-                                   result=result, claims=claims), REVIEW_HASH)
-    return review, refs, attempts
+    body = dict(scope=RULES, previous=canonical(state), proof=proof, result=result, claims=claims)
+    return body, refs, attempts
+
+
+def audit_request(state, folder, trust, destination):
+    """Only blind, paired evidence may leave the controller for independent review."""
+    body, _, _ = _confirmation(state, folder, trust)
+    return audit.export(state, body, folder, trust, destination)
+
+
+def review_request(state, folder, trust):
+    """Both the review request and final replay require independent evidence of a win."""
+    body, refs, attempts = _confirmation(state, folder, trust)
+    receipt, agrees = None, True
+    if body["claims"]:
+        scope, expected = audit.collect(state, body, folder, trust)
+        receipt, agrees = audit.verify(folder, trust, scope, expected)
+        body["proof"]["audit"] = receipt
+    # Pin the first complete signed return, including a disagreement. Replaying
+    # the same decision is idempotent. A second ballot cannot erase a veto.
+    key = canonical([receipts.AUDIT_HASH, body["previous"]])
+    with ledger(trust) as (db, live):
+        require(canonical(live) == body["previous"], "round already advanced")
+        prior = db.execute("SELECT owner FROM used WHERE ref=?", (key,)).fetchone()
+        if prior:
+            require(prior[0] == receipt, "changed independent audit")
+        elif receipt:
+            funding.consume(db, receipt, [key, canonical(receipt)])
+    require(agrees, "independent audit disagrees with grades")
+    return sponsor.unsigned(body, REVIEW_HASH), refs, attempts
 
 
 def finish(trust, folder, review):
@@ -535,6 +562,8 @@ def statement(trust, offer, closure):
             result = "champion" if closed["stage"] == "replaced" else "not_confirmed"
         else:
             result = closed.get("reason", "not_nominated")
+            if result == "tie" and adapter not in results.leaders(closed["standings"]):
+                result = "not_nominated"
         # No rubric, examples, scores, other identities or development signals.
         return sponsor.unsigned(dict(**HOLD, round=closed["round"], closure=closure, offer=canonical(offer),
                                      protocol=plan["protocol"], outcome=result, balances=balances,
@@ -594,6 +623,7 @@ def main(argv=None):
     command("compare", "directory")
     command("confirm-draw", "pool", "folder")
     command("nominate", "bundle", "directory", "spool", "assets", "records")
+    command("audit", "folder")
     command("review", "folder")
     command("finish", "folder", "signed")
     command("cancel", "stop").add_argument("--records", type=Path)
@@ -636,6 +666,10 @@ def main(argv=None):
         result = confirm_draw(trust, load(args.pool), args.folder)
     elif args.command == "nominate":
         result = nominate(trust, load(args.bundle), args.directory, args.spool, args.assets, args.records)
+    elif args.command == "audit":
+        pin = audit_request(status(trust), args.folder, trust, args.out)
+        print(json.dumps(dict(**HOLD, stage="unsigned", digest=pin)))
+        return
     elif args.command == "review":
         result, _, _ = review_request(status(trust), args.folder, trust)
     elif args.command == "finish":

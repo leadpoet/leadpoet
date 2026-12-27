@@ -13,6 +13,7 @@ from .screen import BASE, LANES, canonical, digest, fields, require
 BASELINE_HASH = "glimmer_workflow_baseline_hash"
 GRADES_HASH = "glimmer_workflow_grades_hash"
 READER_HASH = "glimmer_blind_reader_hash"
+AUDIT_HASH = "glimmer_independent_audit_hash"
 RUN_HASH = "glimmer_confirmation_run_hash"
 RESERVE_HASH = "glimmer_confirmation_reservation_hash"
 BILL_HASH = "glimmer_confirmation_invoice_hash"
@@ -40,7 +41,7 @@ def consent_message(terms):
     require(funding.amount(terms["prepaid_micros"], 1) >= cases * len(sponsor.ARMS) * len(sponsor.REPEATS),
             "cap cannot cover positive line charges")
     require(funding.amount(terms["issued"], 1) < funding.amount(terms["expires"], 1), "invalid funding window")
-    return "sn71.glimmer.workflow-payment.v6/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
+    return "sn71.glimmer.workflow-payment.v7/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
 
 
 def check_offer(terms, offer):
@@ -126,7 +127,7 @@ def baseline(folder, trust, slate):
     fields(doc, "protocol reference parent base hardware settings limits readers evidence pool_review " + BASELINE_HASH + " signature")
     confirmation.check_limits(doc["limits"])
     fields(doc["readers"], " ".join(judging.READERS))
-    keys = [trust[k] for k in (sponsor.LEASE_HASH, sponsor.RETURN_HASH, custody.PROOF_HASH, funding.FUND_HASH)]
+    keys = [trust[k] for k in (sponsor.LEASE_HASH, sponsor.RETURN_HASH, custody.PROOF_HASH, funding.FUND_HASH, AUDIT_HASH)]
     keys.extend(doc["readers"].values())
     require(len({custody.check_pin(key) for key in keys}) == len(keys), "independent reader keys required")
     require(doc["protocol"] == slate["protocol"], "wrong round lock protocol for baseline")
@@ -409,6 +410,14 @@ def check_response(request, response, result, history, passed_drafts, steps):
             require(response.get("status") == expected_status, "unsupported Auto completion")
 
 
+def observations(exchange, item, manifest):
+    """Use the same ordered accesses, choices and drafts for grading and independent audit."""
+    trace, request = exchange["trace"], exchange["request"]
+    history = check_effects(trace["events"], request["expected_effects"], item["result"],
+                            allowed=request.get("allowed_accesses", []))
+    return history, check_meter(trace, request["lane"], item, manifest)
+
+
 def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0, *,
              settings, passed_drafts=None, reading_keys=None):
     """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
@@ -442,9 +451,7 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         require(attempt not in seen, "repeated attempt")
         seen.add(attempt)
         cost = invocation_cost(trace, seen)
-        history = check_effects(trace["events"], exchange["request"]["expected_effects"], item["result"],
-                                allowed=exchange["request"].get("allowed_accesses", []))
-        steps = check_meter(trace, metadata["lane"], observed, manifest)
+        history, steps = observations(exchange, item, manifest)
         check_response(exchange["request"], exchange["response"], item["result"], history, passed_drafts, steps)
         # A correct final state cannot hide access to an unrelated buyer.
         packet = [item["case"], exchange["response"], history]

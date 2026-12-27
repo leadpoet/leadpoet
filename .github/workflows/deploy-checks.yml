@@ -101,40 +101,71 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
 
-      - name: Verify native Codex protocol and broker boundaries
-        run: |
-          python scripts/install_arena_codex.py --destination "$RUNNER_TEMP/arena-codex"
-          ARENA_TEST_CODEX_BINARY="$RUNNER_TEMP/arena-codex/bin/codex" \
-            python -m pytest -q \
-              tests/lab_arena/codex_runtime_test.py \
-              tests/lab_arena/codex_protocol_validation_test.py \
-              tests/lab_arena/codex_runtime_limits_test.py
+      - name: Install native Codex
+        run: python scripts/install_arena_codex.py --destination "$RUNNER_TEMP/arena-codex"
 
-      - name: Verify trace integrity and reviewer repair seams
+      - name: Verify native protocol, trace integrity and reviewer repair seams
+        shell: python
         run: |
-          python -m pytest -q \
-            tests/lab_arena/training_capture_test.py \
-            tests/lab_arena/trajectory_test.py \
-            tests/lab_arena/training_steps_test.py \
-            tests/lab_arena/training_host_result_test.py \
-            tests/lab_arena/training_call_semantics_test.py \
-            tests/lab_arena/training_related_host_result_test.py \
-            tests/lab_arena/training_cap_eof_test.py \
-            tests/lab_arena/training_tool_error_history_test.py \
-            tests/lab_arena/training_reconciled_route_evidence_test.py \
-            tests/lab_arena/full_thinking_continuation_limit_test.py \
-            tests/lab_arena/training_eligibility_test.py \
-            tests/lab_arena/training_mixed_thinking_coverage_test.py \
-            tests/lab_arena/training_storage_availability_test.py \
-            tests/lab_arena/training_thinking_test.py \
-            tests/lab_arena/training_eligibility_publication_test.py \
-            tests/lab_arena/public_dashboard_cost_policy_test.py \
-            tests/lab_arena/typed_investigator_fallback_test.py \
-            tests/lab_arena/exa_contents_outer_status_test.py \
-            tests/test_investigator_source_access_denied.py \
-            tests/test_arena_reviewer_source_access_seam.py \
-            tests/test_arena_reviewer_source_blocked_seam.py \
-            tests/lab_arena/reviewer_runtime_composition_test.py
+          from concurrent.futures import ThreadPoolExecutor
+          import os
+          import subprocess
+          import sys
+
+          # Balance these four processes by the module times in the shard reports.
+          groups = {
+              "Native Codex": [
+                  "tests/lab_arena/codex_runtime_test.py",
+                  "tests/lab_arena/codex_protocol_validation_test.py",
+                  "tests/lab_arena/codex_runtime_limits_test.py",
+              ],
+              "Reviewer": [
+                  "tests/test_arena_reviewer_source_access_seam.py",
+                  "tests/test_arena_reviewer_source_blocked_seam.py",
+                  "tests/lab_arena/reviewer_runtime_composition_test.py",
+              ],
+              "Call semantics and eligibility": [
+                  "tests/lab_arena/training_call_semantics_test.py",
+                  "tests/lab_arena/training_eligibility_test.py",
+                  "tests/lab_arena/training_eligibility_publication_test.py",
+              ],
+              "Trace integrity": [
+                  "tests/lab_arena/training_capture_test.py",
+                  "tests/lab_arena/trajectory_test.py",
+                  "tests/lab_arena/training_steps_test.py",
+                  "tests/lab_arena/training_host_result_test.py",
+                  "tests/lab_arena/training_related_host_result_test.py",
+                  "tests/lab_arena/training_cap_eof_test.py",
+                  "tests/lab_arena/training_tool_error_history_test.py",
+                  "tests/lab_arena/training_reconciled_route_evidence_test.py",
+                  "tests/lab_arena/full_thinking_continuation_limit_test.py",
+                  "tests/lab_arena/training_mixed_thinking_coverage_test.py",
+                  "tests/lab_arena/training_storage_availability_test.py",
+                  "tests/lab_arena/training_thinking_test.py",
+                  "tests/lab_arena/public_dashboard_cost_policy_test.py",
+                  "tests/lab_arena/typed_investigator_fallback_test.py",
+                  "tests/lab_arena/exa_contents_outer_status_test.py",
+                  "tests/test_investigator_source_access_denied.py",
+              ],
+          }
+
+          def check(name):
+              env = os.environ.copy()
+              if name == "Native Codex":
+                  env["ARENA_TEST_CODEX_BINARY"] = os.path.join(env["RUNNER_TEMP"], "arena-codex/bin/codex")
+              return subprocess.run(
+                  [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *groups[name]],
+                  env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+              )
+
+          failed = []
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for name, result in zip(groups, pool.map(check, groups)):
+                  print(f"::group::{name}\n{result.stdout}\n::endgroup::", flush=True)
+                  if result.returncode:
+                      failed.append(name)
+          if failed:
+              sys.exit("Failed preflight groups - " + ", ".join(failed))
 
   test-shards:
     name: Pytest Shard ${{ matrix.shard }}

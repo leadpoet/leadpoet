@@ -117,12 +117,14 @@ def signed(folder, name, kind, issuer, trust):
 
 
 def baseline_originals(folder, doc):
-    """Keep both independent review originals available through final replay."""
+    """Keep the independent reviews and their private source map through replay."""
     review = doc["pool_review"]
-    fields(review, "mode discovery confirmation evidence")
-    require(review["evidence"] != doc["evidence"], "separate pool review required")
+    fields(review, "mode discovery confirmation evidence sources")
+    pins = (review["sources"], review["evidence"], doc["evidence"])
+    require(len({digest(key) for key in pins}) == 3, "separate pool review required")
     for report in (doc, review):
         funding.evidence(folder / "evidence", report["evidence"])
+    return _json(funding.evidence(folder / "evidence", review["sources"]))
 
 
 def baseline(folder, trust, slate):
@@ -141,8 +143,7 @@ def baseline(folder, trust, slate):
     fields(doc["settings"], " ".join(LANES))
     for pin in doc["settings"].values():
         digest(pin)
-    baseline_originals(folder, doc)
-    return doc
+    return doc, baseline_originals(folder, doc)
 
 
 def _charge(event, seen):

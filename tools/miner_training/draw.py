@@ -239,6 +239,47 @@ def _check_crossing(pool, variants):
     require(values[False] != values[True], "duplicate contrast value")
 
 
+# Stable identities assigned by the source reviewer before task authoring.
+UNITS = ("event", "decision_group")
+CONTEXT = ("seller", "account", "scenario_source", "template_family")
+OTHER_SPLITS = ("training", "red_team", "excluded")
+
+
+def check_sources(sources, pool, holdout, registered):
+    """Verify complete coverage and return only new, opaque registry entries."""
+    fields(sources, " ".join(("discovery", "confirmation") + OTHER_SPLITS))
+    for split, tasks in (("discovery", pool), ("confirmation", holdout)):
+        require(type(sources[split]) is dict and
+                sources[split].keys() == {row["family"] for row in tasks.values()}, "incomplete source map")
+
+    owners = {}
+    for split, rows in sources.items():
+        require(type(rows) is dict, "invalid source split")
+        for family, source in rows.items():
+            fields(source, " ".join(UNITS + CONTEXT))
+            for name, value in {"family": family, **source}.items():
+                require(digest(value) not in ("0" * 64, NO_KEY), "unknown source")
+                identity = canonical(["glimmer-source-v1", name, value])
+                # Preserve the whole declaration, even for an undrawn holdout.
+                # An evaluation unit can belong to only one family. Contexts
+                # can recur within their original split.
+                owner = [identity, split]
+                if name == "family":
+                    owner.append(source)
+                elif name in UNITS and split not in OTHER_SPLITS:
+                    require(identity not in owners, "repeated source unit")
+                    owner.append(family)
+                binding = (canonical(owner), name == "family" and split in OTHER_SPLITS)
+                require(owners.setdefault(identity, binding) == binding, "shared source across pools")
+
+    for identity, owner, cumulative in registered:
+        if identity in owners:
+            require(owners.pop(identity) == (owner, cumulative), "previously registered source changed")
+        else:
+            require(not cumulative, "missing non-scoring inventory")
+    return owners
+
+
 def available(pool, pool_pin, count, retired, *, workflows=False):
     """Check the complete pool and return available families without drawing.
 

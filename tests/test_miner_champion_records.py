@@ -132,6 +132,23 @@ def fixture_launch(state):
     return dict(raw, registered=raw["issued"], registration=canonical(state["reservation"]))
 
 
+def source_map(pool, holdout):
+    # Independent invented registry entries for schema tests only. In actual
+    # reviews the source IDs precede task authoring and survive relabelling.
+    columns = ("event", "decision_group", "seller", "account", "scenario_source", "template_family")
+
+    def rows(tasks):
+        families = {r["family"] for r in tasks.values()}
+        return {f: {k: canonical(["fixture-source", f, k]) for k in columns} for f in families}
+
+    return dict(discovery=rows(pool), confirmation=rows(holdout), training={}, red_team={}, excluded={})
+
+
+def transfer_sources(records, confirm):
+    pin = read(records / "baseline.json")["pool_review"]["sources"]
+    assert original(confirm, (records / "evidence" / pin).read_bytes()) == pin
+
+
 def baseline(folder, reviewer, slate, pool, holdout, mode="workflows"):
     (folder / "evidence").mkdir(parents=True, exist_ok=True)
     settings = {lane: canonical(["best non-training settings", lane]) for lane in LANES}
@@ -139,6 +156,7 @@ def baseline(folder, reviewer, slate, pool, holdout, mode="workflows"):
                    protocol=slate["protocol"], base=BASE, parent=slate["parent"], reference=slate["reference"],
                    hardware=canonical("fixture hardware"), settings=settings, limits=_LIMITS,
                    pool_review=dict(mode=mode, discovery=canonical(pool), confirmation=canonical(holdout),
+                                    sources=original(folder, json.dumps(source_map(pool, holdout), sort_keys=True).encode()),
                                     evidence=original(folder, b"fixture source and key review")),
                    readers={name: dict(der=s.public_key_der.hex(), hash=s.public_key_hash)
                             for name, s in _READERS.items()},

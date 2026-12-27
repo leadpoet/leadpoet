@@ -59,6 +59,7 @@ def configure(cli):
     exercises.add_argument("--answers", action="store_true", help="Include the public answer key.")
     grade = commands.add_parser("score", help="Grade local predictions keyed by public case ID.")
     grade.add_argument("predictions", type=Path)
+    grade.add_argument("--mistakes", action="store_true", help="Show failed public IDs and correct answers.")
     for parser in (exercises, grade):
         parser.add_argument("--seed", default=DEFAULT_SEED)
     for name, help_text in (("quote", "Inspect a private quote and get the exact digest for consent."),
@@ -101,7 +102,8 @@ def _run(args):
         return dict(cases=len(cases), answers_included=args.answers)
     if command == "score":
         from .intake import _json, JSON_LIMIT
-        return practice.practice_report(args.seed, _json(adapter.read_regular_file(args.predictions, JSON_LIMIT)))
+        predictions = _json(adapter.read_regular_file(args.predictions, JSON_LIMIT))
+        return practice.practice_report(args.seed, predictions, mistakes=args.mistakes)
     if command in ("quote", "consent"):
         from . import receipts, sponsor
         from .intake import _json, JSON_LIMIT

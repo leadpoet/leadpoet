@@ -35,6 +35,28 @@ def test_current_rank_holds_and_original_caps():
     assert not choose(p, [(b,i,0,cap)for b,i,_,cap in rows], set(), 3)[0]
 
 
+def test_queue_heads_keep_their_comparison_rank_until_picked(monkeypatch):
+    from scripts import collection_frontier_priority as priority
+
+    packs = {"a": pack(QWEN), "b": pack(KIMI), "c": pack(QWEN, ordinal=411)}
+    rows = [(b, i, 2, CAPS[p["pattern"][0][0]]) for b, p in packs.items() for i in (0, 1)]
+    comparisons = {"b": {packs["b"]["cases"][0]: {KIMI: [0, 1]}},
+                   "c": {packs["c"]["cases"][0]: {QWEN: [0]}}}
+    original = priority.sha256
+    hashes = []
+
+    def counted(data):
+        hashes.append(data)
+        return original(data)
+
+    monkeypatch.setattr(priority, "sha256", counted)
+    picked, pending = choose(packs, rows, set(), 6, comparisons=comparisons)
+    assert pending == 0
+    assert [r["b"] for r in picked[:2]] == ["b", "b"]
+    assert sorted((r["b"], r["i"]) for r in picked) == [(b, i) for b in packs for i in (0, 1)]
+    assert len(hashes) == len(packs)
+
+
 def test_frozen_train_split_and_provider_route():
     p = {"a": pack(QWEN, ordinal=201)}
     with pytest.raises(ValueError, match="case"):

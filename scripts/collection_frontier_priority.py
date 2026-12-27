@@ -82,9 +82,14 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None, a
         matched = bool(slots) and all(r["i"] in slots for r in group)
         return (not matched, len(group), sha256((first["scenario"] + first["b"]).encode()).digest())
 
-    # Prefer complete eight-draw comparisons with verified mixed student results, then
-    # preserve the existing short-group and deterministic case ordering.
-    queues = {cell: sorted(cases.values(), key=rank, reverse=True) for cell, cases in groups.items()}
+    def ranked_queue(cases):
+        # Only the comparison flag matters across cells. Drop the sort
+        # digests after ordering this cell and keep ties stable.
+        ranked = [(rank(group), group) for group in cases.values()]
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        return [(unmatched, group) for (unmatched, _, _), group in ranked]
+
+    queues = {cell: ranked_queue(cases) for cell, cases in groups.items()}
     # Fast routes can run out while slow routes still occupy the aggregate queue.
     # Keep enough original draws per model for the observed writer backup interval.
     model_ready = Counter()
@@ -105,16 +110,16 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None, a
         model_ready[item["model"]] += 1
         remaining -= 1
     while True:
-        eligible = [cell for cell, queue in queues.items() if queue and len(queue[-1]) <= remaining]
+        eligible = [cell for cell, queue in queues.items() if queue and len(queue[-1][1]) <= remaining]
         if not eligible:
             eligible = [
                 cell for cell, queue in queues.items()
-                if queue and len(queue[-1]) <= targets.get(cell[-1], 0) - model_ready[cell[-1]]
+                if queue and len(queue[-1][1]) <= targets.get(cell[-1], 0) - model_ready[cell[-1]]
             ]
         if not eligible:
             break
-        cell = min(eligible, key=lambda key: (rank(queues[key][-1])[0], pending[key], key))
-        group = queues[cell].pop()
+        cell = min(eligible, key=lambda key: (queues[key][-1][0], pending[key], key))
+        _, group = queues[cell].pop()
         picks.extend(group)
         pending[cell] += len(group)
         model_ready[cell[-1]] += len(group)

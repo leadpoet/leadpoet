@@ -277,13 +277,21 @@ def test_staff_order_worked_example_charges_ten_leads_and_signs_receipt(store):
     assert broker.call(token, deepline()).status == 200
 
     assert service.heartbeat(order_id)["spent_usd"] == "1.00"
-    done = service.finish(order_id, {"status": "delivered", "leads_delivered": 10, "delivery_url": "https://files.example/o.csv"})
+    with pytest.raises(LeadOrderServiceError) as invalid:
+        service.finish(order_id, {"status": "delivered", "leads_delivered": 10, "delivery_url": "https:///o.csv"})
+    assert (invalid.value.status, invalid.value.code) == (422, "delivery_url_invalid")
+    pending = service.order_view(staff, order_id)
+    assert pending["status"] == "running" and pending["charge_microusd"] is None and pending["receipt"] is None
+    url = "https://files.example/o.csv?part=1&signature=fixture%2Fprivate"
+    done = service.finish(order_id, {"status": "delivered", "leads_delivered": 10, "delivery_url": url})
+    assert service.order_view(staff, order_id)["delivery_url"] == url
     assert done["charged_usd"] == "2.00"
     assert service.heartbeat(order_id)["continue"] is False
     # spend $1.00; charge = min($2 hold, max(10 x $0.20, ceil(0.4 x $1))) = $2.00
     assert done["charge_microusd"] == 2 * USD
     assert done["charge_microusd"] == money.charge_microusd(POLICY, hold_microusd=2 * USD, delivered=10, spend_microusd=USD)
     public = service.public_receipt(placed["order_id"])
+    assert "delivery_url" not in json.dumps(public) and "fixture%2Fprivate" not in json.dumps(public)
     receipt = public["receipt"]
     assert receipt["spend_microusd"] == USD and receipt["rewards_microusd"] == {}  # staff: Leadpoet keys, no rewards
     receipts.verify_receipt(receipt, calls=public["calls"], public_key_der=SIGNER.public_key_der,

@@ -50,8 +50,12 @@ class _View(LeadOrderService):
         return {"status": "running", "leads_requested": 10}
 
 
-@pytest.mark.parametrize("url", [None, "", "http://files.example/o.csv", "s3://bucket/o.csv",
-                                 "/srv/gateway/o.csv", "https://" + "a" * 2050])
+@pytest.mark.parametrize("url", [
+    None, "", "http://files.example/o.csv", "s3://bucket/o.csv", "/srv/gateway/o.csv", "https://" + "a" * 2050,
+    "https://", "https:///file.csv", "https://?token=example", "https://#part", "https:// ",
+    "https://bad host/o.csv", "https://files.example:bad/o.csv", "https://[broken/o.csv",
+    "https://user@files.example/o.csv", "https://files.example/\nfile", "HTTPS://files.example/o.csv",
+])
 def test_delivered_orders_need_an_external_https_delivery_url(url):
     payload = {"status": "delivered", "leads_delivered": 3}
     if url is not None:

@@ -101,8 +101,7 @@ def identifiers(pool, selected):
     for key in selected:
         ids.add(pool[key]["family"])
         if "input_sha256" in pool[key]:
-            ids.add(pool[key]["input_sha256"])
-            ids.add(pool[key]["normalized_input_sha256"])
+            ids.update(pool[key][field] for field in draw.WORKFLOW_PINS)
     return ids
 
 

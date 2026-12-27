@@ -185,8 +185,8 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
                 and type(exchange.get("response")) is dict and exchange["response"], "wrong raw exchange")
         metadata = draw.workflow_case(exchange["request"])
         require(canonical(metadata) == item["case"], "wrong raw exchange")
-        metadata.pop("input_sha256")
-        metadata.pop("normalized_input_sha256")
+        for field in draw.WORKFLOW_PINS:
+            metadata.pop(field)
         require(metadata == cases.get(item["case"]), "wrong case metadata")
         observed = {key: item[key] for key in ("arm", "model", "attempt", "input_tokens", "tokens", "wall_ms")}
         trace = exchange.get("trace")

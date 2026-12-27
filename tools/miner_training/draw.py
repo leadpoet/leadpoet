@@ -2,8 +2,13 @@
 
 import unicodedata
 
-from .screen import LANES, canonical, digest, fields, require
 from .sales import contains_public_practice
+from .screen import LANES, canonical, digest, fields, require
+
+INPUT_PINS = ("input_sha256", "normalized_input_sha256")
+PAIR_PINS = ("pair_sha256", "normalized_pair_sha256")
+WORKFLOW_PINS = INPUT_PINS + PAIR_PINS
+WORKFLOW_FIELDS = "family lane permitted " + " ".join(WORKFLOW_PINS)
 
 
 def _normalized_input(value):
@@ -18,13 +23,33 @@ def _normalized_input(value):
     return value
 
 
+def _pair_context(value, path):
+    """Mask one declared decision fact, keeping every other input exactly fixed."""
+    if not path:
+        require(value is None or type(value) in (bool, int, float, str), "contrast must name a scalar")
+        return None
+    key = path[0]
+    require((type(value) is dict and type(key) is str and key in value)
+            or (type(value) is list and type(key) is int and 0 <= key < len(value)),
+            "invalid contrast path")
+    masked = value.copy()
+    masked[key] = _pair_context(value[key], path[1:])
+    return masked
+
+
 def workflow_case(request):
     """Commit the private case metadata and exact input. Only inputs go to the model."""
-    fields(request, "family lane permitted inputs")
+    fields(request, "family lane permitted inputs contrast")
     require(request["lane"] in LANES and type(request["permitted"]) is bool, "invalid workflow metadata")
     require(type(request["inputs"]) is dict and request["inputs"], "missing workflow input")
     require(not contains_public_practice(request["inputs"]), "public practice in workflow input")
+    path = request["contrast"]
+    require(type(path) is list and path, "missing contrast path")
+    context = _pair_context(request["inputs"], path)
     return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
+                pair_sha256=canonical(["sn71-paired-context-v1", path, context]),
+                normalized_pair_sha256=canonical(["sn71-normalized-paired-context-v1",
+                                                  path, _normalized_input(context)]),
                 input_sha256=canonical(request["inputs"]),
                 normalized_input_sha256=canonical(["sn71-workflow-normalized-input-v1",
                                                    _normalized_input(request["inputs"])]))
@@ -46,16 +71,22 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
         digest(item)
 
     families, inputs, reused = {}, {}, set()
+    pairs_by_lane, context_owners = {}, {}
     for key, case in pool.items():
         digest(key)
-        fields(case, "family lane permitted input_sha256 normalized_input_sha256"
-               if workflows else "family lane permitted")
+        fields(case, WORKFLOW_FIELDS if workflows else "family lane permitted")
         family = digest(case["family"])
         lane, permitted = case["lane"], case["permitted"]
         require(lane in LANES and type(permitted) is bool, "invalid case")
         if workflows:
             require(key == canonical(case), "unbound workflow metadata")
-            for field in ("input_sha256", "normalized_input_sha256"):
+            context = tuple(digest(case[field]) for field in PAIR_PINS)
+            require(pairs_by_lane.setdefault((family, lane), context) == context, "unmatched workflow context")
+            for pin in context:
+                require(context_owners.setdefault(pin, family) == family, "context shared across families")
+                if pin in retired:
+                    reused.add(family)
+            for field in INPUT_PINS:
                 fingerprint = digest(case[field])
                 require(inputs.setdefault(fingerprint, (family, permitted)) == (family, permitted),
                         "input shared across families or permissions")

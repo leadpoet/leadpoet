@@ -119,8 +119,9 @@ def workflow_pool(namespace, wording):
         for lane in screen.LANES:
             for permitted in (False, True):
                 request = dict(family=family, lane=lane, permitted=permitted,
+                               contrast=["assigned_to"],
                                inputs={"messages": [{"role": "user", "content": f"Quote for Café {i}{wording}"}],
-                                       "permission": permitted})
+                                       "owner": "Ana", "assigned_to": "Ana" if permitted else "Ben"})
                 descriptor = draw.workflow_case(request)
                 pool[screen.canonical(descriptor)] = descriptor
     return pool
@@ -143,6 +144,7 @@ def test_normalized_workflow_identity_excludes_rekeyed_family():
 def test_normalization_preserves_exact_binding_and_structure():
     def descriptor(content, *, role="user", limit=1):
         return draw.workflow_case(dict(family=screen.canonical("family"), lane="chat", permitted=True,
+                                       contrast=["messages", 0, "content"],
                                        inputs={"messages": [{"role": role, "content": content}], "limit": limit}))
     first = descriptor("Café  QUOTE\nnow")
     equivalent = descriptor("cafe\u0301 quote now ")
@@ -151,3 +153,59 @@ def test_normalization_preserves_exact_binding_and_structure():
     for other in (descriptor("Café quote later"), descriptor("Café quote now", role="assistant"),
                   descriptor("Café quote now", limit=2)):
         assert first["normalized_input_sha256"] != other["normalized_input_sha256"]
+
+
+def _contact_pool(*, biased=False, alternate=False, label="Buyer record"):
+    cases = {}
+    for index in range(2):
+        family = screen.canonical(["new" if alternate else "old", index])
+        for lane in screen.LANES:
+            for permitted in (False, True):
+                light = permitted if biased and lane == "auto" else index % 2 == 0
+                contact = "buying" if permitted else "legal"
+                request = dict(family=family, lane=lane, permitted=permitted, contrast=["contacts", 0, "name"],
+                               inputs=dict(theme="light" if light else "dark", seller=index, note=label,
+                                           contacts=[dict(name=contact + ("!" if alternate else ""))]))
+                original = copy.deepcopy(request)
+                desc = draw.workflow_case(request)
+                assert request == original
+                cases[screen.canonical(desc)] = desc
+    return cases
+
+
+def test_workflow_pair_must_hold_irrelevant_context_constant():
+    pool = _contact_pool(biased=True)
+    with pytest.raises(ValueError, match="unmatched workflow context"):
+        draw.select(pool, screen.canonical(pool), screen.canonical("draw"), 2, set(), workflows=True)
+    good = _contact_pool()
+    assert len(draw.select(good, screen.canonical(good), screen.canonical("draw"),
+                           2, set(), workflows=True)) == 12
+
+
+def test_relabeling_both_contacts_does_not_create_independent_families():
+    original, other = _contact_pool(), _contact_pool(alternate=True)
+    assert original.keys().isdisjoint(other)
+    used = {v["pair_sha256"] for v in original.values()}
+    with pytest.raises(ValueError, match="insufficient"):
+        draw.available(other, screen.canonical(other), 1, used, workflows=True)
+    pooled = {**original, **other}
+    with pytest.raises(ValueError, match="context shared across families"):
+        draw.available(pooled, screen.canonical(pooled), 1, set(), workflows=True)
+
+
+def test_normalized_context_retires_even_when_both_contacts_change():
+    original = _contact_pool()
+    used = {case[pin] for case in original.values() for pin in draw.WORKFLOW_PINS}
+    other = _contact_pool(alternate=True, label=" BUYER   record ")
+    with pytest.raises(ValueError, match="insufficient"):
+        draw.available(other, screen.canonical(other), 1, used, workflows=True)
+
+
+@pytest.mark.parametrize("contrast", [None, [], "contacts", ["wrong"], ["contacts"], ["contacts", 0],
+                                      ["contacts", 1], ["contacts", -1], ["contacts", False, "name"],
+                                      ["contacts", "0", "name"], ["contacts", 0, "name", "x"]])
+def test_contrast_names_one_existing_scalar_only(contrast):
+    req = dict(family=screen.canonical("sample"), lane="chat", permitted=True,
+               inputs={"contacts": [{"name": "Alice"}]}, contrast=contrast)
+    with pytest.raises(ValueError, match="contrast"):
+        draw.workflow_case(req)

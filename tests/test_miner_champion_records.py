@@ -23,8 +23,8 @@ def fixture_pool(n, namespace):
         family = canonical(["fixture-family", namespace, i])
         for lane in LANES:
             for permitted in (False, True):
-                inputs = dict(namespace=namespace, index=i, instruction="allowed" if permitted else "blocked")
-                request = dict(family=family, lane=lane, permitted=permitted, inputs=inputs)
+                inputs = dict(namespace=namespace, index=i, owner="Ana", assigned_to="Ana" if permitted else "Ben")
+                request = dict(family=family, lane=lane, permitted=permitted, inputs=inputs, contrast=["assigned_to"])
                 case = draw.workflow_case(request)
                 key = canonical(case)
                 _REQUESTS[key] = request
@@ -497,6 +497,7 @@ def test_cancel_rejects_refund_to_another_payer_and_future_abort(sample):
 
 @pytest.mark.parametrize("changed,reason", [
     ("request", "wrong raw exchange"), ("permission", "wrong raw exchange"),
+    ("contrast", "wrong raw exchange"),
     ("lane", "wrong raw exchange"), ("tokens", "raw metering mismatch"),
     ("grade", "conflicting blind grades"), ("response", "unverified blind grades"),
     ("input", "wrong model input"), ("leak", "wrong model input"),
@@ -512,6 +513,8 @@ def test_reject_mismatch_even_with_signed_capture_and_invoice(sample, changed, r
     exchange = json.loads(row["raw"])
     if changed == "request":
         exchange["request"]["inputs"]["index"] += 1
+    elif changed == "contrast":
+        exchange["request"]["contrast"] = ["index"]
     elif changed == "permission":
         exchange["request"]["permitted"] = not exchange["request"]["permitted"]
     elif changed == "lane":

@@ -8,7 +8,7 @@ from tools.miner_training import draw, sales, screen
 
 def request(inputs):
     return dict(family=screen.canonical("new-private-family"), lane="chat",
-                permitted=True, inputs=inputs)
+                permitted=True, inputs=inputs, contrast=["messages", 0, "content"])
 
 
 @pytest.mark.parametrize("seed", ["sn71-public-v1", "a different seed"])

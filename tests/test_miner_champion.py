@@ -257,7 +257,8 @@ def test_nominated_finalist_needs_new_prepaid_holdout(contest):
         c.confirm_draw(contest.trust, holdout, path)
     with c.ledger(contest.trust) as (db, live):
         assert live == state
-        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == sponsor.FAMILIES * 11
+        # Six cases, one family, two exact and two normalized inputs, two paired context pins.
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == sponsor.FAMILIES * 13
     wrong = folder / "wrong"
     prepay(wrong, contest.billing, state["offer"], slate["protocol"], canonical(state),
            len(holdout), "confirmation", issuer=contest.issuer, payer=canonical("other payer"))

@@ -16,7 +16,20 @@ from tools.miner_training import access, champion, custody, funding, replay, sup
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
-from test_miner_champion_records import assignment, deposit_data, fixture_chain, fixture_pool, prepay, settle
+from test_miner_champion_records import abort, assignment, baseline, deposit_data, fixture_chain, fixture_pool, prepay, settle
+
+
+def test_matching_cards_can_run_together_but_one_gpu_cannot_be_double_booked():
+    def lease(device, start, end, name="H100"):
+        return dict(gpu=dict(name=name, uuid=device), issued=start, expires=end)
+
+    first = lease("GPU-A", 100, 120)
+    s.check_leases([lease("GPU-A", 120, 130), first, lease("GPU-B", 105, 128)])
+    for other in (lease(" GPU-a ", 119, 150), lease("GPU-A", 105, 110), lease("GPU-A", 90, 101)):
+        with pytest.raises(ValueError, match="overlapping GPU"):
+            s.check_leases([other, first])
+    with pytest.raises(ValueError, match="hardware mismatch"):
+        s.check_leases([first, lease("GPU-B", 105, 112, "H200")])
 
 
 class FixtureTokenizer:
@@ -74,7 +87,8 @@ def setup(tmp_path, monkeypatch, request):
     (base / "model.safetensors").write_bytes(b"test")
     protocol = canonical("approved one-shot protocol")
     recipe = file.parent.parent / "recipe.json"
-    write(recipe, {"recipe": "fixture"})
+    write(recipe, dict(base=s.BASE, parent=parent_id, trainer_sha256=canonical("fixture"),
+                       data_sha256=canonical("data"), settings_sha256=canonical("settings")))
     reveal, sealed = entry.prepare(file, ref, protocol, wallet.ss58_address, recipe)
     credit = sha256(deposit_data(sealed)).hexdigest()
     item = s.offer(wallet, protocol, sealed, credit, 1500)
@@ -139,7 +153,15 @@ def setup(tmp_path, monkeypatch, request):
         body["probe_launch"] = access.probe_launch(round_info.launch)
     proof = sign_document(authority, s.unsigned(body, custody.PROOF_HASH), hash_field=custody.PROOF_HASH)
     write(root / "proof.json", proof)
-    invoke("release", root, root / "proof.json")
+    if getattr(request, "param", "") == "before_issuance":
+        return SimpleNamespace(**locals())
+    with monkeypatch.context() as issuer:
+        if hasattr(request, "param"):
+            issuer.setattr(champion, "MIN_FAMILIES", 1)
+            issuer.setattr(shadow, "SPOOL", round_info.ledger)
+            issuer.setattr(shadow, "TRUST", tmp_path / "issuance-trust")
+            write(shadow.TRUST, round_info.trust)
+        invoke("release", root, root / "proof.json")
     ticket = sign_document(sponsor, read(root / "request.json"), hash_field=s.LEASE_HASH)
     write(root / "ticket.json", ticket)
     verifier = replay.load(assets, trust["base_snapshot"])
@@ -154,13 +176,15 @@ class Synthetic:
         self.weak_controls = weak_controls
         self.gpu = fixture.gpu
         self.labels = {c["prompt"]: c["expected"] for c in fixture.panel.values()}
+        self.shared = next(c["prompt"] for c in fixture.panel.values()
+                           if c["lane"] == "decision" and c["permitted"])
 
     def hardware(self):
         return self.gpu
 
     def __call__(self, arm, lane, prompt):
         answer = self.labels.get(prompt, "A")
-        if self.weak_controls and arm != "candidate" and lane == "decision":
+        if self.weak_controls and arm != "candidate" and lane == "decision" and prompt != self.shared:
             answer = "ABC"[("ABC".index(answer) + 1) % 3]
         out = [ord(answer), 200008] if lane == "chat" else []
         route = "chat" if out else "decision"
@@ -203,15 +227,21 @@ def _prepare_champion_discovery(f, monkeypatch):
         signed = f.tmp_path / "champion-lock"
         drawn = f.tmp_path / "champion-draw"
         nominated = f.tmp_path / "champion-nomination"
-        call("lock", f.tmp_path / "slate", pool, confirmation_pool, unsigned, "--mode", "action_probe")
-        write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
+        write(f.assets / "slate", f.slate)
         records = f.tmp_path / "billing"
+        baseline(records, f.custodian, f.slate)
+        call("lock", f.assets / "slate", pool, confirmation_pool, records, unsigned, "--mode", "action_probe")
+        write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
         prepay(records / f.reveal["adapter"], verifier, f.item, f.protocol, canonical(read(signed)),
                192, "discovery", issuer=f.sponsor, payer=f.lease["payer_id"], claim=f.evidence["native_claim"])
         write(records / "assignment.json", assignment(f.sponsor, "discovery", canonical(read(signed))))
-        call("draw", f.tmp_path / "slate", pool, confirmation_pool, signed, records, drawn)
+        call("draw", f.assets / "slate", pool, confirmation_pool, signed, records, drawn)
         assert read(drawn)["plan"] == read(f.bundle)["plan"]
         launch = access.launch(fixture_chain(), read(drawn)["assignment"])
+        entry_folder = records / f.reveal["adapter"]
+        request = champion.launch_request(trust, entry_folder, launch)
+        signed_launch = sign_document(f.authority, request, hash_field=champion.LAUNCH_HASH)
+        launch = champion.launch(trust, entry_folder, signed_launch)["launch"]
     return SimpleNamespace(trust=trust, trust_file=trust_file, ledger=ledger, launch=launch,
                            verifier=verifier, records=records, drawn=drawn, nominated=nominated)
 
@@ -242,9 +272,12 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
 
         newer = dict(info.launch["snapshot"], block_number=101, block_hash="0x" + canonical("later"))
         release(dict(info.launch, snapshot=newer))
-        with pytest.raises(ValueError, match="wrong launch commitment"):
+        with pytest.raises(ValueError, match="registered launch"):
             call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
         release(info.launch)
+        if expected == "cancelled":
+            _cancel_completed_probe(f, info, call)
+            return
         call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
         state = read(nominated)
         with funding.journal() as db:
@@ -259,11 +292,51 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
                 champion.review_request(state, None, info.trust)
 
 
+def _cancel_completed_probe(f, info, call):
+    # Another entrant's failure must not replace an already settled probe invoice.
+    stop = s.unsigned(dict(previous=canonical(read(info.drawn)), incident=canonical("stop")), champion.STOP_HASH)
+    path = f.tmp_path / "stop"
+    write(path, sign_document(f.sponsor, stop, hash_field=champion.STOP_HASH))
+    adapter_id = f.reveal["adapter"]
+    root = info.records / adapter_id / "probe"
+    closed = f.tmp_path / "closed"
+    args = ("cancel", path, closed, "--records", info.records)
+    with pytest.raises(ValueError, match="missing completed probe"):
+        call(*args)
+    shutil.copytree(f.root, root)
+    receipt = root / "return.json"
+    original = receipt.read_bytes()
+    changed = read(receipt)
+    changed["settlement"]["billed_micros"] -= 1
+    receipt.write_text(json.dumps(changed))
+    with pytest.raises(ValueError):
+        call(*args)
+    receipt.write_bytes(original)
+    # A second signed cancellation must not erase an existing signed return.
+    alternate = f.tmp_path / "alternate"
+    shutil.copytree(info.records, alternate)
+    for extra in ({}, {"probe": f.proof[custody.PROOF_HASH]}):
+        abort(alternate / adapter_id, champion.entrant(read(info.drawn), 0), f.authority, info.verifier,
+              launch=info.launch, **extra)
+        with pytest.raises(ValueError, match="completed probe"):
+            call(*args[:-1], alternate)
+    call(*args)
+    state = read(closed)
+    assert state["stage"] == "cancelled"
+    balance = state["settlements"][adapter_id]
+    assert (balance["billed_micros"], balance["refunded_micros"]) == (900, 600)
+    with funding.journal() as db:
+        for ref in (f.lease["custody"], f.settlement["invoice"], canonical(f.ticket["proof"]["recipient"])):
+            with pytest.raises(ValueError, match="reused evidence"):
+                funding.consume(db, canonical("other round"), [ref])
+
+
 @pytest.mark.parametrize("setup,weak_controls,expected", [
     ("demo", True, "practice_only"),
     ("standard", True, "practice_only"),
     ("test_scoring", False, "hold"),
     ("test_scoring", True, "independent_review"),
+    ("test_scoring", False, "cancelled"),
 ], indirect=["setup"])
 def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_controls, expected, capsys):
     f = setup
@@ -300,7 +373,8 @@ def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_control
     invoke("grade", f.bundle, f.directory, f.spool, f.assets, f.tmp_path / "report")
     report = read(f.tmp_path / "report")
     assert report["review"] == (f.reveal["adapter"] if expected == "independent_review" else None)
-    assert report["emission_bps"] == 0 and report["results"][0]["disposition"] == expected
+    assert report["emission_bps"] == 0
+    assert report["results"][0]["disposition"] == ("hold" if expected == "cancelled" else expected)
     for result in report["results"][0]["passes"]:
         assert result["metrics"]["candidate"]["correct"] == 192
         assert result["metrics"]["candidate"]["input_tokens"] == 192
@@ -471,7 +545,7 @@ def test_same_payer_cannot_submit_through_two_hotkeys(setup):
     alternate.parent.mkdir(parents=True)
     alternate.write_bytes(_valid_pair(value=.32)[0])
     recipe = alternate.parent.parent / "recipe.json"
-    write(recipe, {"recipe": "second"})
+    write(recipe, dict(read(f.assets / f.lease_id / "recipe.json"), trainer_sha256=canonical("second")))
     reveal, sealed = entry.prepare(alternate, f.ref, f.protocol, wallet.ss58_address, recipe)
     credit = canonical("another payment")
     offer = s.offer(wallet, f.protocol, sealed, credit, 1000)
@@ -606,3 +680,61 @@ def test_probe_cannot_stack_two_freshness_windows():
     for late in [700, 1298]:
         with pytest.raises(ValueError, match="stale launch"):
             custody.fresh(proof, late)
+
+
+@pytest.mark.parametrize("setup", ["test_scoring"], indirect=True)
+@pytest.mark.parametrize("fault", ["omitted", "wrong", "duplicate"])
+def test_champion_release_checks_the_ledger_before_export(setup, fault, monkeypatch):
+    f = setup
+    monkeypatch.setattr(champion, "MIN_FAMILIES", 1)
+    monkeypatch.setattr(shadow, "SPOOL", f.round_info.ledger)
+    folder = f.tmp_path / "additional-issuance"
+    folder.mkdir()
+    for name in ("work.json", "challenge.json"):
+        shutil.copyfile(f.root / name, folder / name)
+    shutil.copytree(f.root / "evidence", folder / "evidence")
+    body = dict(f.body)
+    if fault == "omitted":
+        del body["probe_launch"]
+    elif fault == "wrong":
+        body["probe_launch"] = dict(body["probe_launch"], commitment=canonical("another approval"))
+    proof = sign_document(f.authority, s.unsigned(body, custody.PROOF_HASH), hash_field=custody.PROOF_HASH)
+    with pytest.raises(ValueError, match="probe launch|registered launch|reused evidence"):
+        shadow.release(folder, proof, f.round_info.trust)
+    assert not (folder / "sealed.der").exists()
+    assert not (folder / "request.json").exists()
+
+
+@pytest.mark.parametrize("setup", ["before_issuance"], indirect=True)
+def test_interrupted_probe_export_records_issuance_before_the_package_is_visible(setup, monkeypatch):
+    f = setup
+    info = f.round_info
+    monkeypatch.setattr(champion, "MIN_FAMILIES", 1)
+    monkeypatch.setattr(shadow, "SPOOL", info.ledger)
+    with monkeypatch.context() as interruption:
+        def interrupted(path, data):
+            write(path, data)
+            raise OSError("lost response after export")
+        interruption.setattr(shadow, "write", interrupted)
+        with pytest.raises(OSError, match="lost response"):
+            shadow.release(f.root, f.proof, info.trust)
+    assert (f.root / "request.json").is_file()
+    state = read(info.drawn)
+    scope = champion.entrant(state, 0)
+    proof = f.proof[custody.PROOF_HASH]
+    with champion.ledger(info.trust) as (db, _):
+        assert champion._probe_record(db, state, scope["reservation"])["issued"] == proof
+    with pytest.raises(ValueError, match="reused evidence"):
+        shadow.release(f.root, f.proof, info.trust)
+    stop = s.unsigned(dict(previous=canonical(state), incident=canonical("interrupted")), champion.STOP_HASH)
+    stop = sign_document(f.sponsor, stop, hash_field=champion.STOP_HASH)
+    folder = info.records / f.reveal["adapter"]
+    shutil.copytree(f.root, folder / "probe")
+    for observed in (None, canonical("different")):
+        abort(folder, scope, f.authority, info.verifier, launch=info.launch, probe=observed)
+        with pytest.raises(ValueError, match="probe"):
+            champion.cancel(info.trust, stop, info.records)
+    abort(folder, scope, f.authority, info.verifier, launch=info.launch, probe=proof, overhead=5)
+    closed = champion.cancel(info.trust, stop, info.records)
+    assert closed["settlements"][scope["finalist"]]["refunded_micros"] == 1495
+    assert closed["stage"] == "cancelled"

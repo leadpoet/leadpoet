@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from bittensor_wallet import Keypair
 import pytest
 
-from test_miner_adapter import _valid_pair
+from test_miner_adapter import _bf16, _entries, _pack, _valid_pair
 from tools.miner_training import adapter, entry, intake, screen, sponsor
 
 
@@ -140,6 +140,37 @@ def test_rejects_parent_replay(sample):
         (first / "candidate" / adapter.ADAPTER_FILENAME).read_bytes())
     pin = put(root / "ledger.json", ledger)
     with pytest.raises(ValueError, match="parent replay"):
+        intake.prepare(root, pin)
+    assert not (root / "slate.json").exists()
+
+
+@pytest.mark.parametrize("source", ["parent", "peer", "zero"])
+def test_rejects_freshly_signed_equivalent_update(sample, source):
+    root, ledger = sample.root, sample.ledger
+    # Doubling A and halving B preserves the exact update, including in BF16.
+    value = .12 if source == "parent" else .25
+    tensors = _entries(value=2 * value)
+    for name, item in tensors.items():
+        if name.endswith(".lora_B.weight"):
+            row = [_bf16(value / 4)] * 8
+            if source == "zero":
+                row[4:] = [_bf16(-value / 4)] * 4
+            item[2] = b"".join(row) * 4
+    old = ledger["offers"][1]
+    folder = root / old["lease"]
+    path = folder / "candidate" / adapter.ADAPTER_FILENAME
+    path.write_bytes(_pack(tensors, metadata={"format": "pt"}))
+    wallet = Keypair.create_from_uri("//Bob")
+    reveal, sealed = entry.prepare(path, root / "reference" / adapter.ADAPTER_FILENAME,
+                                   ledger["protocol"], wallet.ss58_address, folder / "recipe.json")
+    first = root / ledger["offers"][0]["lease"] / "reveal.json"
+    assert reveal["adapter"] not in (ledger["parent"], screen.read(first)["adapter"])
+    put(folder / "reveal.json", reveal)
+    replacement = sponsor.offer(wallet, ledger["protocol"], sealed, screen.canonical("//Bob"), 1000)
+    ledger["offers"][1] = replacement
+    folder.rename(root / replacement["lease"])
+    pin = put(root / "ledger.json", ledger)
+    with pytest.raises(ValueError, match="equivalent|zero update"):
         intake.prepare(root, pin)
     assert not (root / "slate.json").exists()
 

@@ -106,7 +106,8 @@ def verify_proof(proof, trust):
     from .envelope import validate_recipient
     from .sponsor import LEASE_HASH, RETURN_HASH, authority
 
-    # Standalone probes carry no assignment. The champion requires its digest at replay.
+    # Standalone practice has no assignment. Require the champion's binding before issuance.
+    require("champion" not in trust or "probe_launch" in proof, "missing probe launch")
     extra = "probe_launch " if "probe_launch" in proof else ""
     fields(proof, "challenge verified evidence recipient session " + extra + PROOF_HASH + " signature")
     if extra:

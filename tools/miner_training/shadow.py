@@ -1,5 +1,6 @@
 """Private, file-based SN71 exhibition. No chain writes, rentals or public endpoint."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -7,12 +8,11 @@ from pathlib import Path
 import time
 
 from . import custody, envelope, replay
-from .adapter import validate_adapter_file
 from .benchmark import snapshot, write
-from .entry import check
+from .intake import check_assets
 from .results import closing, standings
 from .screen import canonical, digest, fields, read, require
-from .sponsor import (LEASE_HASH, RETURN_HASH, build_digest, job, make_plan, offer, unsigned,
+from .sponsor import (LEASE_HASH, RETURN_HASH, build_digest, check_leases, job, make_plan, offer, unsigned,
                       validate_job, verify_ticket)
 
 
@@ -40,21 +40,15 @@ def preflight(bundle, assets, trust):
     offers = bundle["offers"]
     require(plan == make_plan(plan["protocol"], plan["reference"], plan["parent"],
                               offers, plan["entries"], bundle["panel"]), "inconsistent plan")
-    ref = assets / "reference" / "adapter_model.safetensors"
-    parent = validate_adapter_file(assets / "parent", ref, expected_reference=plan["reference"])
-    require(parent.sha256 == plan["parent"], "parent mismatch")
+    check_assets(assets, dict(plan, offers=offers))
     base = assets / "snapshots" / plan["base"].split("@")[1]
     require(snapshot(base) == digest(trust["base_snapshot"]), "untrusted model snapshot")
-    for item in offers:
-        submission = assets / item["lease"]
-        check(submission / "candidate", ref, plan, lock, item["sealed"]["hotkey"], submission / "recipe.json")
 
 
 def stage(bundle, leases, assets, directory, trust):
     preflight(bundle, assets, trust)
     plan, offers = bundle["plan"], bundle["offers"]
     require(set(leases) == {item["lease"] for item in offers}, "incomplete slate")
-    require(len({l["gpu"]["name"] for l in leases.values()}) == 1, "hardware mismatch")
     for field in ("credit", "custody", "payer_id", "claim"):
         require(len({l[field] for l in leases.values()}) == len(offers), "reused sponsor evidence")
     requests = []
@@ -64,6 +58,7 @@ def stage(bundle, leases, assets, directory, trust):
         require(lease["image"] == trust["image"] and lease["base_snapshot"] == trust["base_snapshot"],
                 "untrusted deployment")
         requests.append(work)
+    check_leases(leases.values())
     directory.mkdir(mode=0o700, exist_ok=False)
     for work in requests:
         folder = directory / work["lease"]["lease"]
@@ -84,11 +79,16 @@ def release(folder, proof, trust):
     require(work["lease"]["plan"] == trust["plan"] and work["lease"]["image"] == trust["image"]
             and work["lease"]["base_snapshot"] == trust["base_snapshot"]
             and time.time() < work["lease"]["expires"], "wrong or expired deployment")
-    blob = envelope.seal(work, proof["recipient"])
-    with open(folder / "sealed.der", "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
-        stream.write(blob)
-    body = dict(work=canonical(work), proof=proof, ciphertext=hashlib.sha256(blob).hexdigest())
-    write(folder / "request.json", unsigned(body, LEASE_HASH))
+    issuance = nullcontext()
+    if "champion" in trust or "probe_launch" in proof:
+        from .champion import probe_issuance
+        issuance = probe_issuance(trust, work, proof)
+    with issuance:
+        blob = envelope.seal(work, proof["recipient"])
+        with open(folder / "sealed.der", "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+            stream.write(blob)
+        body = dict(work=canonical(work), proof=proof, ciphertext=hashlib.sha256(blob).hexdigest())
+        write(folder / "request.json", unsigned(body, LEASE_HASH))
 
 
 def main(argv=None):

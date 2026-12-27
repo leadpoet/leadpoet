@@ -78,6 +78,7 @@ def authority(doc, kind, trust):
 def evidence(directory, key):
     blob = read_regular_file(directory / digest(key), 16 * 1024 * 1024)
     require(blob and sha256(blob).hexdigest() == key, "missing or changed original")
+    return blob
 
 
 def verify(grant, slate, policy, directory, trust):

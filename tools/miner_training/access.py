@@ -77,6 +77,7 @@ def verify(document, trust, stage, head, offers, *, prior_owners=None):
     owner = snapshot.coldkeys[uid]
     sponsor.check_hotkey(owner)
     owners = {}
+    miner_identities = set()
     assigned = {validator, owner}
     if prior_owners is not None:
         require(assigned.isdisjoint(prior_owners) and assigned.isdisjoint(prior_owners.values()),
@@ -88,6 +89,9 @@ def verify(document, trust, stage, head, offers, *, prior_owners=None):
         sponsor.check_hotkey(snapshot.coldkeys[miner])
         require(snapshot.coldkeys[miner] not in owners.values(), "duplicate miner owner")
         owners[key] = snapshot.coldkeys[miner]
+        identities = {key, owners[key]}
+        require(identities.isdisjoint(miner_identities), "overlapping miner identities")
+        miner_identities.update(identities)
         require(assigned.isdisjoint((key, owners[key])), "validator cannot score own miner")
         if prior_owners is not None:
             require(prior_owners.get(key) == owners[key], "miner ownership changed")
@@ -104,13 +108,17 @@ def launch(chain, assigned):
     return receipt
 
 
-def verify_launch(receipt, assigned):
+def verify_launch(receipt, assigned, *, registered=False):
     """Replay the custodian's independent observation at start, even after expiry."""
-    fields(receipt, "validator assignment issued snapshot")
+    fields(receipt, "validator assignment issued snapshot" + (" registration registered" if registered else ""))
     require(receipt["validator"] == assigned["validator"] and receipt["assignment"] == assigned["receipt"],
             "wrong launch assignment")
     require(type(receipt["issued"]) is int and assigned["issued"] <= receipt["issued"] <= time.time(),
             "invalid launch time")
+    if registered:
+        digest(receipt["registration"])
+        require(type(receipt["registered"]) is int and receipt["issued"] <= receipt["registered"] <= time.time()
+                and receipt["registered"] < receipt["issued"] + custody.FRESH_SECONDS, "invalid registration")
     snapshot, uid = _snapshot(receipt["snapshot"], assigned["validator"])
     require(snapshot.block_number > assigned["block"] or
             (snapshot.block_number == assigned["block"] and snapshot.block_hash == assigned["block_hash"]),
@@ -121,9 +129,14 @@ def verify_launch(receipt, assigned):
         require(miner is not None and snapshot.coldkeys[miner] == owner, "miner ownership changed")
 
 
+def fresh_launch(launch, started):
+    require(launch.get("registered", launch["issued"]) <= started < launch["issued"] + custody.FRESH_SECONDS,
+            "stale launch")
+
+
 def check_start(launch, started, commitment):
     require(commitment == canonical(launch), "wrong launch commitment")
-    require(launch["issued"] <= started < launch["issued"] + custody.FRESH_SECONDS, "stale launch")
+    fresh_launch(launch, started)
 
 
 def probe_launch(launch):

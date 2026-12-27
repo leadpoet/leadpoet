@@ -342,3 +342,46 @@ def test_seal_and_verify_cli(tmp_path):
     ref.write_bytes(schema)
     candidate.write_bytes(schema)
     assert subprocess.run(verify, cwd=ROOT, capture_output=True).returncode != 0
+
+@pytest.mark.parametrize("dtype", ["BF16", "F16", "F32", "F64"])
+def test_update_gate_matches_explicit_products_across_rank_bases(dtype):
+    """Small integer oracle, independent of the skinny QR implementation."""
+    def encode(values):
+        if dtype == "BF16":
+            return b"".join(map(_bf16, values))
+        return struct.pack("<" + str(len(values)) + {"F16": "e", "F32": "f", "F64": "d"}[dtype], *values)
+
+    def blob(left, right, *, change_last=False):
+        entries = _entries()
+        for name in entries:
+            matrix = right if name.endswith(".lora_A.weight") else left
+            values = [x for row in matrix for x in row]
+            if change_last and name == next(reversed(entries)):
+                values[-1] += 1
+            entries[name] = dtype, (len(matrix), len(matrix[0])), encode(values)
+        return _pack(entries)
+
+    def product(left, right):
+        return [[sum(x*y for x, y in zip(row, col)) for col in zip(*right)] for row in left]
+
+    a = [[(r * 3 + c * 7) % 11 - 4 for c in range(11)] for r in range(8)]
+    b = [[(r * 5 - c * 2) % 13 - 5 for c in range(8)] for r in range(13)]
+    # Mix two axes, then flip signs and reverse every rank.
+    a2, b2 = [row[:] for row in a], [row[:] for row in b]
+    a2[0] = [x + y for x, y in zip(a[0], a[1])]
+    for row in b2:
+        row[1] -= row[0]
+    a2 = [[-x for x in row] for row in reversed(a2)]
+    b2 = [[-x for x in reversed(row)] for row in b2]
+    assert product(b, a) == product(b2, a2)
+    original, equivalent = blob(b, a), blob(b2, a2)
+    assert adapter.validate_adapter_bytes(equivalent, original).sha256 != (
+        adapter.validate_adapter_bytes(original, original).sha256)
+    adapter.require_new_update(equivalent)
+    with pytest.raises(adapter.AdapterValidationError, match="equivalent"):
+        adapter.require_new_update(equivalent, original)
+    # One real changed coefficient in just the last projection must be seen.
+    changed = blob(b, a, change_last=True)
+    b[-1][-1] += 1
+    assert product(b, a) != product(b2, a2)
+    adapter.require_new_update(changed, original)

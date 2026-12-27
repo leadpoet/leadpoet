@@ -1,5 +1,6 @@
 """Signed miner sponsorship and validator authorization for the GPU exhibition."""
 
+import itertools
 import re
 from pathlib import Path
 import hashlib
@@ -14,12 +15,33 @@ from .screen import BASE, LANES, canonical, digest, fields, require, validate_pl
 RULES = "sn71.glimmer.gpu-shadow.v2"
 ARMS = ("base", "parent", "candidate")
 REPEATS = (0, 1)
+_ORDERS = tuple(itertools.permutations(ARMS))
 MAX_ENTRIES = 8
 FAMILIES = 32
 ZERO = {"emission_bps": 0, "validator_gpu_cost": 0, "subnet_cost": 0,
         "payer": "miner", "control": "validator", "prepaid": True}
 LEASE_HASH = "glimmer_shadow_lease_hash"
 RETURN_HASH = "glimmer_shadow_return_hash"
+
+
+def exclusive_windows(windows):
+    """Per device, one exclusive reservation at a time. End times are exclusive."""
+    ordered = sorted(windows)
+    for (device, _, end), (other, start, _) in zip(ordered, ordered[1:]):
+        require(device != other or end <= start, "overlapping GPU reservations")
+
+
+def check_leases(leases):
+    require(len({lease["gpu"]["name"] for lease in leases}) == 1, "hardware mismatch")
+    exclusive_windows((lease["gpu"]["uuid"].strip().casefold(), lease["issued"], lease["expires"])
+                      for lease in leases)
+
+
+def arm_order(index, repeat):
+    """Balance all six arm orders and reverse each case on its fresh restart."""
+    require(type(repeat) is int and repeat in REPEATS, "bad pass")
+    order = _ORDERS[index % len(_ORDERS)]
+    return order[::-1] if repeat else order
 
 
 def build_digest():
@@ -129,6 +151,15 @@ def job(plan, panel, item, lease):
 
 def unsigned(body, kind):
     return {**body, kind: document_hash(body)}
+
+
+def check_admission(work, grant):
+    """Bind both issuance and replay to the authorized miner and prepaid hold."""
+    lease = work["lease"]
+    for key, term in (("credit", "deposit"), ("claim", "claim"), ("payer_id", "payer_id"),
+                      ("prepaid_micros", "prepaid_micros")):
+        require(lease[key] == grant[term], "wrong admission")
+    require(lease["expires"] <= grant["expires"], "lease exceeds prepayment window")
 
 
 def validate_job(work):

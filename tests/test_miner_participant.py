@@ -110,8 +110,8 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     import bittensor_wallet
     from lab_arena.signing import sign_document, signing_key_document
     from test_miner_champion import arena
-    from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, funding_info
-    from tools.miner_training import champion as c, receipts, shadow
+    from test_miner_champion_records import archive, assignment, baseline, deposit_data, fixture_chain, fixture_pool, funding_info
+    from tools.miner_training import access, champion as c, receipts, shadow
     from tools.miner_training.benchmark import write
 
     args, root, out, wallet, ledger = participant_input
@@ -134,6 +134,15 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     def signed(source, target, signer, kind):
         write(target, sign_document(signer, screen.read(source), hash_field=kind))
 
+    def launch(folder, drawn):
+        observation = access.launch(fixture_chain(), drawn["assignment"])
+        write(folder / "observation", observation)
+        operator("launch-request", folder, folder / "observation", folder / "launch-request")
+        signed(folder / "launch-request", folder / "signed-launch", x.recorder, c.LAUNCH_HASH)
+        registered = operator("launch", folder, folder / "signed-launch", folder / "registered")
+        assert operator("launch-status", registered["certificate"]["reservation"], folder / "recovered") == registered
+        return registered["launch"]
+
     package = miner(*args)
     sealed = screen.read(out / "sealed.json")
     assert sealed["commitment"] == package["commitment"]
@@ -150,7 +159,9 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     write(discovery, fixture_pool(32, "early"))
     write(holdout, fixture_pool(12, "fresh"))
     lock = tmp_path / "lock"
-    operator("lock", slate, discovery, holdout, tmp_path / "request")
+    records = tmp_path / "records"
+    baseline(records, x.reviewer, screen.read(slate))
+    operator("lock", slate, discovery, holdout, records, tmp_path / "request")
     signed(tmp_path / "request", lock, x.issuer, c.ROUND_HASH)
 
     approved_quotes = []
@@ -173,17 +184,18 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
         record_root = folder.parent if stage == "discovery" else folder
         write(record_root / "assignment.json", assignment(x.issuer, stage, screen.canonical(screen.read(head))))
 
-    records = tmp_path / "records"
     authorize(records / digest, lock, 192, "discovery", slate, lock)
-    operator("draw", slate, discovery, holdout, lock, records, tmp_path / "draw")
+    drawn = operator("draw", slate, discovery, holdout, lock, records, tmp_path / "draw")
+    observation = launch(records / digest, drawn)
     single = operator("entrant", digest, tmp_path / "entrant")
-    archive(records / digest, single, x.recorder, x.billing, x.reviewer)
+    archive(records / digest, single, x.recorder, x.billing, x.reviewer, launch=observation)
     nomination = tmp_path / "nomination"
     assert operator("compare", records, nomination)["stage"] == "nominated"
     final = tmp_path / "final"
     authorize(final, nomination, 72, "confirmation")
     fresh = operator("confirm-draw", holdout, final, tmp_path / "fresh")
-    archive(final, fresh, x.recorder, x.billing, x.reviewer)
+    observation = launch(final, fresh)
+    archive(final, fresh, x.recorder, x.billing, x.reviewer, launch=observation)
     operator("review", final, final / "request")
     signed(final / "request", final / "review", x.reviewer, c.REVIEW_HASH)
     closed = operator("finish", final, final / "review", final / "closure")

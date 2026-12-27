@@ -1,6 +1,5 @@
 """Keyless worker. Operate only inside the independently controlled GPU lease."""
 
-import itertools
 import json
 import os
 import time
@@ -10,7 +9,7 @@ from .custody import fresh
 from .replay import inventory
 from .runtime import CHOICES, Runtime, RuntimeFailure
 from .screen import canonical, digest, read, require
-from .sponsor import ARMS, REPEATS, verify_ticket
+from .sponsor import ARMS, REPEATS, arm_order, verify_ticket
 
 WARMUP = "Reply with A only. A. Ready B. Hold C. Cancel"
 
@@ -34,11 +33,9 @@ def schedule(work, repeat):
     require(type(repeat) is int and repeat in REPEATS, "bad pass")
     for arm in ARMS:
         yield "warmup", arm, "chat", WARMUP
-    permutations = tuple(itertools.permutations(ARMS))
     tasks = sorted(work["tasks"], key=lambda t: canonical([work["lease"]["plan"], t["id"]]))
     for index, task in enumerate(tasks):
-        order = permutations[index % len(permutations)]
-        for arm in (reversed(order) if repeat else order):
+        for arm in arm_order(index, repeat):
             yield task["id"], arm, task["lane"], task["prompt"]
 
 

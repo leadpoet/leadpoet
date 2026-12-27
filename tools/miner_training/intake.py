@@ -20,7 +20,7 @@ import json
 import os
 import stat
 
-from .adapter import ADAPTER_FILENAME, MAX_FILE_BYTES, validate_adapter_bytes
+from .adapter import ADAPTER_FILENAME, MAX_FILE_BYTES, require_new_update, validate_adapter_bytes
 from . import screen
 
 JSON_LIMIT = 1024 * 1024
@@ -90,18 +90,37 @@ def _prepare(root, expected_ledger):
     screen.require(len(set(owners)) == len(set(leases)) == len(set(commits)) == len(offers),
                    "duplicate offer")
 
-    reference = _adapter(root, "reference")
-    screen.require(hashlib.sha256(reference).hexdigest() == reference_hash, "reference mismatch")
-    parent = _adapter(root, "parent")
-    screen.require(validate_adapter_bytes(parent, reference).sha256 == parent_hash, "parent mismatch")
     entries = []
-    for offer, lease in zip(offers, leases):
+    for lease in leases:
         with _directory(lease, root) as directory:
-            reveal = _json(_read(directory, "reveal.json", JSON_LIMIT))
-            screen.fields(reveal, "hotkey adapter recipe salt")
-            screen.require(reveal["hotkey"] == offer["sealed"]["hotkey"] and
-                           screen.commitment(protocol, **reveal) == offer["sealed"]["commitment"],
-                           "reveal does not match ordered offer")
+            entries.append(_json(_read(directory, "reveal.json", JSON_LIMIT)))
+    screen.reveal(entries, protocol, [offer["sealed"] for offer in offers])
+    slate = dict(protocol=protocol, reference=reference_hash, parent=parent_hash,
+                 offers=offers, entries=entries)
+    _check_assets(root, slate)
+    return slate
+
+
+def check_assets(directory, slate):
+    """Validate the files again at the point of use, including an imported slate."""
+    with _directory(directory) as root:
+        _check_assets(root, slate)
+
+
+def _check_assets(root, slate):
+    from . import sponsor
+
+    offers = slate["offers"]
+    screen.require(type(offers) is list and 1 <= len(offers) <= sponsor.MAX_ENTRIES, "invalid slate size")
+    reference = _adapter(root, "reference")
+    screen.require(hashlib.sha256(reference).hexdigest() == slate["reference"], "reference mismatch")
+    parent = _adapter(root, "parent")
+    parent_hash = slate["parent"]
+    screen.require(validate_adapter_bytes(parent, reference).sha256 == parent_hash, "parent mismatch")
+    previous = {}
+    for offer, reveal in zip(offers, slate["entries"], strict=True):
+        lease = screen.digest(offer["lease"])
+        with _directory(lease, root) as directory:
             candidate = _adapter(directory, "candidate")
             screen.require(validate_adapter_bytes(candidate, reference).sha256 == reveal["adapter"],
                            "candidate mismatch")
@@ -109,11 +128,16 @@ def _prepare(root, expected_ledger):
             screen.require(hashlib.sha256(recipe).hexdigest() == reveal["recipe"], "recipe mismatch")
             screen.require(reveal["adapter"] != parent_hash, "parent replay")
             check_recipe(recipe, parent_hash)
-            entries.append(reveal)
-
-    screen.reveal(entries, protocol, [offer["sealed"] for offer in offers])
-    return dict(protocol=protocol, reference=reference_hash, parent=parent_hash,
-                offers=offers, entries=entries)
+        require_new_update(candidate)
+        require_new_update(candidate, parent)
+        # Keep memory bounded by one comparison, even with eight large adapters.
+        for earlier, pin in previous.items():
+            with _directory(earlier, root) as directory:
+                peer = _adapter(directory, "candidate")
+            screen.require(hashlib.sha256(peer).digest() == pin, "prior candidate changed")
+            require_new_update(candidate, peer)
+            del peer
+        previous[lease] = hashlib.sha256(candidate).digest()
 
 
 def prepare(private_root, expected_ledger):

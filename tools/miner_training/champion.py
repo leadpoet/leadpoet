@@ -17,7 +17,7 @@ from .benchmark import write
 from .intake import _json, check_assets
 from .screen import BASE, canonical, digest, fields, read, require, reveal, validate_plan
 
-RULES = "sn71.glimmer.single-champion.v5"
+RULES = "sn71.glimmer.single-champion.v6"
 ROUND_HASH = "glimmer_champion_round_hash"
 REVIEW_HASH = "glimmer_champion_review_hash"
 STOP_HASH = "glimmer_champion_stop_hash"
@@ -47,6 +47,9 @@ def ledger(trust):
         db.execute("CREATE TABLE IF NOT EXISTS retired (id TEXT PRIMARY KEY)")
         db.execute("""CREATE TABLE IF NOT EXISTS champion_launches (
             reservation TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, record TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS champion_sources (
+            reservation TEXT PRIMARY KEY, parent TEXT NOT NULL, directory TEXT NOT NULL,
+            lease TEXT NOT NULL, adapter TEXT NOT NULL)""")
         row = db.execute("SELECT digest,record FROM champion_events ORDER BY rowid DESC LIMIT 1").fetchone()
         state = json.loads(row[1]) if row else initial
         require(state["policy"] == initial["policy"] and (not row or canonical(state) == row[0]),
@@ -72,7 +75,7 @@ def verify(document, kind, issuer, trust):
     sponsor.authority(document, kind, {**trust, kind: trust[issuer]})
 
 
-def request(db, state, trust, slate, pool, holdout, records, mode="workflows"):
+def request(db, state, trust, slate, pool, holdout, records, mode="workflows", *, assets=None):
     """Bind the complete admitted cohort and both task pools before either draw."""
     require(state["stage"] in ("ready", "retained", "replaced", "cancelled"), "round in progress")
     require(mode in ("workflows", "action_probe"), "wrong discovery mode")
@@ -86,6 +89,13 @@ def request(db, state, trust, slate, pool, holdout, records, mode="workflows"):
     roster = reveal(slate["entries"], slate["protocol"], [o["sealed"] for o in offers])
     require(slate["parent"] not in roster and len({o["lease"] for o in offers}) == len(offers),
             "incumbent or lease replay")
+    # Registration, not the final score, authorizes disclosure. Cancellation
+    # cannot remove a registered exposure. Unlaunched offers remain eligible.
+    exposed = db.execute("""SELECT directory,lease,adapter FROM champion_sources
+        JOIN champion_launches USING (reservation) WHERE parent=?""", (state["champion"],)).fetchall()
+    require(all(adapter not in roster for _, _, adapter in exposed),
+            "adapter already exposed against this incumbent")
+    check_assets(records if assets is None else assets, slate, exposed=exposed)
     baseline = receipts.baseline(records, trust, slate)
     retired = {row[0] for row in db.execute("SELECT id FROM retired")}
     discovery = canonical(pool)
@@ -145,10 +155,11 @@ def quote(trust, offer, funding_info, *, slate=None, lock=None):
     return sponsor.unsigned(terms, receipts.QUOTE_HASH)
 
 
-def begin(trust, slate, pool, holdout, lock, records):
+def begin(trust, slate, pool, holdout, lock, records, *, assets=None):
     verify(lock, ROUND_HASH, sponsor.LEASE_HASH, trust)
+    assets = Path(records if assets is None else assets).absolute()
     with ledger(trust) as (db, state):
-        expected = request(db, state, trust, slate, pool, holdout, records, lock["mode"])
+        expected = request(db, state, trust, slate, pool, holdout, records, lock["mode"], assets=assets)
         require({k: v for k, v in lock.items() if k != "signature"} == expected, "wrong round lock")
         funding.consume(db, lock[ROUND_HASH], [slate["protocol"], *(o["lease"] for o in slate["offers"])])
         admissions = {
@@ -159,6 +170,12 @@ def begin(trust, slate, pool, holdout, lock, records):
         }
         require(len({item["payer_id"] for item in admissions.values()}) == len(admissions),
                 "duplicate funding account")
+        # Keep only operator-local pointers. Compare original bytes again on
+        # later draws without copying private weights into the database.
+        db.executemany("INSERT INTO champion_sources VALUES (?,?,?,?,?)", (
+            (admissions[entry["adapter"]][receipts.RESERVE_HASH], slate["parent"], str(assets),
+             offer["lease"], entry["adapter"])
+            for entry, offer in zip(slate["entries"], slate["offers"], strict=True)))
         assigned = access.verify(_json(read_regular_file(records / "assignment.json")), trust, "discovery",
                                  canonical(lock), slate["offers"])
         seed, cases = sample(db, pool, lock["discovery"], sponsor.FAMILIES, lock[ROUND_HASH],
@@ -586,23 +603,20 @@ def main(argv=None):
     def load(path):
         return _json(read_regular_file(path))
 
-    def load_slate():
-        slate = load(args.slate)
-        check_assets(args.slate.parent, slate)
-        return slate
-
     if args.command == "status":
         result = status(trust)
     elif args.command == "statement":
         result = statement(trust, load(args.offer), canonical(load(args.closed)))
     elif args.command == "lock":
         with ledger(trust) as (db, state):
-            result = request(db, state, trust, load_slate(), load(args.pool), load(args.holdout), args.records, args.mode)
+            result = request(db, state, trust, load(args.slate), load(args.pool), load(args.holdout),
+                             args.records, args.mode, assets=args.slate.parent)
     elif args.command in ("discovery-quote", "confirmation-quote"):
         context = dict(slate=load(args.slate), lock=load(args.lock)) if args.command == "discovery-quote" else {}
         result = quote(trust, load(args.offer), load(args.funds), **context)
     elif args.command == "draw":
-        result = begin(trust, load_slate(), load(args.pool), load(args.holdout), load(args.lock), args.records)
+        result = begin(trust, load(args.slate), load(args.pool), load(args.holdout), load(args.lock),
+                       args.records, assets=args.slate.parent)
     elif args.command == "entrant":
         with ledger(trust) as (db, state):
             require(state["stage"] == "discovery" and state["lock"]["mode"] == "workflows",

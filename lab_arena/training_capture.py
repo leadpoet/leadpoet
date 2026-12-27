@@ -19,6 +19,7 @@ from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit, urlunsplit
 
 from lab_arena import trajectory
+from lab_arena.bounded_io import read_bounded
 
 
 SCHEMA_VERSION = "leadpoet.lab_arena.training_request.v1"
@@ -787,8 +788,8 @@ def read_request(objects: Any, pointer: Mapping[str, Any]) -> dict[str, Any]:
         if len(compressed) != pointer["compressed_bytes"]:
             raise CaptureError("request_compressed_size_mismatch")
         with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
-            raw = stream.read(MAX_OBJECT_BYTES + 1)
-        if len(raw) != pointer["size_bytes"] or len(raw) > MAX_OBJECT_BYTES:
+            raw = read_bounded(stream, MAX_OBJECT_BYTES, error="request_size_mismatch", error_type=CaptureError)
+        if len(raw) != pointer["size_bytes"]:
             raise CaptureError("request_size_mismatch")
         if "sha256:" + hashlib.sha256(raw).hexdigest() != pointer["sha256"]:
             raise CaptureError("request_hash_mismatch")

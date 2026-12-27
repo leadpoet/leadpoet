@@ -9,6 +9,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from lab_arena import contracts, training_capture
+from lab_arena.bounded_io import read_bounded
 
 SCHEMA_VERSION = "leadpoet.lab_arena.training_input.v1"
 MAX_INPUT_BYTES = 8 * 1024 * 1024
@@ -83,10 +84,8 @@ def read_input(objects: Any, run_id: str, kind: str, lease_generation: int, clai
         if not isinstance(compressed, bytes) or len(compressed) > MAX_COMPRESSED_BYTES:
             raise InputCaptureError("input_size_or_type_invalid")
         with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
-            raw = stream.read(MAX_OBJECT_BYTES + 1)
-        if len(raw) > MAX_OBJECT_BYTES:
-            raise InputCaptureError("input_size_limit")
-        document = json.loads(raw)
+            document = json.loads(read_bounded(stream, MAX_OBJECT_BYTES, error="input_size_limit",
+                                               error_type=InputCaptureError))
         if (
             not isinstance(document, dict)
             or set(document) != {"schema_version", "run_id", "kind", "lease_generation", "claim_request_hash", "input", "input_sha256", "privacy"}

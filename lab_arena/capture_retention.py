@@ -15,6 +15,7 @@ import time
 from typing import Any, Iterator, Mapping
 
 from lab_arena import contracts, training_input, training_observations
+from lab_arena.bounded_io import READ_CHUNK_BYTES, read_bounded
 
 INPUT_GRACE_SECONDS = 180
 INPUT_REPLAY_TIMEOUT_SECONDS = 5.0
@@ -115,6 +116,17 @@ def retained_record(path: Path, raw: bytes, maximum: int, *, error=ValueError, l
             pass
 
 
+def _same_record(first, second, size):
+    """Compare both locked files through EOF before dropping a duplicate."""
+    offset = 0
+    while offset < size:
+        chunk = os.pread(first, min(size - offset, READ_CHUNK_BYTES), offset)
+        if not chunk or chunk != os.pread(second, len(chunk), offset):
+            return False
+        offset += len(chunk)
+    return not os.pread(first, 1, offset) and not os.pread(second, 1, offset)
+
+
 def _time(value):
     parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
     if parsed.tzinfo is None:
@@ -165,10 +177,7 @@ class InputRetention:
     def _read(self, descriptor, path):
         os.lseek(descriptor, 0, os.SEEK_SET)
         with os.fdopen(os.dup(descriptor), 'rb') as source:
-            raw = source.read(_INPUT_RECORD_LIMIT + 1)
-        if len(raw) > _INPUT_RECORD_LIMIT:
-            raise ValueError('pending input exceeds limit')
-        record = json.loads(raw)
+            record = json.loads(read_bounded(source, _INPUT_RECORD_LIMIT, error='pending input exceeds limit'))
         if (record.get('schema_version') != _INPUT_RECORD_SCHEMA
                 or record.get('validator_hotkey') != self.config.identity.hotkey
                 or self.config.round_id is not None and record.get('round_id') != self.config.round_id
@@ -274,9 +283,8 @@ class InputRetention:
                 with locked_record(target, self._record_limit) as existing:
                     if existing is None:
                         raise ValueError(self._label + ' audit record is active')
-                    os.lseek(descriptor, 0, os.SEEK_SET)
-                    os.lseek(existing, 0, os.SEEK_SET)
-                    if os.read(existing, self._record_limit + 1) != os.read(descriptor, self._record_limit + 1):
+                    if (source.st_size > self._record_limit or source.st_size != saved.st_size
+                            or not _same_record(existing, descriptor, source.st_size)):
                         raise ValueError(self._label + ' audit identity conflict')
         # Make the audit link durable before removing the pending name.
         sync_directory(directory)
@@ -379,10 +387,7 @@ class _FinalObservationRetention(InputRetention):
     def _read(self, descriptor, path):
         os.lseek(descriptor, 0, os.SEEK_SET)
         with os.fdopen(os.dup(descriptor), 'rb') as source:
-            raw = source.read(self._record_limit + 1)
-        if len(raw) > self._record_limit:
-            raise ValueError('pending observations exceed limit')
-        record = json.loads(raw)
+            record = json.loads(read_bounded(source, self._record_limit, error='pending observations exceed limit'))
         schema = record.get('schema_version')
         if (schema not in {_OBSERVATION_RECORD_SCHEMA, _LEGACY_OBSERVATION_RECORD_SCHEMA}
                 or record.get('validator_hotkey') != self.config.identity.hotkey

@@ -1,4 +1,4 @@
-"""1264: one account pays until it cannot. Then the one with the most free money starts. Reserves stay last."""
+"""1264 and 1265: one account pays until it cannot. Then the one with the most free money starts. Reserves stay last."""
 from contextlib import closing
 from pathlib import Path
 
@@ -28,11 +28,22 @@ def before(ranked_pool):  # noqa: F811
     return p
 
 
+def index_starts(p):
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as c:
+        conn.autocommit = True  # 1264 builds its index concurrently.
+        c.execute("set role rate_test_migrator")
+        c.execute(next((Path(__file__).parents[2] / "scripts").glob("1264-*.sql")).read_text())
+
+
 @pytest.fixture
 def drained(before):
-    install(before, 1264)
+    with pytest.raises(Exception, match="needs the 1264 starts index"):
+        install(before, 1265)
+    index_starts(before)
+    index_starts(before)
+    install(before, 1265)
     once = before.sql(CLAIM, owner=True)
-    install(before, 1264)
+    install(before, 1265)
     assert before.sql(CLAIM, owner=True) == once  # A second run changes nothing.
     return before
 
@@ -81,10 +92,11 @@ def test_before_this_change_the_larger_balance_took_every_start(before):
     money(p, one, 199)
     assert payer(p) == two["rid"]
     original = p.sql(CLAIM, owner=True)
-    install(p, 1264)
+    index_starts(p)
+    install(p, 1265)
     money(p, two, 150)
     assert payer(p) == two["rid"]  # Miner 2 paid last, so it is the one drained now.
-    template = Path(__file__).parents[2] / "scripts/1264-drain-one-payer-first-rollback.sql.template"
+    template = Path(__file__).parents[2] / "scripts/1265-drain-one-payer-first-rollback.sql.template"
     for _ in range(2):
         with closing(p.driver.connect(**p.dsn)) as conn, conn, conn.cursor() as c:
             c.execute("set role rate_test_migrator")
@@ -145,3 +157,59 @@ def test_reserves_drain_one_at_a_time_too(drained):
     assert payer(p) == big["rid"]
     money(p, big, 0)
     assert payer(p) == small["rid"]
+
+
+@pytest.mark.parametrize("stop", ["key limit", "withdrawn"])
+def test_an_idle_second_key_keeps_the_place_when_the_first_stops(drained, stop):
+    p = drained
+    first, idle = fund(p, 3, "miner-1", 1000), fund(p, 4, "miner-1", 1000)
+    other = fund(p, 5, "miner-2", 200)
+    money(p, idle, 1000, minutes_ago=60)  # Idle keys are never polled, so an old reading is normal.
+    assert payer(p) == first["rid"]
+    if stop == "withdrawn":
+        revoke(p, first["rid"])
+    else:
+        p.sql("update collection_provider_credit set key_room=0 where key_id=%s", (first["key"],), owner=True)
+    assert payer(p) == idle["rid"]
+    money(p, idle, 0)
+    assert payer(p) == other["rid"]
+
+
+def test_one_hotkey_with_a_normal_and_a_reserve_grant(drained):
+    p = drained
+    earlier = fund(p, 5, "reserve-w", 100, priority=0)
+    assert payer(p) == earlier["rid"]
+    money(p, earlier, 0)
+    normal, reserve = fund(p, 3, "normal-x", 0), fund(p, 3, "reserve-y", 500, priority=0)
+    assert normal["hotkey"] == reserve["hotkey"]
+    assert payer(p) == reserve["rid"]
+    money(p, earlier, 600)
+    money(p, normal, 10)
+    assert payer(p) == normal["rid"]
+    money(p, normal, 0)
+    assert payer(p) == reserve["rid"]  # The reserve being drained goes on, not the richer one.
+
+
+def test_a_research_start_does_not_move_the_turn(drained):
+    p = drained
+    one, two = fund(p, 3, "miner-1", 300), fund(p, 4, "miner-2", 200)
+    assert payer(p) == one["rid"]
+    money(p, two, 1000)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn, conn.cursor() as c:
+        c.execute("set session_replication_role=replica")
+        c.execute("""insert into collection_registrations select (jsonb_populate_record(r,jsonb_build_object(
+            'registration_id',gen_random_uuid(),'revoked_at',now(),'consent',jsonb_set(r.consent,'{body,task_scope}','"live_gtm_research"')))).*
+            from collection_registrations r where registration_id=%s returning registration_id""", (two["rid"],))
+        research = c.fetchone()[0]
+        c.execute("""insert into collection_keys select (jsonb_populate_record(k,jsonb_build_object(
+            'key_id',gen_random_uuid(),'registration_id',%s::text,'revoked_at',now()))).*
+            from collection_keys k where key_id=%s returning key_id""", (research, two["key"]))
+        key = c.fetchone()[0]
+        c.execute("""insert into collection_provider_credit select (jsonb_populate_record(x,jsonb_build_object(
+            'key_id',%s::text))).* from collection_provider_credit x where key_id=%s""", (key, two["key"]))
+        c.execute("""insert into collection_jobs select (jsonb_populate_record(j,jsonb_build_object('job_id',gen_random_uuid(),
+            'registration_id',%s::text,'openrouter_key_id',%s::text,'miner_hotkey',%s::text,'slot',j.slot+5000,
+            'created_at',clock_timestamp()))).* from collection_jobs j where registration_id=%s order by created_at desc limit 1""",
+                  (research, key, two["hotkey"], one["rid"]))
+        assert c.rowcount == 1
+    assert payer(p) == one["rid"]

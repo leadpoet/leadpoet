@@ -37,8 +37,8 @@ def replay(starts, rooms, rule, *, stop=None, notice_ms=0):
     """Assign each start to one account. `rooms` lists verified micro-USD, main account first.
 
     rule "drain": one account pays until it cannot. Then the one with the most free money starts. This is
-    the live order since migration 1264.
-    rule "room": the account with the most free money pays every start. This was the order before 1264.
+    the live order since migration 1265.
+    rule "room": the account with the most free money pays every start. This was the order before 1265.
     rule "turns": the account with the fewest starts pays.
     rule 0.6: the richest account pays until it holds 60% of reservations. The limit is soft.
     `stop` is when account 0 stops paying. Its starts fail until `notice_ms` later.

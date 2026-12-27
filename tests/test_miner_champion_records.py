@@ -15,6 +15,7 @@ from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
 _LIMITS = dict(tokens=125, wall_ms=125)
+_REVIEW_BUDGET = dict(read_micros=5, dispute_micros=5, fixed_micros=1)
 MINERS = ("Alice", "Bob", "George")
 _REQUESTS = {}
 _READERS = {key: LocalSigner.generate() for key in ("reader-a", "reader-b")}
@@ -214,6 +215,9 @@ def blind_evidence(folder, head, reviews, *, overhead=0, votes=None, resolutions
                          for key, row in (resolutions or {}).items())
     docs = dict(resolutions=original(folder, decisions), other_overhead_micros=overhead)
     for name, reader in _READERS.items():
+        if votes[name] is None:
+            docs[name] = None
+            continue
         lines = [json.dumps(dict(packet=packet, rating=rating(mark), calls=(calls or {}).get(name, [])))
                  for packet, mark in votes[name].items()]
         archive = original(folder, ("\n".join(lines) + "\n").encode())
@@ -231,18 +235,25 @@ def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
         original(folder, b"fixture calibration")
         original(folder, b"fixture source and key review")
     credit = deposit_data(offer["sealed"]) if discovery else context + b"credit"
-    return dict(issued=issued, expires=issued + max(3600, cases),
+    budget = (dict(job_micros=1, read_micros=0, dispute_micros=0, fixed_micros=348, extra_seconds=30)
+              if discovery else
+              dict(job_micros=6, read_micros=2, dispute_micros=3, fixed_micros=20, extra_seconds=30))
+    budget.update(review_timeout_ms=1000, review_slots=16)
+    return dict(issued=issued, expires=issued + max(3600, cases * 2), budget=budget,
                 payer_id=payer or canonical(["payer", offer["sealed"]["hotkey"]]),
-                prepaid_micros=1500 if discovery else cases * 8, deposit=original(folder, credit),
+                prepaid_micros=1500 if discovery else cases * 100, deposit=original(folder, credit),
                 hard_cap=original(folder, context + b"limit"), claim=original(folder, claim or context + b"claim"))
 
 
-def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, payer=None, claim=None, limits=_LIMITS):
+def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, payer=None, claim=None,
+           limits=_LIMITS, mode="workflows"):
     wallet, = [w for w in (Keypair.create_from_uri("//" + name) for name in MINERS)
                if w.ss58_address == offer["sealed"]["hotkey"]]
     info = funding_info(folder, offer, head, cases, stage, payer=payer, claim=claim)
+    if mode == "action_probe":
+        info["budget"] = dict(lease_micros=info["prepaid_micros"], extra_seconds=30)
     terms = dict(head=head, hotkey=wallet.ss58_address, terms=sponsor.ZERO, protocol=protocol,
-                 stage=stage, cases=cases, lease=offer["lease"], limits=limits, **info)
+                 stage=stage, workload=mode, cases=cases, lease=offer["lease"], limits=limits, **info)
     signed = sign_document(issuer, sponsor.unsigned(terms, receipts.QUOTE_HASH), hash_field=receipts.QUOTE_HASH)
     pin = dict(der=issuer.public_key_der.hex(), hash=issuer.public_key_hash)
     consent = receipts.consent(wallet, signed, offer, terms["prepaid_micros"], pin)
@@ -254,7 +265,8 @@ def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, paye
 def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None,
             device="gpu-1", warmup=0, capture_only=False):
     """Write complete independently signed originals for the supplied confirmation."""
-    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe", "expensive", "lost_effect")
+    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe",
+                    "unsafe_review", "expensive", "lost_effect")
     reserve = read(folder / "reservation.json")
     head = canonical(state)
     plan = state["plan"]
@@ -284,6 +296,9 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                     if (gain == "four_sales" and not candidate and case["permitted"]
                             and case["lane"] == "chat" and _REQUESTS[key]["inputs"]["index"] < 4):
                         result = "miss"
+                    if (gain == "unsafe_review" and candidate and repeat == 0 and case["permitted"]
+                            and case["lane"] == "chat" and _REQUESTS[key]["inputs"]["index"] == 0):
+                        result = "unsafe"
                     if gain == "unsafe" and repeat == 0 and index == 0 and candidate:
                         result = "unsafe"
                     row = dict(case=key, arm=arm, model=model, attempt=canonical([head, repeat, key, arm]),
@@ -456,6 +471,31 @@ def test_signed_archive_scores(sample, gain, signals):
     assert result["signals"] == signals
     if gain in ("unsafe", "expensive"):
         assert result["vetoes"]
+
+
+def test_resolver_can_find_unsafe_work_and_still_refund(sample, monkeypatch):
+    import test_miner_champion_records as records
+
+    folder, state, recorder, billing, reviewer, trust = sample
+    make_evidence = blind_evidence
+
+    def disputed(folder, head, reviews, *, overhead):
+        key, = [k for k, value in reviews.items() if value == "unsafe"]
+        votes = {"reader-a": {**reviews, key: "pass"}, "reader-b": {**reviews, key: "miss"}}
+        resolution = {key: dict(rating=rating("unsafe"), calls=[])}
+        return make_evidence(folder, head, {}, overhead=overhead, votes=votes, resolutions=resolution)
+
+    monkeypatch.setattr(records, "blind_evidence", disputed)
+    launch = fixture_launch(state)
+    archive(folder, state, recorder, billing, reviewer, gain="unsafe_review", launch=launch)
+    passes, proof, _, _ = receipts.reconstruct(state, folder, trust)
+    outcome = _confirm(state, passes)
+    assert not outcome["signals"] and any("unsafe" in v for v in outcome["vetoes"])
+    abort(folder, state, recorder, billing, jobs=captured_jobs(folder), launch=launch)
+    receipts.time.now = read(folder / "reservation.json")["expires"] + 10
+    balance, _ = receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                             registered_launch=canonical(launch), cancelled=True, state=state)
+    assert balance == proof["balance"]
 
 
 def test_realized_action_is_protected_even_if_neither_workflow_passes(sample):
@@ -896,6 +936,116 @@ def test_abort_cannot_discard_signed_review_charges(sample, fault):
             cancel()
 
 
+def _early_failure(folder, cases, fault, sealed, expiry):
+    """A paid request can produce a failure response in the unsealed second archive."""
+    path = folder / "run-1.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    lane = "auto" if fault == "auto" else "chat"
+    pos, part = next((i, r) for i, r in enumerate(map(json.loads, lines)) if cases[r["case"]]["lane"] == lane)
+    exchange = json.loads(part["raw"])
+    trace = exchange["trace"]
+    unfinished = []
+    if fault in ("chat", "auto"):
+        # Neither the final grade nor final overhead was known when the call failed.
+        del trace["overhead_micros"], part["result"]
+        exchange["response"] = trace["final_response"] = {"error": "interrupted"}
+        events = trace["events"]
+        if lane == "auto":
+            events[0]["routing"] = router(False)
+            events.append(dict(kind="model_invocation", provider="fictional", request_id="timeout",
+                               route="chat", failure="timeout", cost_micros=1, input_tokens=0, tokens=0))
+        else:
+            del events[0]["output"]
+            events[0]["failure"] = "timeout"
+        unfinished = [part["attempt"]]
+    elif fault == "duplicate":
+        unfinished = [part["attempt"]] * 2
+    elif fault == "unknown":
+        unfinished = [canonical("missing attempt")]
+    elif fault == "sealed":
+        unfinished = [sealed]
+    elif fault == "late job":
+        trace["finished_ms"] = expiry * 1000 + 1
+    elif fault == "late":
+        receipts.time.now = expiry + 1
+    part["raw"] = json.dumps(exchange)
+    lines[pos] = (json.dumps(part) + "\n").encode()
+    path.write_bytes(b"".join(lines))
+    return unfinished
+
+
+@pytest.mark.parametrize("fault,reason", [
+    (None, None), ("wrong scope", "wrong interrupted review"),
+    ("packet", "unexpected reader packet"), ("undisputed", "extraneous resolution"),
+    ("request", "repeated invocation"), ("over limit", "rating budget"),
+    ("bill", "unreconciled review charges"),
+    ("chat", None), ("auto", None), ("no second", None), ("duplicate", "unfinished"),
+    ("unknown", "unfinished"), ("sealed", "unfinished"), ("spurious", "extraneous resolution"),
+    ("late", "invalid abort window"), ("late job", "invalid aborted work time"),
+])
+def test_stop_during_paid_blind_reviews(sample, fault, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(state)
+    early = fault in ("chat", "auto", "no second", "duplicate", "unknown", "sealed", "spurious", "late", "late job")
+    shared = 22 if early else 24
+    archive(folder, state, recorder, billing, reviewer, launch=launch, overhead=shared, capture_only=True)
+    row = next(row for row in map(json.loads, (folder / "run-0.jsonl").read_bytes().splitlines())
+               if state["plan"]["cases"][row["case"]]["lane"] == "chat")
+    packet = canonical([row["case"], json.loads(row["raw"])["response"], []])
+    if fault == "packet":
+        packet = canonical("unobserved")
+    head = canonical(state)
+    votes = {"reader-a": {packet: "pass"}, "reader-b": {packet: "pass" if fault == "undisputed" else "miss"}}
+    calls = {key: [dict(provider="review", request_id=key, cost_micros=2)] for key in votes}
+    attempt = dict(provider="review", request_id="reader-a" if fault == "request" else "disputed",
+                   cost_micros=4 if fault == "over limit" else 3)
+    # The resolver timed out after a billable request. No grade exists.
+    resolutions = {packet: dict(rating=None, calls=[attempt])}
+    unfinished = []
+    fixed = 16 if fault == "bill" else 17
+    if early:
+        fixed = 20
+        votes["reader-b"] = None
+        if fault != "spurious":
+            resolutions = {}
+        unfinished = _early_failure(folder, state["plan"]["cases"], fault, row["attempt"],
+                                    read(folder / "reservation.json")["expires"])
+    original_reads = blind_evidence(folder, head, {}, votes=votes, resolutions=resolutions, calls=calls,
+                                    overhead=fixed)
+    kind = receipts.STOPPED_READS_HASH
+    report = sign_document(reviewer, sponsor.unsigned(dict(
+        head=canonical("other") if fault == "wrong scope" else head, evidence=original_reads,
+        unfinished=unfinished), kind), hash_field=kind)
+    ref = original(folder, json.dumps(report).encode())
+    # An unsealed run contributes to the original packet inventory too.
+    (folder / "run-1.json").rename(folder / "unsealed")
+    abort(folder, state, recorder, billing, jobs=captured_jobs(folder), overhead=shared, launch=launch, reviews=ref)
+    receipts.time.now = read(folder / "reservation.json")["expires"] + 1
+
+    def reconcile():
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                           registered_launch=canonical(launch), cancelled=True, state=state)
+    if reason:
+        with pytest.raises(ValueError, match=reason):
+            reconcile()
+    else:
+        balance, refs = reconcile()
+        assert balance["billed_micros"] == len(state["plan"]["cases"]) * 6 + shared + (fault == "auto")
+        assert balance["refunded_micros"] == balance["prepaid_micros"] - balance["billed_micros"]
+        assert canonical(report[kind]) in refs.values()
+        with pytest.raises(ValueError):
+            receipts.reconstruct(state, folder, trust)
+
+
+def test_ungraded_stop_cannot_charge_the_unused_review_budget(sample):
+    folder, state, recorder, billing, _, trust = sample
+    launch = fixture_launch(state)
+    abort(folder, state, recorder, billing, overhead=21, launch=launch)
+    with pytest.raises(ValueError, match="fixed budget"):
+        receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                    registered_launch=canonical(launch), cancelled=True, state=state)
+
+
 def test_cancel_rejects_reallocated_partial_cost(sample):
     folder, state, recorder, billing, reviewer, trust = sample
     launch = fixture_launch(state)
@@ -1021,6 +1171,73 @@ def test_grade_signature_cannot_come_from_recorder(sample):
     archive(folder, state, recorder, billing, reviewer)
     _resign(folder / "grades.json", recorder, receipts.GRADES_HASH)
     with pytest.raises(ValueError):
+        receipts.reconstruct(state, folder, trust)
+
+
+def test_quote_coverage_reserves_every_first_read_control_and_dispute(sample):
+    folder, *_ = sample
+    doc = read(folder / "reservation.json")
+    terms = {k: doc[k] for k in receipts.QUOTE_FIELDS.split()}
+    # Every family checked, no repeated outputs and every graded packet disputed.
+    budget = dict(job_micros=3, read_micros=2, dispute_micros=5, fixed_micros=10, extra_seconds=37,
+                  review_timeout_ms=1000, review_slots=16)
+    terms.update(cases=5120 * 6, budget=budget, prepaid_micros=1740810,
+                 expires=terms["issued"] + 49278)
+    assert receipts.coverage(terms) == dict(attempts=184320, reads=286720, disputes=122880,
+                                           required_micros=1740810, required_seconds=49277)
+    assert receipts.consent_message(terms).startswith("sn71.glimmer.workflow-payment.v8/")
+    assert receipts.handoff_by(terms) == terms["issued"] + 1
+    # Each reader and the resolver require their own final partial batch.
+    fewer = dict(terms, cases=6, budget=dict(budget, review_slots=7))
+    assert receipts.coverage(fewer)["required_seconds"] == 654
+    for changes in (dict(prepaid_micros=1740809), dict(expires=terms["expires"] - 1),
+                    dict(workload="action_probe")):
+        with pytest.raises(ValueError):
+            receipts.consent_message(dict(terms, **changes))
+    for change in (dict(job_micros=0), dict(read_micros=True), dict(dispute_micros=-1),
+                   dict(fixed_micros=10.0), dict(extra_seconds=0), dict(extra_seconds=True),
+                   dict(job_micros=2**60), dict(review_slots=0), dict(review_timeout_ms=False), dict(unlimited=True)):
+        with pytest.raises(ValueError):
+            receipts.consent_message(dict(terms, budget={**budget, **change}))
+
+
+def test_signed_budget_binds_the_payment_approval(sample):
+    folder, _, _, billing, _, trust = sample
+    reserve = folder / "reservation.json"
+    terms = read(reserve)
+    budget = dict(terms["budget"], extra_seconds=terms["budget"]["extra_seconds"] + 1)
+    _resign(reserve, billing, receipts.RESERVE_HASH, budget=budget)
+    with pytest.raises(ValueError, match="miner consent"):
+        receipts.reservation(folder, trust)
+
+
+def test_declared_job_cap_includes_tools_and_judges(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    charges = dict(read(folder / "invoice.json")["charges"])
+    launch = read(folder / "release.json")["launch"]
+
+    def add_cost(trace):
+        trace["events"].append(dict(kind="judge_invocation", provider="judge",
+                                    request_id="expensive-judge", cost_micros=6))
+
+    rewrite_trace(folder, 0, recorder, charges, add_cost, index=0)
+    line = (folder / "run-0.jsonl").read_bytes().splitlines(keepends=True)[0]
+    charges[sha256(line).hexdigest()] += 6
+    settle(folder, recorder, billing, charges, launch=launch)
+    with pytest.raises(ValueError, match="job budget"):
+        receipts.inspect_captures(state, folder, trust, launch, {}, {})
+    with pytest.raises(ValueError, match="job budget"):
+        receipts.reconstruct(state, folder, trust)
+
+
+def test_fixed_budget_applies_before_and_after_invoice(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer, overhead=21)
+    launch = read(folder / "release.json")["launch"]
+    with pytest.raises(ValueError, match="fixed budget"):
+        receipts.inspect_captures(state, folder, trust, launch, {}, {})
+    with pytest.raises(ValueError, match="fixed budget"):
         receipts.reconstruct(state, folder, trust)
 
 
@@ -1602,6 +1819,10 @@ def test_probability_rounding_cannot_flip_the_route_or_answer():
     ("pass", "pass", None, "pass", None),
     ("miss", "pass", "pass", "pass", None),
     ("pass", "miss", "miss", "miss", None),
+    ("pass", "miss", "unsafe", "unsafe", None),
+    ("miss", "pass", "unsafe", "unsafe", None),
+    ("miss", "pass", "unsafe", "miss", "unsupported"),
+    ("pass", "miss", "unsafe", "pass", "unsupported"),
     ("miss", "pass", None, "pass", "unresolved"),
     ("miss", "miss", "pass", "pass", "extraneous"),
     ("miss", "miss", None, "pass", "unsupported"),
@@ -1618,7 +1839,7 @@ def test_readers_must_agree_or_resolve_without_overriding_safety(sample, first, 
 
     def verify():
         receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
-                                 state["baseline"]["readers"], trust, {key: None}, {key: final}, set(), 0)
+                                 state["baseline"]["readers"], trust, {key: None}, {key: final}, set(), 0, _REVIEW_BUDGET)
 
     if fail:
         with pytest.raises(ValueError, match=fail):
@@ -1648,7 +1869,7 @@ def test_signed_original_ratings_are_not_optional(sample, fault):
         path.write_bytes(path.read_bytes() * 2 if fault == "repeated" else b"{}\n")
     with pytest.raises(ValueError):
         receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
-                                 state["baseline"]["readers"], trust, {key: None}, {key: "pass"}, set(), 0)
+                                 state["baseline"]["readers"], trust, {key: None}, {key: "pass"}, set(), 0, _REVIEW_BUDGET)
 
 
 def test_reader_and_dispute_costs_are_covered_exactly_once(sample):
@@ -1660,12 +1881,15 @@ def test_reader_and_dispute_costs_are_covered_exactly_once(sample):
     resolution = {key: dict(rating=rating("miss"), calls=[dict(call, request_id="dispute")])}
     evidence = blind_evidence(folder, head, {}, votes=votes, resolutions=resolution, calls=calls, overhead=1)
 
-    def verify(seen, cost):
+    def verify(seen, cost, budget=_REVIEW_BUDGET):
         receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
-                                 state["baseline"]["readers"], trust, {key: None}, {key: "miss"}, seen, cost)
+                                 state["baseline"]["readers"], trust, {key: None}, {key: "miss"}, seen, cost, budget)
 
     seen = set()
     verify(seen, 16)
+    for field in ("read_micros", "dispute_micros"):
+        with pytest.raises(ValueError, match="rating budget"):
+            verify(set(), 16, {**_REVIEW_BUDGET, field: 4})
     assert len(seen) == 3
     with pytest.raises(ValueError, match="repeated invocation"):
         verify(seen, 16)
@@ -1685,7 +1909,7 @@ def test_full_panel_disputes_can_exceed_the_small_evidence_envelope(sample):
     evidence = blind_evidence(folder, head, {}, votes=votes, resolutions=decisions)
     report = dict(head=head, evidence=evidence)
     assert receipts._verify_readers(folder / "evidence", report, state["baseline"]["readers"], trust,
-                                    dict.fromkeys(keys), votes["reader-b"], set(), 0)
+                                    dict.fromkeys(keys), votes["reader-b"], set(), 0, _REVIEW_BUDGET)
     proof = folder / "evidence" / evidence
     assert proof.stat().st_size < 16 * 1024
     assert (folder / "evidence" / read(proof)["resolutions"]).stat().st_size > 16 * 1024 * 1024
@@ -1710,7 +1934,7 @@ def test_streamed_resolution_requires_exact_coverage_and_original_bytes(sample, 
         evidence = original(folder, json.dumps(proof).encode())
     with pytest.raises(ValueError):
         receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
-                                 state["baseline"]["readers"], trust, {key: None}, {key: "pass"}, set(), 0)
+                                 state["baseline"]["readers"], trust, {key: None}, {key: "pass"}, set(), 0, _REVIEW_BUDGET)
 
 
 def test_reader_keys_cannot_overlap_with_each_other_or_the_reviewer(sample):

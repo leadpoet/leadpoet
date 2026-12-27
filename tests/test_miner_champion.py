@@ -784,6 +784,33 @@ def test_receipts_only_report_the_owner_after_closure(contest, capsys):
     assert participant.main(args) == 2
 
 
+def test_time_for_work_rechecked_before_draw_launch_and_export(contest):
+    x = contest
+    inputs = cohort(x, "time")
+    records = inputs[-1]
+    entry = inputs[0]["entries"][0]["adapter"]
+    folder = records / entry
+    terms = read(folder / "reservation.json")
+    # 144s of timed jobs, 160 review batches, 30s setup and up to 600s to start.
+    start = terms["expires"] - 934
+    initial = c.time.now
+    c.time.now = start + 1
+    with pytest.raises(ValueError, match="inactive funding"):
+        c.begin(x.trust, *inputs)
+    c.time.now = initial
+    state = c.begin(x.trust, *inputs)
+    c.time.now = start + 1
+    with pytest.raises(ValueError, match="inactive funding"):
+        c.launch_request(x.trust, folder, access.launch(fixture_chain(), state["assignment"]))
+    c.time.now = start
+    register_launch(x, folder)
+    c.time.now += 1
+    target = x.root / "too-late"
+    with pytest.raises(ValueError, match="inactive funding"):
+        c.main(["entrant", entry, str(target)])
+    assert not target.exists()
+
+
 def test_approval_is_limited_to_one_stage_and_frozen_cap(contest, monkeypatch, capsys):
     import bittensor_wallet
     from tools.miner_training import participant, receipts
@@ -794,7 +821,7 @@ def test_approval_is_limited_to_one_stage_and_frozen_cap(contest, monkeypatch, c
     folder = records / slate["entries"][0]["adapter"]
     document = read(folder / "reservation.json")
     terms = {k: document[k] for k in receipts.QUOTE_FIELDS.split()}
-    info = {k: terms[k] for k in ("prepaid_micros", "deposit", "claim", "payer_id", "hard_cap", "issued", "expires")}
+    info = {k: terms[k] for k in ("budget", "prepaid_micros", "deposit", "claim", "payer_id", "hard_cap", "issued", "expires")}
     from lab_arena.signing import signing_key_document
     unsigned = c.quote(x.trust, offer, info, slate=slate, lock=lock)
     assert unsigned == sponsor.unsigned(terms, receipts.QUOTE_HASH)
@@ -809,12 +836,21 @@ def test_approval_is_limited_to_one_stage_and_frozen_cap(contest, monkeypatch, c
     assert participant.main(["quote", *inputs]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["attempts"] == 1152 and report["stage"] == "discovery"
+    assert report["reads"] == 1792 and report["disputes"] == 768
+    assert report["required_micros"] == 1500 and report["required_seconds"] == 934
+    assert report["handoff_by"] == terms["expires"] - 934
+    assert report["budget"] == terms["budget"] and report["workload"] == "workflows"
     assert all(report[k] == terms[k] for k in ("payer_id", "deposit", "claim", "hard_cap", "head", "issued"))
     approved = folder / "approval"
     args = ["consent", *inputs, str(approved), "--wallet", "miner", "--hotkey", "dev",
             "--approve-sha256", report["quote_sha256"], "--max-micros"]
     monkeypatch.setattr(bittensor_wallet, "Wallet", lambda **_: pytest.fail("unapproved wallet access"))
     with monkeypatch.context() as clock:
+        clock.setattr(receipts.time, "time", lambda: report["handoff_by"])
+        with pytest.raises(ValueError, match="no time for approval"):
+            c.quote(x.trust, offer, info, slate=slate, lock=lock)
+        clock.setattr(receipts.time, "time", lambda: report["handoff_by"] + 1)
+        assert participant.main([*args, "1500"]) == 2
         clock.setattr(receipts.time, "time", lambda: terms["expires"])
         assert participant.main([*args, "1500"]) == 2
     assert participant.main([*args, "1499"]) == 2
@@ -1121,7 +1157,7 @@ def test_entrant_identity_export_requires_a_current_launch_and_budget(contest, m
     folder = inputs[-1] / scope["finalist"]
     until = read(folder / "reservation.json")["expires"]
     if expired == "prepayment":
-        monkeypatch.setattr(c.time, "time", lambda: until - 1)
+        monkeypatch.setattr(c.time, "time", lambda: until - 935)
     observation = register_launch(contest, folder)
     at = observation["issued"] + custody.FRESH_SECONDS if expired == "stake_check" else until
     monkeypatch.setattr(receipts.time, "time", lambda: at)

@@ -105,7 +105,7 @@ def _run(args):
         predictions = _json(adapter.read_regular_file(args.predictions, JSON_LIMIT))
         return practice.practice_report(args.seed, predictions, mistakes=args.mistakes)
     if command in ("quote", "consent"):
-        from . import receipts, sponsor
+        from . import receipts
         from .intake import _json, JSON_LIMIT
         from lab_arena.signing import load_public_key_from_document
         document, offer, key = (_json(adapter.read_regular_file(p, JSON_LIMIT))
@@ -115,8 +115,8 @@ def _run(args):
         receipts.check_offer(terms, offer)
         pin = screen.canonical(terms)
         if command == "quote":
-            return dict(terms, active=receipts.active(terms),
-                        attempts=terms["cases"] * len(sponsor.ARMS) * len(sponsor.REPEATS),
+            return dict(terms, active=receipts.active(terms), handoff_by=receipts.handoff_by(terms),
+                        **receipts.coverage(terms),
                         miner_cap_usd_micros=terms["prepaid_micros"], quote_sha256=pin)
         screen.require(pin == screen.digest(args.approve_sha256) and receipts.active(terms)
                        and args.max_micros >= terms["prepaid_micros"], "unapproved quote")

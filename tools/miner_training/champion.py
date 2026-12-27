@@ -145,7 +145,7 @@ def sample(db, pool, pin, count, context, *, workflows=True):
 
 def quote(trust, offer, funding_info, *, slate=None, lock=None):
     """Build a miner-visible payment request without exporting a plan, seed or labels."""
-    fields(funding_info, "prepaid_micros deposit hard_cap claim payer_id issued expires")
+    fields(funding_info, "budget prepaid_micros deposit hard_cap claim payer_id issued expires")
     state = status(trust)
     if lock is not None:
         verify(lock, ROUND_HASH, sponsor.LEASE_HASH, trust)
@@ -160,10 +160,11 @@ def quote(trust, offer, funding_info, *, slate=None, lock=None):
         count = trust["champion"]["families"]
     baseline = lock["baseline"] if lock is not None else state["baseline"]
     terms = dict(**funding_info, head=head, protocol=protocol, stage=stage, cases=count * 6,
-                 limits=baseline["limits"],
+                 workload=lock["mode"] if lock is not None else "workflows", limits=baseline["limits"],
                  lease=offer["lease"], hotkey=offer["sealed"]["hotkey"], terms=sponsor.ZERO)
     receipts.consent_message(terms)
     receipts.check_offer(terms, offer)
+    require(time.time() < receipts.handoff_by(terms), "no time for approval")
     return sponsor.unsigned(terms, receipts.QUOTE_HASH)
 
 
@@ -177,7 +178,7 @@ def begin(trust, slate, pool, holdout, lock, records, *, assets=None):
         admissions = {
             entry["adapter"]: receipts.admit(db, records / entry["adapter"], trust, offer,
                                               canonical(lock), slate["protocol"], "discovery",
-                                              sponsor.FAMILIES * 6, lock["baseline"]["limits"])
+                                              sponsor.FAMILIES * 6, lock["baseline"]["limits"], mode=lock["mode"])
             for entry, offer in zip(slate["entries"], slate["offers"])
         }
         require(len({item["payer_id"] for item in admissions.values()}) == len(admissions),
@@ -192,6 +193,7 @@ def begin(trust, slate, pool, holdout, lock, records, *, assets=None):
                                  canonical(lock), slate["offers"])
         db.executemany("INSERT INTO champion_registry VALUES (?,?,?)",
                        ((key, *binding) for key, binding in additions.items()))
+        require(all(receipts.active(grant) for grant in admissions.values()), "inactive funding")
         seed, cases = sample(db, pool, lock["discovery"], sponsor.FAMILIES, lock[ROUND_HASH],
                              workflows=lock["mode"] == "workflows")
         plan = dict(base=BASE, cases=cases, sealed=[o["sealed"] for o in slate["offers"]],
@@ -319,11 +321,16 @@ def launch(trust, folder, observation):
         return record
 
 
-def _active_launch(db, trust, grant):
+def _active_launch(db, trust, grant, *, lease=None):
     record = _launch_record(db, trust, grant[receipts.RESERVE_HASH])
     require(record is not None, "missing registered launch")
     access.fresh_launch(record["launch"], time.time())
     require(receipts.active(grant), "inactive funding")
+    if lease is not None:
+        needed = receipts.coverage(grant)
+        require(lease["quote_micros"] == needed["required_micros"]
+                and lease["issued"] <= time.time() < lease["expires"] - needed["required_seconds"],
+                "insufficient probe lease")
     return record["launch"]
 
 
@@ -351,7 +358,7 @@ def probe_issuance(trust, work, proof):
         require(adapter == work["models"]["adapter"], "wrong probe adapter")
         grant = state["admissions"][adapter]
         sponsor.check_admission(work, grant)
-        launch = _active_launch(db, trust, grant)
+        launch = _active_launch(db, trust, grant, lease=work["lease"])
         require(proof.get("probe_launch") == access.probe_launch(launch)
                 and proof["verified"] >= launch["registered"], "wrong registered launch")
         key = grant[receipts.RESERVE_HASH]
@@ -365,7 +372,7 @@ def probe_issuance(trust, work, proof):
         require(canonical(current) == canonical(state)
                 and _probe_record(db, current, key)["issued"] == proof[custody.PROOF_HASH],
                 "probe cancelled or issuance changed")
-        _active_launch(db, trust, grant)
+        _active_launch(db, trust, grant, lease=work["lease"])
         custody.fresh(proof, time.time())
         yield
 
@@ -472,11 +479,12 @@ def confirm_draw(trust, pool, folder):
         head = canonical(state)
         grant = receipts.admit(db, folder, trust, state["offer"], head,
                                state["plan"]["protocol"], "confirmation", count * 6,
-                               state["baseline"]["limits"])
+                               state["baseline"]["limits"], mode="workflows")
         require(grant["payer_id"] == state["payer_id"], "changed funding account")
         receipts.baseline_originals(folder, state["baseline"])
         assigned = access.verify(_json(read_regular_file(folder / "assignment.json")), trust, "confirmation",
                                  head, [state["offer"]], prior_owners=state["owners"])
+        require(receipts.active(grant), "inactive funding")
         seed, cases = sample(db, pool, state["pool"], count, head)
         fresh = dict(state["plan"], cases=cases)
         validate_plan(fresh, canonical(fresh))

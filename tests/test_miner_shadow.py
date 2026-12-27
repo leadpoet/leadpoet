@@ -117,7 +117,7 @@ def setup(tmp_path, monkeypatch, request):
                  clearance=canonical("review"), image=canonical("measured image"),
                  custody=canonical("custody"), build=s.build_digest(),
                  prepaid_micros=1500, credit=credit, base_snapshot=benchmark.snapshot(base),
-                 quote_micros=950, payer_id=canonical("verified payer"))
+                 quote_micros=1500, payer_id=canonical("verified payer"))
     trust = {custody.PROOF_HASH: pin(authority), "policy": canonical("test measurement policy"),
              s.LEASE_HASH: pin(sponsor), s.RETURN_HASH: pin(custodian), "plan": lock,
              "image": lease["image"], "base_snapshot": lease["base_snapshot"]}
@@ -235,7 +235,7 @@ def _prepare_champion_discovery(f, monkeypatch):
         call("lock", f.assets / "slate", pool, confirmation_pool, records, unsigned, "--mode", "action_probe")
         write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
         prepay(records / f.reveal["adapter"], verifier, f.item, f.protocol, canonical(read(signed)),
-               192, "discovery", issuer=f.sponsor, payer=f.lease["payer_id"], claim=f.evidence["native_claim"])
+               192, "discovery", issuer=f.sponsor, mode="action_probe", payer=f.lease["payer_id"], claim=f.evidence["native_claim"])
         write(records / "assignment.json", assignment(f.sponsor, "discovery", canonical(read(signed))))
         call("draw", f.assets / "slate", pool, confirmation_pool, signed, records, drawn)
         assert read(drawn)["plan"] == read(f.bundle)["plan"]
@@ -482,7 +482,7 @@ def test_preflight_checks_control_assets_and_credit(setup):
     with pytest.raises(ValueError, match="uncovered quote"):
         s.validate_job(dict(f.work, lease=dict(f.lease, quote_micros=f.lease["prepaid_micros"] + 1)))
     with pytest.raises(ValueError, match="uncovered charge"):
-        results.closing(f.work, f.spool, dict(f.settlement, billed_micros=951), f.ticket, f.verifier)
+        results.closing(f.work, f.spool, dict(f.settlement, billed_micros=1501), f.ticket, f.verifier)
     (f.base / "config.json").write_text('{"changed":true}')
     with pytest.raises(ValueError, match="snapshot"):
         invoke("preflight", f.bundle, f.assets)
@@ -690,6 +690,21 @@ def test_probe_cannot_stack_two_freshness_windows():
     for late in [700, 1298]:
         with pytest.raises(ValueError, match="stale launch"):
             custody.fresh(proof, late)
+
+
+@pytest.mark.parametrize("setup", ["test_scoring"], indirect=True)
+def test_probe_handoff_requires_the_whole_approved_lease(setup, monkeypatch):
+    f = setup
+    info = f.round_info
+    monkeypatch.setattr(champion, "MIN_FAMILIES", 1)
+    monkeypatch.setattr(shadow, "SPOOL", info.ledger)
+    with champion.ledger(info.trust) as (db, state):
+        grant = state["admissions"][f.reveal["adapter"]]
+        assert champion.receipts.coverage(grant) == dict(
+            attempts=1152, reads=0, disputes=0, required_micros=1500, required_seconds=774)
+        for terms in (dict(quote_micros=1499), dict(expires=int(time.time()) + 770)):
+            with pytest.raises(ValueError, match="insufficient probe lease"):
+                champion._active_launch(db, info.trust, grant, lease={**f.lease, **terms})
 
 
 @pytest.mark.parametrize("setup", ["test_scoring"], indirect=True)

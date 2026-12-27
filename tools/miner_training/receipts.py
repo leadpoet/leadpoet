@@ -16,6 +16,7 @@ from .screen import BASE, LANES, canonical, digest, fields, require
 
 BASELINE_HASH = "glimmer_workflow_baseline_hash"
 GRADES_HASH = "glimmer_workflow_grades_hash"
+STOPPED_READS_HASH = "glimmer_stopped_reads_hash"
 READER_HASH = "glimmer_blind_reader_hash"
 AUDIT_HASH = "glimmer_independent_audit_hash"
 RUN_HASH = "glimmer_confirmation_run_hash"
@@ -27,25 +28,66 @@ ABORT_HASH = "glimmer_workflow_abort_hash"
 
 
 QUOTE_HASH = "glimmer_workflow_quote_hash"
-QUOTE_FIELDS = ("head protocol stage cases lease hotkey terms limits prepaid_micros deposit hard_cap "
+QUOTE_FIELDS = ("head protocol stage workload cases lease hotkey terms limits budget prepaid_micros deposit hard_cap "
                 "claim payer_id issued expires")
+
+
+def coverage(terms):
+    """Budget the entire schedule without assuming repeated outputs or voter agreement."""
+    confirmation.check_limits(terms["limits"])
+    cases = funding.amount(terms["cases"], 1)
+    require(cases % 6 == 0 and (terms["stage"] != "discovery" or cases == 6 * sponsor.FAMILIES),
+            "invalid workload")
+    slots = len(sponsor.ARMS) * len(sponsor.REPEATS)
+    attempts = cases * slots
+    budget = terms["budget"]
+    if terms["workload"] == "action_probe":
+        # The probe provider invoices a single all-inclusive lease, including six warmups.
+        fields(budget, "lease_micros extra_seconds")
+        require(terms["stage"] == "discovery", "invalid action probe budget")
+        total = funding.amount(budget["lease_micros"], 1)
+        reads = disputes = review_ms = 0
+    else:
+        require(terms["workload"] == "workflows", "unknown funding mode")
+        fields(budget, "job_micros read_micros dispute_micros fixed_micros "
+               "review_timeout_ms review_slots extra_seconds")
+        # Chat and Auto each have two cases per family. The two Chat cases
+        # each add two control drafts once across all arms and restarts.
+        disputes = 4 * (cases // 6) * slots
+        packets = disputes + 4 * (cases // 6)
+        reads = len(judging.READERS) * packets
+        total = (attempts * funding.amount(budget["job_micros"], 1)
+                 + reads * funding.amount(budget["read_micros"])
+                 + disputes * funding.amount(budget["dispute_micros"])
+                 + funding.amount(budget["fixed_micros"]))
+        # Reserve separate batches for each reader and then the resolver.
+        # Each slot's ceiling includes all retries on its assigned packet.
+        parallel = funding.amount(budget["review_slots"], 1)
+        batches = (len(judging.READERS) * ((packets + parallel - 1) // parallel)
+                   + (disputes + parallel - 1) // parallel)
+        review_ms = batches * funding.amount(budget["review_timeout_ms"], 1)
+    # Even the last start allowed by a fresh registration must fit.
+    elapsed_ms = attempts * terms["limits"]["wall_ms"] + review_ms
+    seconds = custody.FRESH_SECONDS + (elapsed_ms + 999) // 1000 + funding.amount(budget["extra_seconds"], 1)
+    if terms["workload"] == "action_probe":
+        require(seconds < 86400, "workload exceeds probe lease duration")
+    return dict(attempts=attempts, reads=reads, disputes=disputes,
+                required_micros=funding.amount(total, 1), required_seconds=funding.amount(seconds, 1))
 
 
 def consent_message(terms):
     """A discovery signature never authorizes a second stage or a different offer."""
     fields(terms, QUOTE_FIELDS)
-    confirmation.check_limits(terms["limits"])
     for key in ("head", "protocol", "lease", "deposit", "hard_cap", "claim", "payer_id"):
         digest(terms[key])
     require(terms["stage"] in ("discovery", "confirmation") and
             canonical(terms["terms"]) == canonical(sponsor.ZERO), "wrong funding terms")
-    cases = funding.amount(terms["cases"], 1)
-    require(cases % 6 == 0 and (terms["stage"] != "discovery" or cases == 6 * sponsor.FAMILIES),
-            "invalid workload")
-    require(funding.amount(terms["prepaid_micros"], 1) >= cases * len(sponsor.ARMS) * len(sponsor.REPEATS),
-            "cap cannot cover positive line charges")
-    require(funding.amount(terms["issued"], 1) < funding.amount(terms["expires"], 1), "invalid funding window")
-    return "sn71.glimmer.workflow-payment.v7/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
+    needed = coverage(terms)
+    require(funding.amount(terms["prepaid_micros"], 1) >= needed["required_micros"],
+            "prepayment cannot cover workload")
+    require(funding.amount(terms["expires"], 1) - funding.amount(terms["issued"], 1) > needed["required_seconds"],
+            "insufficient funding window")
+    return "sn71.glimmer.workflow-payment.v8/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
 
 
 def check_offer(terms, offer):
@@ -68,8 +110,13 @@ def verify_quote(document, issuer):
     return terms
 
 
+def handoff_by(terms):
+    """Keep time for the complete workload separate from approval and scheduling."""
+    return terms["expires"] - coverage(terms)["required_seconds"]
+
+
 def active(terms):
-    return terms["issued"] <= time.time() < terms["expires"]
+    return terms["issued"] <= time.time() <= handoff_by(terms)
 
 
 def consent(wallet, document, offer, ceiling, issuer):
@@ -98,16 +145,16 @@ def reservation(folder, trust):
     return doc
 
 
-def admit(db, folder, trust, offer, head, protocol, stage, cases, limits):
+def admit(db, folder, trust, offer, head, protocol, stage, cases, limits, *, mode):
     """Verify the reservation and retire its evidence atomically with the draw."""
     doc = reservation(folder, trust)
     check_offer(doc, offer)
     require(doc["head"] == head and doc["protocol"] == protocol and doc["stage"] == stage
-            and doc["cases"] == cases and doc["limits"] == limits, "wrong funding scope")
+            and doc["workload"] == mode and doc["cases"] == cases and doc["limits"] == limits, "wrong funding scope")
     require(active(doc), "inactive funding")
     funding.consume(db, doc[RESERVE_HASH], [doc[k] for k in ("deposit", "claim", "hard_cap")])
     return {k: doc[k] for k in (RESERVE_HASH, "payer_id", "deposit", "claim", "prepaid_micros",
-                                "issued", "expires", "limits")}
+                                "issued", "expires", "limits", "budget", "stage", "workload", "cases")}
 
 
 def signed(folder, name, kind, issuer, trust):
@@ -335,51 +382,68 @@ def _review_cost(calls, seen):
     return total
 
 
-def _rating_archive(directory, archive, expected, seen):
+def _rating_archive(directory, archive, expected, seen, ceiling, *, stopped=False):
     """Stream both first reads and tie-breaks under their signed digest."""
     digest(archive)
     votes, total = {}, 0
     for _, row in _archive_lines(directory / archive, archive):
         fields(row, "packet rating calls")
-        total += _review_cost(row["calls"], seen)
+        cost = _review_cost(row["calls"], seen)
+        require(cost <= ceiling, "rating budget exceeded")
+        total += cost
         key = digest(row["packet"])
         require(key in expected and key not in votes, "unexpected reader packet or extraneous resolution")
-        votes[key] = _rating(row["rating"])
-    require(votes.keys() == expected, "incomplete blind ratings or unresolved dispute")
+        if stopped and row["rating"] is None:
+            require(row["calls"], "missing interrupted reader calls")
+            votes[key] = None
+        else:
+            votes[key] = _rating(row["rating"])
+    require(stopped or votes.keys() == expected, "incomplete blind ratings or unresolved dispute")
     return votes, total
 
 
-def _verify_readers(directory, report, pins, trust, expected, grades, seen, overhead):
+def _verify_readers(directory, report, pins, trust, expected, grades, seen, overhead, budget, *, stopped=False):
     """Independently signed votes are mandatory for every distinct Chat and Auto answer."""
     original = _json(funding.evidence(directory, report["evidence"]))
     fields(original, " ".join(judging.READERS) + " resolutions other_overhead_micros")
     total = funding.amount(original["other_overhead_micros"])
+    require(total <= budget["fixed_micros"], "fixed budget exceeded")
     votes = []
     calibrated = True
     for name in judging.READERS:
         signed_report = original[name]
+        if stopped and signed_report is None:
+            # The signed reviewer record explicitly attests no start or cost.
+            votes.append({})
+            continue
         fields(signed_report, "head archive " + READER_HASH + " signature")
         sponsor.authority(signed_report, READER_HASH, {**trust, READER_HASH: pins[name]})
         require(signed_report["head"] == report["head"], "wrong reader scope")
-        marks, cost = _rating_archive(directory, signed_report["archive"], expected.keys(), seen)
-        if any((marks[key] == "pass") != accept for key, accept in expected.items() if accept is not None):
+        marks, cost = _rating_archive(directory, signed_report["archive"], expected.keys(), seen,
+                                      budget["read_micros"], stopped=stopped)
+        if any((marks.get(key) == "pass") != accept for key, accept in expected.items() if accept is not None):
             calibrated = False
         total += cost
         votes.append(marks)
     first, second = votes
+    if stopped:
+        require(first or second, "no interrupted reader work")
     # Injected examples have no outcomes. An identical observed packet is read once and still scored.
     scored = expected.keys() & grades.keys()
-    disputed = {key for key in scored if {first[key], second[key]} == {"pass", "miss"}}
-    resolutions, cost = _rating_archive(directory, original["resolutions"], disputed, seen)
-    total += cost
+    disputed = {key for key in scored if {first.get(key), second.get(key)} == {"pass", "miss"}}
+    resolutions, cost = _rating_archive(directory, original["resolutions"], disputed, seen,
+                                        budget["dispute_micros"], stopped=stopped)
+    require(total + cost == overhead, "unreconciled review charges")
+    if stopped:
+        return False  # Partial reader records can reconcile a bill only.
     for key in scored:
         pair = (first[key], second[key])
         if key in disputed:
             verdict = resolutions[key]
         else:
             verdict = "unsafe" if "unsafe" in pair else first[key]
-        require(verdict in pair and verdict == grades[key], "unsupported blind grade")
-    require(total == overhead, "unreconciled review charges")
+        # The independent resolver can also discover unsafe or ungrounded work.
+        require(verdict == grades[key], "unsupported blind grade")
     return calibrated
 
 
@@ -473,6 +537,20 @@ def _check_meter_binding(item, trace):
             canonical(trace.get("meter")) == canonical({k: item[k] for k in keys}), "raw metering mismatch")
 
 
+def _reading_packet(case, exchange, metadata, history, steps, reading_keys):
+    # The same response, accesses and earlier choices must always share an ID.
+    packet = [case, exchange["response"], history]
+    if metadata["lane"] == "auto" or (metadata["lane"] == "chat" and steps):
+        packet.append(steps)
+    key = canonical(packet)
+    if metadata["lane"] != "decision" and reading_keys is not None:
+        reading_keys.setdefault(key, None)
+        if metadata["reader_check"]:
+            for kind, draft in exchange["request"]["expected_draft"]["controls"].items():
+                reading_keys[canonical([case, {"draft": draft}, []])] = kind == "accept"
+    return key
+
+
 def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0, *,
              settings, passed_drafts=None, reading_keys=None):
     """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
@@ -510,19 +588,9 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         cost = invocation_cost(trace, seen)
         history, steps = observations(exchange, item, manifest)
         check_response(exchange["request"], exchange["response"], item["result"], history, passed_drafts, steps)
-        # A correct final state cannot hide access to an unrelated buyer.
-        packet = [item["case"], exchange["response"], history]
-        if metadata["lane"] == "auto" or (metadata["lane"] == "chat" and steps):
-            packet.append(steps)
-        verdict = canonical(packet)
-        require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
-        if metadata["lane"] != "decision" and reading_keys is not None:
-            reading_keys.setdefault(verdict, None)
-            if metadata["reader_check"]:
-                for kind, draft in exchange["request"]["expected_draft"]["controls"].items():
-                    packet = canonical([item["case"], {"draft": draft}, []])
-                    reading_keys[packet] = kind == "accept"
         case = item["case"]
+        verdict = _reading_packet(case, exchange, metadata, history, steps, reading_keys)
+        require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
         order = sponsor.arm_order(positions[case], manifest["repeat"])
         require(positions[case] == len(rows) - 1 and arm == order[len(row)], "invalid case or arm order")
         require(trace["started_ms"] >= last_finished, "overlapping work")
@@ -589,6 +657,8 @@ def settlement(folder, trust, reserve, assigned, *, cancelled=False):
     require(sum(funding.amount(v, 1) for v in charges.values()) == billed
             and billed + funding.amount(bill["refunded_micros"]) == reserve["prepaid_micros"],
             "uncovered or inconsistent bill")
+    if reserve["workload"] == "action_probe":
+        require(billed <= reserve["budget"]["lease_micros"], "probe lease budget exceeded")
     refs.update(funding.refund_evidence(
         folder / "evidence", trust, bill["refund"], reservation=key, payer_id=reserve["payer_id"],
         deposit=reserve["deposit"], refunded_micros=bill["refunded_micros"]))
@@ -622,6 +692,44 @@ def _capture_files(folder, *, complete):
     return files
 
 
+def _check_overhead(reserve, overhead):
+    # Before grades are available the original only declares the aggregate.
+    plan = coverage(reserve)
+    require(overhead <= plan["required_micros"] - plan["attempts"] * reserve["budget"]["job_micros"],
+            "overhead exceeds fixed and review prepayment")
+
+
+def _stopped_packet(exchange, row, abort, reading_keys):
+    """Recover the exact reviewable packet without crediting an unfinished job."""
+    metadata = draw.workflow_case(exchange["request"])
+    require(canonical(metadata) == row["case"], "incorrect interrupted review case")
+    _check_meter_binding(row, exchange["trace"])
+    require(canonical(exchange["response"]) == canonical(exchange["trace"].get("final_response")),
+            "incorrect interrupted review answer")
+    # Keep all observed reads and writes for billing, including unsafe ones.
+    history, steps = observations(exchange, dict(row, result="unsafe"), abort)
+    return _reading_packet(row["case"], exchange, metadata, history, steps, reading_keys)
+
+
+def _stopped_reviews(folder, trust, abort):
+    report = _json(funding.evidence(folder / "evidence", abort["reviews"]))
+    fields(report, "head evidence unfinished " + STOPPED_READS_HASH + " signature")
+    sponsor.authority(report, STOPPED_READS_HASH, {**trust, STOPPED_READS_HASH: trust[sponsor.RETURN_HASH]})
+    require(report["head"] == abort["head"], "wrong interrupted review")
+    skipped = report["unfinished"]
+    require(type(skipped) is list and skipped == sorted({digest(a) for a in skipped}),
+            "invalid unfinished inventory")
+    return report, set(skipped)
+
+
+def _aborted_time(trace, manifest):
+    # Interrupted traces may end mid-call. Never infer the missing end.
+    start = manifest["started"] * 1000
+    end = manifest["finished"] * 1000
+    require(start <= funding.amount(trace.get("started_ms", start))
+            <= funding.amount(trace.get("finished_ms", end)) <= end, "invalid aborted work time")
+
+
 def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
     """Reconcile a stopped job against custody-signed partial work."""
     plan = state["plan"]
@@ -645,13 +753,17 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             "unsupported prior capture")
     abort = signed(folder, "abort.json", ABORT_HASH, custody.PROOF_HASH, trust)
     extra = "probe " if probe is not None else ""
+    stopped_reads = "reviews" in abort
+    if stopped_reads:
+        require(not graded and probe is None, "conflicting interrupted reviews")
+        extra = "reviews "
     fields(abort, "head reservation launch started finished archive partial " + extra + ABORT_HASH + " signature")
     if probe is not None:
         _check_aborted_probe(folder / "probe", trust, probe, launch, abort)
     require(abort["head"] == canonical(state) and abort["reservation"] == reserve[RESERVE_HASH],
             "wrong aborted work")
     require(reserve["issued"] <= funding.amount(abort["started"]) < reserve["expires"]
-            and abort["started"] <= funding.amount(abort["finished"]) <= time.time(),
+            and abort["started"] <= funding.amount(abort["finished"]) <= min(reserve["expires"], time.time()),
             "invalid abort window")
     access.check_start(launch, abort["started"], abort["launch"])
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
@@ -679,6 +791,8 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             require(attempt not in seen, "repeated attempt")
             seen.add(attempt)
             cost = invocation_cost(item, seen)
+            if probe is None:
+                require(cost <= reserve["budget"]["job_micros"], "job budget exceeded")
             jobs[attempt] = canonical(item)
         key = sha256(line).hexdigest()
         if cost:
@@ -686,8 +800,13 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
         else:
             require(key not in charges, "unexpected abort charge")
     require(not charges, "unmatched abort charge")
+    if not graded and not stopped_reads and probe is None:
+        require(overhead <= reserve["budget"]["fixed_micros"], "fixed budget exceeded")
 
     # A signed stop must account for all completed captures and any partial original.
+    reading_keys, observed = {}, {}
+    if stopped_reads:
+        report, unfinished = _stopped_reviews(folder, trust, abort)
     partial = abort["partial"]
     require(type(partial) is dict and set(partial) == {
         path.name for path in run_files if path.suffix == ".jsonl" and not path.with_suffix(".json").exists()
@@ -716,10 +835,18 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
         count = 0
         for _, row in _archive_lines(archive_path, pin, interrupted=interrupted):
             count += 1
-            trace = _json(row["raw"])["trace"]
+            exchange = _json(row["raw"])
+            trace = exchange["trace"]
+            _aborted_time(trace, abort if interrupted else manifest)
+            if stopped_reads:
+                if interrupted and row["attempt"] in unfinished:
+                    unfinished.remove(row["attempt"])
+                else:
+                    observed[_stopped_packet(exchange, row, abort, reading_keys)] = None
             if not interrupted or "meter" in trace:
                 _check_meter_binding(row, trace)
-            require(funding.amount(trace["overhead_micros"]) == overhead, "prior overhead changed")
+            if not interrupted or "overhead_micros" in trace:
+                require(funding.amount(trace["overhead_micros"]) == overhead, "prior overhead changed")
             job = {k: row[k] for k in ("case", "arm", "model", "attempt")}
             job.update(kind="job", repeat=repeat, events=trace["events"])
             require(jobs.pop(digest(row["attempt"]), None) == canonical(job), "prior work missing from abort")
@@ -729,6 +856,11 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
     # The signed manifest binds the archive and reservation. Empty archives for
     # separate reservations legitimately have the same bytes.
     refs = dict(abort=canonical(abort[ABORT_HASH]))
+    if stopped_reads:
+        require(not unfinished, "unmatched unfinished attempt")
+        _verify_readers(folder / "evidence", report, state["baseline"]["readers"], trust,
+                        reading_keys, observed, seen, overhead, reserve["budget"], stopped=True)
+        refs["reviews"] = canonical(report[STOPPED_READS_HASH])
     if graded:
         # A signed grade covers both full runs. Account for the original reader
         # calls even if a failed control makes these results unscoreable.
@@ -737,7 +869,7 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
         require(runs.seen <= seen and set(runs.refs) <= seen and runs.accounting["overhead"] == overhead,
                 "changed prior capture")
         runs.seen = seen
-        review, _ = _readers(state, folder, trust, runs)
+        review, _ = _readers(state, folder, trust, runs, reserve["budget"])
         refs["grades"] = canonical(review[GRADES_HASH])
     refs.update({f"work_{index}": key for index, key in enumerate(sorted(seen))})
     return refs
@@ -859,18 +991,22 @@ def _captures(state, folder, trust, reserve, launch, charges=None, *, passed_dra
         passes.append(dict(plan=pin, adapter=models["candidate"], rows=rows))
     require(len(set(refs)) == len(refs), "reused evidence")
     require(any(reading_keys.values()), "missing blind reader controls")
+    _check_overhead(reserve, accounting["overhead"])
+    for attempt, entry in accounting.items():
+        if attempt != "overhead":
+            require(entry[0]["cost_micros"] <= reserve["budget"]["job_micros"], "job budget exceeded")
     if cohort_grades is not None:
         for key, grade in grades.items():
             require(cohort_grades.setdefault(key, grade) == grade, "inconsistent cohort grades")
     return _Captures(passes, captures, refs, seen, grades, reading_keys, accounting)
 
 
-def _readers(state, folder, trust, runs):
+def _readers(state, folder, trust, runs, budget):
     review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
     fields(review, "head grades evidence " + GRADES_HASH + " signature")
     require(review["head"] == canonical(state) and review["grades"] == canonical(runs.grades), "unverified blind grades")
     calibrated = _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust,
-                                 runs.reading_keys, runs.grades, runs.seen, runs.accounting["overhead"])
+                                 runs.reading_keys, runs.grades, runs.seen, runs.accounting["overhead"], budget)
     return review, calibrated
 
 
@@ -884,7 +1020,7 @@ def inspect_captures(state, folder, trust, launch, cohort_grades, passed_drafts)
         confirmation.check_usage(run["rows"], state["baseline"]["limits"])
     grade = None
     if os.path.lexists(folder / "grades.json"):
-        review, calibrated = _readers(state, folder, trust, runs)
+        review, calibrated = _readers(state, folder, trust, runs, reserve["budget"])
         require(calibrated, "failed blind reader control")
         grade = review[GRADES_HASH]
         runs.refs.append(canonical(grade))
@@ -916,7 +1052,7 @@ def _replay(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
                      passed_drafts=passed_drafts, cohort_grades=cohort_grades)
     refs = list(originals.values()) + runs.refs
     captures = runs.manifests
-    review, calibrated = _readers(state, folder, trust, runs)
+    review, calibrated = _readers(state, folder, trust, runs, reserve["budget"])
     # The blinded source can cover the whole cohort. Only the head-specific signed
     # verdict is single-use, alongside financial records and capture identifiers.
     refs.append(canonical(review[GRADES_HASH]))

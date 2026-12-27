@@ -12,11 +12,11 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from tools.miner_training import adapter, benchmark, entry, results, runtime, sales, shadow, sponsor as s
-from tools.miner_training import champion, custody, funding, replay, supervisor
+from tools.miner_training import access, champion, custody, funding, replay, supervisor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
-from test_miner_champion_records import deposit_data, fixture_pool, prepay, settle
+from test_miner_champion_records import assignment, deposit_data, fixture_chain, fixture_pool, prepay, settle
 
 
 class FixtureTokenizer:
@@ -123,6 +123,8 @@ def setup(tmp_path, monkeypatch, request):
         shutil.copytree(assets / lease_id / "candidate", single / "candidate")
         invoke("public-mount", single, tmp_path / "approved-mount")
         evidence["public_artifacts"] = (tmp_path / "approved-mount").read_bytes()
+    if hasattr(request, "param"):
+        round_info = _prepare_champion_discovery(SimpleNamespace(**locals()), monkeypatch)
     invoke("stage", bundle, tmp_path / "leases", assets, directory)
     root = directory / lease_id
     work = read(root / "work.json")
@@ -133,6 +135,8 @@ def setup(tmp_path, monkeypatch, request):
         (root / "evidence" / name).write_bytes(raw)
     body = dict(**session.hello, verified=challenge["issued"],
                 evidence={k: sha256(v).hexdigest() for k, v in evidence.items()})
+    if hasattr(request, "param"):
+        body["probe_launch"] = access.probe_launch(round_info.launch)
     proof = sign_document(authority, s.unsigned(body, custody.PROOF_HASH), hash_field=custody.PROOF_HASH)
     write(root / "proof.json", proof)
     invoke("release", root, root / "proof.json")
@@ -172,7 +176,7 @@ class Synthetic:
         return dict(answer=answer, tokens=len(out), trace=trace, elapsed_ns=9000)
 
 
-def _check_champion_discovery(f, expected, monkeypatch, capsys):
+def _prepare_champion_discovery(f, monkeypatch):
     # Draw the exact existing fixture panel, so the original signed work remains valid.
     pool = f.tmp_path / "discovery-pool"
     confirmation_pool = f.tmp_path / "confirmation-pool"
@@ -194,7 +198,6 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
 
         def call(*args):
             champion.main([str(arg) for arg in args])
-            capsys.readouterr()
 
         unsigned = f.tmp_path / "champion-unsigned"
         signed = f.tmp_path / "champion-lock"
@@ -205,17 +208,43 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
         records = f.tmp_path / "billing"
         prepay(records / f.reveal["adapter"], verifier, f.item, f.protocol, canonical(read(signed)),
                192, "discovery", issuer=f.sponsor, payer=f.lease["payer_id"], claim=f.evidence["native_claim"])
+        write(records / "assignment.json", assignment(f.sponsor, "discovery", canonical(read(signed))))
         call("draw", f.tmp_path / "slate", pool, confirmation_pool, signed, records, drawn)
         assert read(drawn)["plan"] == read(f.bundle)["plan"]
+        launch = access.launch(fixture_chain(), read(drawn)["assignment"])
+    return SimpleNamespace(trust=trust, trust_file=trust_file, ledger=ledger, launch=launch,
+                           verifier=verifier, records=records, drawn=drawn, nominated=nominated)
+
+
+def _check_champion_discovery(f, expected, monkeypatch, capsys):
+    info = f.round_info
+    records, drawn, nominated = info.records, info.drawn, info.nominated
+    with monkeypatch.context() as patch:
+        patch.setattr(champion, "MIN_FAMILIES", 1)
+        patch.setattr(shadow, "TRUST", info.trust_file)
+        patch.setattr(shadow, "SPOOL", info.ledger)
+
+        def call(*args):
+            champion.main([str(arg) for arg in args])
+            capsys.readouterr()
+
         with pytest.raises(ValueError, match="untrusted plan"):
             call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
         # The release authority pins the sampled plan after each draw, before handoff.
         patch.setattr(shadow, "TRUST", f.tmp_path / "approved")
-        write(shadow.TRUST, dict(trust, plan=canonical(read(drawn)["plan"])))
+        write(shadow.TRUST, dict(info.trust, plan=canonical(read(drawn)["plan"])))
         with pytest.raises(adapter.AdapterValidationError, match="unavailable"):
             call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
-        settle(records / f.reveal["adapter"], f.authority, verifier, {canonical("paired work"): 900},
-               invoice=b"invoice", teardown=b"teardown")
+        def release(launch):
+            settle(records / f.reveal["adapter"], f.authority, info.verifier, {canonical("paired work"): 900},
+                   invoice=b"invoice", teardown=b"teardown", launch=launch,
+                   probe=read(f.root / "return.json")[s.RETURN_HASH])
+
+        newer = dict(info.launch["snapshot"], block_number=101, block_hash="0x" + canonical("later"))
+        release(dict(info.launch, snapshot=newer))
+        with pytest.raises(ValueError, match="wrong launch commitment"):
+            call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
+        release(info.launch)
         call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
         state = read(nominated)
         with funding.journal() as db:
@@ -227,7 +256,7 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
         else:
             assert state["stage"] == "retained" and state["reason"] == "no_qualifier"
             with pytest.raises(ValueError, match="no open confirmation"):
-                champion.review_request(state, None, trust)
+                champion.review_request(state, None, info.trust)
 
 
 @pytest.mark.parametrize("setup,weak_controls,expected", [
@@ -568,3 +597,12 @@ def test_protected_work_cannot_switch_to_standard_by_omitting_evidence(setup):
     proof = sign_document(f.authority, s.unsigned(body, custody.PROOF_HASH), hash_field=custody.PROOF_HASH)
     with pytest.raises(ValueError):
         custody.verify_proof(proof, f.trust)
+
+
+def test_probe_cannot_stack_two_freshness_windows():
+    proof = dict(probe_launch=dict(issued=100, commitment=canonical("assignment")), verified=699,
+                 challenge=dict(issued=699, target=dict(expires=5000)))
+    custody.fresh(proof, 699.9)
+    for late in [700, 1298]:
+        with pytest.raises(ValueError, match="stale launch"):
+            custody.fresh(proof, late)

@@ -110,7 +110,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     import bittensor_wallet
     from lab_arena.signing import sign_document, signing_key_document
     from test_miner_champion import arena
-    from test_miner_champion_records import archive, deposit_data, fixture_pool, funding_info
+    from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, funding_info
     from tools.miner_training import champion as c, receipts, shadow
     from tools.miner_training.benchmark import write
 
@@ -170,6 +170,8 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
               "--approve-sha256", quote["quote_sha256"], "--max-micros", info["prepaid_micros"],
               "--wallet", "test", "--hotkey", "local")
         signed(folder / "consent", folder / "reservation.json", x.billing, receipts.RESERVE_HASH)
+        record_root = folder.parent if stage == "discovery" else folder
+        write(record_root / "assignment.json", assignment(x.issuer, stage, screen.canonical(screen.read(head))))
 
     records = tmp_path / "records"
     authorize(records / digest, lock, 192, "discovery", slate, lock)

@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import secrets
 
-from . import confirmation, custody, draw, funding, receipts, results, shadow, sponsor
+from . import access, confirmation, custody, draw, funding, receipts, results, shadow, sponsor
 from .adapter import read_regular_file
 from .benchmark import write
 from .intake import _json
@@ -150,13 +150,15 @@ def begin(trust, slate, pool, holdout, lock, records):
         }
         require(len({item["payer_id"] for item in admissions.values()}) == len(admissions),
                 "duplicate funding account")
+        assigned = access.verify(_json(read_regular_file(records / "assignment.json")), trust, "discovery",
+                                 canonical(lock), slate["offers"])
         seed, cases = sample(db, pool, lock["discovery"], sponsor.FAMILIES, lock[ROUND_HASH],
                              workflows=lock["mode"] == "workflows")
         plan = dict(base=BASE, cases=cases, sealed=[o["sealed"] for o in slate["offers"]],
                     **{key: slate[key] for key in ("parent", "reference", "protocol", "entries")})
         validate_plan(plan, canonical(plan))
         return append(db, state, "discovery", lock=lock, seed=seed, plan=plan,
-                      admissions=admissions, offers=slate["offers"])
+                      admissions=admissions, offers=slate["offers"], assignment=assigned)
 
 
 def nominate(trust, bundle, directory, spool, assets, records):
@@ -175,7 +177,8 @@ def nominate(trust, bundle, directory, spool, assets, records):
     for candidate in report["results"]:
         adapter = candidate["adapter"]
         key = state["admissions"][adapter][receipts.RESERVE_HASH]
-        balance, refs = receipts.checked_settlement(records / adapter, trust, key)
+        balance, refs = receipts.checked_settlement(
+            records / adapter, trust, key, state["assignment"], handoff=candidate.pop("handoff"))
         returned = candidate.pop("settlement")
         require(returned["invoice"] == refs["invoice"] and returned["teardown"] == refs["teardown"] and
                 returned["billed_micros"] == balance["billed_micros"], "unreconciled action probe")
@@ -190,7 +193,7 @@ def entrant(state, index):
     plan = state["plan"]
     entry = plan["entries"][index]
     single = dict(plan, entries=[entry], sealed=[plan["sealed"][index]])
-    return dict(cohort=canonical(state), plan=single, finalist=entry["adapter"],
+    return dict(cohort=canonical(state), plan=single, finalist=entry["adapter"], assignment=state["assignment"],
                 reservation=state["admissions"][entry["adapter"]][receipts.RESERVE_HASH])
 
 
@@ -238,6 +241,7 @@ def advance(trust, state, report, consumed):
         return append(db, live, "nominated", plan=single, build=lock["build"],
                       pool=lock["confirmation"], offer=state["offers"][i],
                       payer_id=state["admissions"][finalist]["payer_id"],
+                      owners=state["assignment"]["owners"],
                       report=canonical(report), standings=standings, finalist=finalist, signals=candidate["signals"])
 
 
@@ -251,11 +255,13 @@ def confirm_draw(trust, pool, folder):
         grant = receipts.admit(db, folder, trust, state["offer"], head,
                                state["plan"]["protocol"], "confirmation", count * 6)
         require(grant["payer_id"] == state["payer_id"], "changed funding account")
+        assigned = access.verify(_json(read_regular_file(folder / "assignment.json")), trust, "confirmation",
+                                 head, [state["offer"]], prior_owners=state["owners"])
         seed, cases = sample(db, pool, state["pool"], count, head)
         fresh = dict(state["plan"], cases=cases)
         validate_plan(fresh, canonical(fresh))
         return append(db, state, "confirmation", seed=seed, plan=fresh, build=state["build"],
-                      reservation=grant[receipts.RESERVE_HASH], finalist=state["finalist"],
+                      assignment=assigned, reservation=grant[receipts.RESERVE_HASH], finalist=state["finalist"],
                       signals=state["signals"], standings=state["standings"])
 
 
@@ -307,7 +313,8 @@ def cancel(trust, stop, records=None):
         bills = {}
         for adapter, key in outstanding.items():
             folder = records / adapter if state["stage"] == "discovery" else records
-            bills[adapter], refs = receipts.checked_settlement(folder, trust, key)
+            bills[adapter], refs = receipts.checked_settlement(
+                folder, trust, key, state["assignment"], cancelled=True)
             funding.consume(db, stop[STOP_HASH], refs.values())
         return append(db, state, "cancelled", stop=stop, settlements=bills)
 

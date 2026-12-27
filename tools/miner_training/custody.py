@@ -106,7 +106,16 @@ def verify_proof(proof, trust):
     from .envelope import validate_recipient
     from .sponsor import LEASE_HASH, RETURN_HASH, authority
 
-    fields(proof, "challenge verified evidence recipient session " + PROOF_HASH + " signature")
+    # Standalone probes carry no assignment. The champion requires its digest at replay.
+    extra = "probe_launch " if "probe_launch" in proof else ""
+    fields(proof, "challenge verified evidence recipient session " + extra + PROOF_HASH + " signature")
+    if extra:
+        launch = proof["probe_launch"]
+        fields(launch, "issued commitment")
+        digest(launch["commitment"])
+        require(type(launch["issued"]) is int and type(proof["verified"]) is int
+                and 0 < launch["issued"] <= proof["verified"] < launch["issued"] + FRESH_SECONDS,
+                "invalid probe launch")
     authority(proof, PROOF_HASH, trust)
     item = proof["challenge"]
     check_target(item, trust)
@@ -145,6 +154,9 @@ def bind(work, proof, trust):
 
 
 def fresh(proof, now):
+    if "probe_launch" in proof:
+        issued = proof["probe_launch"]["issued"]
+        require(issued <= now < issued + FRESH_SECONDS, "stale launch")
     require(proof["verified"] <= now < min(proof["challenge"]["issued"] + FRESH_SECONDS,
                                            proof["challenge"]["target"]["expires"]),
             "stale or future handoff")

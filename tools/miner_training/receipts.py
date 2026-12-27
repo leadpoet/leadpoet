@@ -5,7 +5,7 @@ import os
 import stat
 import time
 
-from . import custody, draw, funding, sponsor
+from . import access, custody, draw, funding, sponsor
 from .adapter import read_regular_file
 from .intake import _json
 from .screen import canonical, digest, fields, require
@@ -148,12 +148,14 @@ def attempts(path, expected, models, charges, seen, grades, cases):
     return rows
 
 
-def settlement(folder, trust, reserve):
+def settlement(folder, trust, reserve, assigned, *, cancelled=False):
     """Require independent resource release and account for the full prepayment, even on abort."""
     key = reserve[RESERVE_HASH]
     release = signed(folder, "release.json", RELEASE_HASH, custody.PROOF_HASH, trust)
-    fields(release, "reservation teardown " + RELEASE_HASH + " signature")
+    fields(release, "reservation teardown launch acknowledgement " + RELEASE_HASH + " signature")
     require(release["reservation"] == key, "wrong teardown")
+    if not cancelled or release["launch"] is not None:
+        access.verify_launch(release["launch"], assigned)
     bill = signed(folder, "invoice.json", BILL_HASH, funding.FUND_HASH, trust)
     fields(bill, "reservation invoice billed_micros charges refunded_micros reconciliation "
            + BILL_HASH + " signature")
@@ -168,7 +170,7 @@ def settlement(folder, trust, reserve):
     require(sum(funding.amount(v, 1) for v in charges.values()) == billed
             and billed + funding.amount(bill["refunded_micros"]) == reserve["prepaid_micros"],
             "uncovered or inconsistent bill")
-    return bill, refs
+    return bill, refs, release
 
 
 def balance(reserve, bill):
@@ -178,10 +180,15 @@ def balance(reserve, bill):
                 refunded_micros=bill["refunded_micros"])
 
 
-def checked_settlement(folder, trust, key):
+def checked_settlement(folder, trust, key, assigned, *, handoff=None, cancelled=False):
     reserve = reservation(folder, trust)
     require(reserve[RESERVE_HASH] == key, "wrong settlement reservation")
-    bill, refs = settlement(folder, trust, reserve)
+    bill, refs, release = settlement(folder, trust, reserve, assigned, cancelled=cancelled)
+    if not cancelled:
+        require(handoff is not None and reserve["issued"] <= handoff["verified"] < reserve["expires"],
+                "invalid handoff window")
+        require(handoff["launch"] == access.probe_launch(release["launch"]), "wrong launch commitment")
+        access.verify_completion(release, [handoff["receipt"]])
     return balance(reserve, bill), refs
 
 
@@ -194,7 +201,8 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
     require(reserve[RESERVE_HASH] == state["reservation"] and reserve["cases"] == len(plan["cases"])
             and reserve["hotkey"] == plan["entries"][0]["hotkey"]
             and reserve["protocol"] == plan["protocol"], "wrong funding scope")
-    bill, originals = settlement(folder, trust, reserve)
+    bill, originals, release = settlement(folder, trust, reserve, state["assignment"])
+    launch = release["launch"]
     refs = list(originals.values())
     charges = bill["charges"].copy()
     require(len(charges) == len(plan["cases"]) * 6, "incomplete invoice")
@@ -202,11 +210,18 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
     completed = reserve["issued"]
     for repeat in sponsor.REPEATS:
         manifest = signed(folder, f"run-{repeat}.json", RUN_HASH, custody.PROOF_HASH, trust)
-        fields(manifest, "head reservation repeat hardware session archive started finished " + RUN_HASH + " signature")
+        fields(manifest, "head reservation validator assignment launch repeat hardware session archive started finished "
+               + RUN_HASH + " signature")
+        require(manifest["validator"] == launch["validator"] and manifest["assignment"] == launch["assignment"],
+                "wrong capture assignment")
         require(manifest["head"] == head and manifest["reservation"] == reserve[RESERVE_HASH]
                 and type(manifest["repeat"]) is int and manifest["repeat"] == repeat, "wrong capture")
         require(completed <= funding.amount(manifest["started"]) <= funding.amount(manifest["finished"])
                 <= reserve["expires"], "invalid capture window")
+        if repeat == 0:
+            access.check_start(launch, manifest["started"], manifest["launch"])
+        else:
+            require(manifest["launch"] == captures[0]["launch"], "changed launch")
         completed = manifest["finished"]
         refs.extend([digest(manifest["session"]), digest(manifest["archive"])])
         digest(manifest["hardware"])
@@ -227,6 +242,8 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
         for key, grade in grades.items():
             require(cohort_grades.setdefault(key, grade) == grade, "inconsistent cohort grades")
     require(not charges and len(set(refs)) == len(refs), "unmatched charge or reused evidence")
-    proof = dict(hardware=captures[0]["hardware"], captures=[x[RUN_HASH] for x in captures], reservation=reserve[RESERVE_HASH],
+    proof = dict(hardware=captures[0]["hardware"], captures=[x[RUN_HASH] for x in captures],
+                 reservation=reserve[RESERVE_HASH], release=release[RELEASE_HASH],
                  bill=bill[BILL_HASH], balance=balance(reserve, bill), grades=review[GRADES_HASH])
+    access.verify_completion(release, proof["captures"])
     return passes, proof, refs, seen

@@ -239,6 +239,9 @@ def standings(bundle, directory, spool, trust, assets, *, consumed=None, admissi
         candidate = _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier)
         if admissions is not None:
             candidate["settlement"] = returned["settlement"]
+            proof = ticket["proof"]
+            candidate["handoff"] = dict(verified=proof["verified"], launch=proof.get("probe_launch"),
+                                        receipt=returned[RETURN_HASH])
         reports.append(candidate)
         sessions.add(ticket["proof"]["session"]["hash"])
         recipients.add(ticket["proof"]["recipient"])

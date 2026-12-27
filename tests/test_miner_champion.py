@@ -8,7 +8,7 @@ from bittensor_wallet import Keypair
 import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
-from test_miner_champion_records import archive, deposit_data, fixture_pool, prepay
+from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay
 from tools.miner_training import champion as c, custody, funding, shadow, sponsor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, commitment, read
@@ -60,6 +60,7 @@ def cohort(x, name, size=1):
     folder = x.root / name
     for e, offer in zip(slate["entries"], slate["offers"]):
         prepay(folder / e["adapter"], x.billing, offer, protocol, canonical(lock), 192, "discovery", issuer=x.issuer)
+    write(folder / "assignment.json", assignment(x.issuer, "discovery", canonical(lock)))
     return slate, pool, holdout, lock, folder
 
 
@@ -77,6 +78,7 @@ def screen_round(x, name, gains):
     confirm = x.root / str(state["round"])
     prepay(confirm, x.billing, state["offer"], state["plan"]["protocol"], canonical(state),
            x.policy["families"] * 6, "confirmation", issuer=x.issuer)
+    write(confirm / "assignment.json", assignment(x.issuer, "confirmation", canonical(state)))
     return c.confirm_draw(x.trust, inputs[2], confirm)
 
 
@@ -428,3 +430,57 @@ def test_efficiency_ranks_gains_above_small_sales_noise():
     sales = report("sales", ["quality"], 4, 0)
     assert c.results.shortlist("plan", [little, faster])["review"] == "fast"
     assert c.results.shortlist("plan", [faster, little, sales])["review"] == "sales"
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"stake": 74999.99}, "below_minimum"),
+    ({"permit": False}, "validator_required"),
+    ({"network": "test"}, "wrong chain"),
+])
+def test_validator_must_qualify_for_new_scoring_work(contest, changes, reason):
+    with pytest.raises(ValueError, match=reason):
+        assignment(contest.issuer, "discovery", canonical("lock"), **changes)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"names": ("Eve", "Bob", "Charlie")}, "unregistered miner"),
+    ({"owners": ("Ferdie", "Eve", "Ferdie")}, "own miner"),
+    ({"owners": ("Dave", "Dave", "Ferdie")}, "duplicate miner owner"),
+])
+def test_ineligible_assignment_cannot_draw_or_consume_payment(contest, changes, reason):
+    slate, pool, holdout, lock, records = cohort(contest, "stake", 2)
+    path = records / "assignment.json"
+    original = path.read_bytes()
+    invalid = assignment(contest.issuer, "discovery", canonical(lock), **changes)
+    path.write_text(json.dumps(invalid))
+    with pytest.raises(ValueError, match=reason):
+        c.begin(contest.trust, slate, pool, holdout, lock, records)
+    with c.ledger(contest.trust) as (db, state):
+        assert state["stage"] == "ready"
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+    path.write_bytes(original)
+    assert c.begin(contest.trust, slate, pool, holdout, lock, records)["assignment"]["block"] == 100
+
+
+def test_assignment_rejects_expired_unaccepted_or_wrong_stage_proofs(contest, monkeypatch):
+    from test_miner_champion_records import _resign
+    from tools.miner_training import access
+
+    slate, pool, holdout, lock, records = cohort(contest, "access")
+    path = records / "assignment.json"
+    doc = read(path)
+    args = "discovery", canonical(lock), slate["offers"]
+    with monkeypatch.context() as clock:
+        clock.setattr(access.time, "time", lambda: doc["issued"] + custody.FRESH_SECONDS)
+        with pytest.raises(ValueError, match="stale"):
+            access.verify(doc, contest.trust, *args)
+    with pytest.raises(ValueError, match="wrong assignment"):
+        access.verify(doc, contest.trust, "confirmation", canonical(lock), slate["offers"])
+    with pytest.raises(ValueError, match="wrong assignment"):
+        access.verify(doc, contest.trust, "discovery", canonical("unrelated"), slate["offers"])
+    with pytest.raises(ValueError, match="prior miner conflict"):
+        access.verify(doc, contest.trust, *args, prior_owners={doc["validator"]: "other"})
+    bad = _resign(path, contest.issuer, access.ASSIGNMENT_HASH, acceptance="00" * 64)
+    with pytest.raises(ValueError, match="invalid validator acceptance"):
+        access.verify(bad, contest.trust, *args)

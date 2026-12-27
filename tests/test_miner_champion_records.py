@@ -3,12 +3,13 @@
 from hashlib import sha256
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 from bittensor_wallet import Keypair
 
 from lab_arena.signing import LocalSigner, sign_document
-from tools.miner_training import confirmation, custody, draw, funding, receipts, sponsor
+from tools.miner_training import access, confirmation, custody, draw, funding, receipts, sponsor
 from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
@@ -47,6 +48,27 @@ def deposit_data(sealed):
     return ("test deposit " + sealed["commitment"]).encode()
 
 
+def fixture_chain(*, stake=75000, permit=True, names=("Alice", "Bob", "Charlie"),
+                  owners=("Dave", "Eve", "Ferdie"), network="finney"):
+    def public(name):
+        return Keypair.create_from_uri("//" + name).ss58_address
+
+    def snapshot(*, finalized, refresh):
+        assert finalized and refresh
+        return access.MetagraphSnapshot(
+            netuid=71, block_number=100, block_hash="0x" + canonical("finalized"),
+            hotkeys=tuple(map(public, names)), coldkeys=tuple(map(public, owners)),
+            validator_permit=(False, False, permit), stake=(1, 2, stake))
+
+    return SimpleNamespace(config=SimpleNamespace(network_name=network, netuid=71), metagraph=snapshot)
+
+
+def assignment(issuer, stage, head, **options):
+    validator = Keypair.create_from_uri("//Charlie")
+    request = access.request(fixture_chain(**options), access.accept(validator, stage, head))
+    return sign_document(issuer, request, hash_field=access.ASSIGNMENT_HASH)
+
+
 def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
     (folder / "evidence").mkdir(parents=True, exist_ok=True)
     context = (stage + head + offer["lease"]).encode()
@@ -80,6 +102,7 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality"):
     head = canonical(state)
     plan = state["plan"]
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
+    launch = access.launch(fixture_chain(), state["assignment"])
     charges, grades = {}, {}
     for repeat in sponsor.REPEATS:
         stream_hash = sha256()
@@ -111,17 +134,23 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality"):
         _signed(folder / f"run-{repeat}.json", recorder, receipts.RUN_HASH, head=head,
                 reservation=reserve[receipts.RESERVE_HASH], repeat=repeat, hardware=canonical("fixture hardware"),
                 session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest(),
-                started=reserve["issued"] + repeat, finished=reserve["issued"] + repeat + 1)
+                validator=launch["validator"], assignment=launch["assignment"], launch=canonical(launch),
+                started=launch["issued"] + repeat, finished=launch["issued"] + repeat + 1)
     _signed(folder / "grades.json", reviewer, receipts.GRADES_HASH, head=head, grades=canonical(grades),
             evidence=original(folder, (head + "blind reviews").encode()))
-    settle(folder, recorder, billing, charges)
+    settle(folder, recorder, billing, charges, launch=launch)
 
 
-def settle(folder, recorder, billing, charges, *, invoice=None, teardown=None):
+def settle(folder, recorder, billing, charges, *, launch=None, probe=None, invoice=None, teardown=None):
     reserve = read(folder / "reservation.json")
     key = reserve[receipts.RESERVE_HASH]
-    _signed(folder / "release.json", recorder, receipts.RELEASE_HASH, reservation=key,
-            teardown=original(folder, teardown or (key + "teardown").encode()))
+    teardown = original(folder, teardown or (key + "teardown").encode())
+    acknowledgement = None
+    if launch is not None:
+        captures = [probe] if probe else [read(folder / f"run-{i}.json")[receipts.RUN_HASH] for i in sponsor.REPEATS]
+        acknowledgement = access.acknowledge(Keypair.create_from_uri("//Charlie"), launch, key, teardown, captures)
+    _signed(folder / "release.json", recorder, receipts.RELEASE_HASH, reservation=key, launch=launch,
+            acknowledgement=acknowledgement, teardown=teardown)
     _signed(folder / "invoice.json", billing, receipts.BILL_HASH, reservation=key,
             invoice=original(folder, invoice or (key + "invoice").encode()), billed_micros=sum(charges.values()),
             refunded_micros=reserve["prepaid_micros"] - sum(charges.values()), charges=charges,
@@ -147,7 +176,10 @@ def sample(tmp_path):
     offer = sponsor.offer(Keypair.create_from_uri("//Alice"), protocol, plan["sealed"][0], canonical("credit"), 1500)
     reserve = prepay(tmp_path, billing, offer, protocol, canonical("nomination"), len(plan["cases"]),
                      "confirmation", issuer=issuer)
-    state = dict(plan=plan, finalist=entry["adapter"], reservation=reserve[receipts.RESERVE_HASH])
+    receipt = assignment(issuer, "confirmation", canonical("nomination"))
+    assigned = access.verify(receipt, trust, "confirmation", canonical("nomination"), [offer])
+    state = dict(plan=plan, finalist=entry["adapter"], reservation=reserve[receipts.RESERVE_HASH],
+                 assignment=assigned)
     return tmp_path, state, recorder, billing, reviewer, trust
 
 
@@ -282,4 +314,81 @@ def test_replay_validates_capture_time_not_current_time(sample, monkeypatch):
     receipts.reconstruct(state, folder, trust)
     _resign(folder / "run-1.json", recorder, receipts.RUN_HASH, finished=expiry + 1)
     with pytest.raises(ValueError, match="invalid capture window"):
+        receipts.reconstruct(state, folder, trust)
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"stake": 74999.99}, "below_minimum"),
+    ({"permit": False}, "validator_required"),
+    ({"owners": ("Dave", "Eve", "Alice")}, "validator ownership changed"),
+    ({"owners": ("Eve", "Dave", "Ferdie")}, "miner ownership changed"),
+    ({"names": ("Dave", "Bob", "Charlie")}, "miner ownership changed"),
+])
+def test_custodian_rechecks_roles_before_launch(sample, options, reason):
+    _, state, *_ = sample
+    with pytest.raises(ValueError, match=reason):
+        access.launch(fixture_chain(**options), state["assignment"])
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("missing", "expected validator"), ("validator", "wrong launch assignment"),
+    ("assignment", "wrong launch assignment"), ("permit", "validator_required"),
+    ("rewind", "inconsistent finalized head"), ("fork", "inconsistent finalized head"),
+    ("earlier", "invalid launch time"),
+])
+def test_replay_requires_matching_eligible_launch(sample, change, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    path = folder / "release.json"
+    launch = read(path)["launch"]
+    if change == "missing":
+        launch = None
+    elif change == "permit":
+        launch["snapshot"]["validator_permit"][-1] = False
+    elif change == "rewind":
+        launch["snapshot"]["block_number"] -= 1
+    elif change == "fork":
+        launch["snapshot"]["block_hash"] = "0x" + canonical("different")
+    elif change == "earlier":
+        launch["issued"] = state["assignment"]["issued"] - 1
+    else:
+        launch[change] = canonical("another assignment")
+    _resign(path, recorder, receipts.RELEASE_HASH, launch=launch)
+    with pytest.raises(ValueError, match=reason):
+        receipts.reconstruct(state, folder, trust)
+
+
+@pytest.mark.parametrize("repeat,field", [(0, "validator"), (1, "assignment"), (0, "started"), (0, "launch"), (1, "launch")])
+def test_both_captures_must_match_validator_and_fresh_start(sample, repeat, field):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    changes = {field: canonical("other")}
+    if field == "started":
+        stale = read(folder / "release.json")["launch"]["issued"] + custody.FRESH_SECONDS
+        changes = dict(started=stale, finished=stale + 1)
+    _resign(folder / f"run-{repeat}.json", recorder, receipts.RUN_HASH, **changes)
+    reason = {"started": "stale launch", "launch": "launch"}.get(field, "wrong capture assignment")
+    with pytest.raises(ValueError, match=reason):
+        receipts.reconstruct(state, folder, trust)
+
+
+@pytest.mark.parametrize("change", ["missing", "other", "substituted"])
+def test_custodian_cannot_substitute_signed_records_for_validator_consent(sample, change):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    path = folder / "release.json"
+    release = read(path)
+    captures = [read(folder / f"run-{i}.json")[receipts.RUN_HASH] for i in sponsor.REPEATS]
+    if change == "substituted":
+        _resign(folder / "run-1.json", recorder, receipts.RUN_HASH, session=canonical("fresh session"))
+    elif change == "other":
+        args = release["launch"], release["reservation"], release["teardown"], captures
+        other = Keypair.create_from_uri("//Bob")
+        with pytest.raises(ValueError, match="different validator"):
+            access.acknowledge(other, *args)
+        _resign(path, recorder, receipts.RELEASE_HASH,
+                acknowledgement=other.sign(access._completion(*args).encode()).hex())
+    else:
+        _resign(path, recorder, receipts.RELEASE_HASH, acknowledgement=None)
+    with pytest.raises(ValueError, match="missing validator acknowledgement"):
         receipts.reconstruct(state, folder, trust)

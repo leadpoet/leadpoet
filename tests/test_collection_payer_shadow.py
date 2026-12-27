@@ -21,7 +21,15 @@ def test_other_orders_share_until_the_second_account_runs_out(rule, second):
     assert small["billed_microusd"][1] <= USD // 10
 
 
-@pytest.mark.parametrize("rule", ["room", "turns", 0.6, 0.8])
+def test_drain_stays_with_one_account_until_it_cannot_pay():
+    starts = [(t * 1000, t * 1000 + 500, USD, USD) for t in range(100)]
+    assert replay(starts, [60 * USD, 50 * USD], "drain")["starts"] == [60, 40]
+    assert replay(starts, [60 * USD, 50 * USD], "room")["starts"] == [55, 45]
+    # The first payer is the one with the most money, not the one listed first.
+    assert replay(starts, [50 * USD, 60 * USD], "drain")["starts"] == [40, 60]
+
+
+@pytest.mark.parametrize("rule", ["drain", "room", "turns", 0.6, 0.8])
 def test_every_rule_still_runs_all_work_with_one_account(rule):
     got = replay(STARTS, [200 * USD], rule)
     assert got["starts"] == [1000] and got["unserved"] == 0

@@ -1,16 +1,19 @@
 """Private, file-based SN71 exhibition. No chain writes, rentals or public endpoint."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
+import time
 
-from lab_arena.signing import public_key_hash
-
+from . import custody, envelope, replay
 from .adapter import validate_adapter_file
-from .benchmark import supervised_run, snapshot, write
+from .benchmark import snapshot, write
 from .entry import check
 from .results import closing, standings
 from .screen import canonical, digest, fields, read, require
-from .sponsor import LEASE_HASH, RETURN_HASH, build_digest, job, make_plan, offer, unsigned, verify_ticket
+from .sponsor import (LEASE_HASH, RETURN_HASH, build_digest, job, make_plan, offer, unsigned,
+                      validate_job, verify_ticket)
 
 
 # Installed separately by the validator operator on read-only mounts. Never
@@ -28,10 +31,9 @@ def freeze(slate, panel):
 def preflight(bundle, assets, trust):
     """Validate every submission and control on CPU before provisioning."""
     lock = trust["plan"]
-    for kind in (LEASE_HASH, RETURN_HASH):
-        pin = trust[kind]
-        require(public_key_hash(bytes.fromhex(pin["der"])) == pin["hash"], "invalid deployment key")
-    require(trust[LEASE_HASH]["hash"] != trust[RETURN_HASH]["hash"], "separate custody required")
+    roots = [custody.check_pin(trust[k]) for k in (LEASE_HASH, RETURN_HASH, custody.PROOF_HASH)]
+    require(len(set(roots)) == 3, "separate custody required")
+    digest(trust["policy"])
     digest(trust["image"])
     plan = bundle["plan"]
     require(canonical(plan) == digest(lock), "wrong plan")
@@ -67,7 +69,26 @@ def stage(bundle, leases, assets, directory, trust):
         folder = directory / work["lease"]["lease"]
         folder.mkdir(mode=0o700)
         write(folder / "work.json", work)
-        write(folder / "request.json", unsigned({"work": canonical(work)}, LEASE_HASH))
+        write(folder / "challenge.json", custody.challenge(work, trust))
+
+
+def release(folder, proof, trust):
+    """Create a sealed package and an issuer request only on independent clearance."""
+    work = read(folder / "work.json")
+    validate_job(work)
+    custody.verify_proof(proof, trust)
+    custody.bind(work, proof)
+    custody.check_evidence(folder, proof)
+    custody.fresh(proof, time.time())
+    require(proof["challenge"] == read(folder / "challenge.json"), "challenge substitution")
+    require(work["lease"]["plan"] == trust["plan"] and work["lease"]["image"] == trust["image"]
+            and work["lease"]["base_snapshot"] == trust["base_snapshot"]
+            and time.time() < work["lease"]["expires"], "wrong or expired deployment")
+    blob = envelope.seal(work, proof["recipient"])
+    with open(folder / "sealed.der", "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+        stream.write(blob)
+    body = dict(work=canonical(work), proof=proof, ciphertext=hashlib.sha256(blob).hexdigest())
+    write(folder / "request.json", unsigned(body, LEASE_HASH))
 
 
 def main(argv=None):
@@ -88,17 +109,19 @@ def main(argv=None):
     command("freeze", "slate", "panel", "bundle")
     command("preflight", "bundle", "assets")
     command("stage", "bundle", "leases", "assets", "directory")
-    worker = command("run", "work", "ticket", "assets")
-    worker.add_argument("--repeat", type=int, choices=(0, 1), required=True)
-    command("close", "work", "ticket", "spool", "settlement", "out")
-    command("grade", "bundle", "directory", "spool", "out")
+    command("release", "folder", "proof")
+    command("packet", "folder")
+    command("run", "challenge", "assets")
+    command("close", "work", "ticket", "spool", "settlement", "assets", "out")
+    command("grade", "bundle", "directory", "spool", "assets", "out")
     args = cli.parse_args(argv)
     if args.command == "offer":
         from bittensor_wallet import Wallet
         wallet = Wallet(name=args.wallet, hotkey=args.hotkey)
         write(args.out, offer(wallet.hotkey, args.protocol, read(args.sealed), args.credit, args.prepaid_micros))
     elif args.command == "snapshot":
-        print(json.dumps(dict(base_snapshot=snapshot(args.base), build=build_digest())))
+        files, _ = replay.inventory(args.base)
+        print(json.dumps(dict(base_snapshot=canonical(files), files=files, build=build_digest())))
     elif args.command == "freeze":
         bundle = freeze(read(args.slate), read(args.panel))
         write(args.bundle, bundle)
@@ -108,14 +131,24 @@ def main(argv=None):
         print(json.dumps({"assets_verified": True, "authorized": False, "emission_bps": 0}))
     elif args.command == "stage":
         stage(read(args.bundle), read(args.leases), args.assets, args.directory, read(TRUST))
+    elif args.command == "release":
+        release(args.folder, read(args.proof), read(TRUST))
+    elif args.command == "packet":
+        from .supervisor import packet
+        print(json.dumps(packet(args.folder, read(TRUST))))
     elif args.command == "run":
-        supervised_run(read(args.work), read(args.ticket), read(TRUST), args.assets, SPOOL, args.repeat)
+        from .supervisor import run
+        run(read(args.challenge), read(TRUST), args.assets, SPOOL)
     elif args.command == "close":
         work = read(args.work)
-        verify_ticket(work, read(args.ticket), read(TRUST))
-        write(args.out, closing(work, args.spool / work["lease"]["lease"], read(args.settlement)))
+        ticket = read(args.ticket)
+        trust = read(TRUST)
+        verify_ticket(work, ticket, trust)
+        verifier = replay.load(args.assets, trust["base_snapshot"])
+        write(args.out, closing(work, args.spool / work["lease"]["lease"], read(args.settlement),
+                                ticket, verifier))
     elif args.command == "grade":
-        report = standings(read(args.bundle), args.directory, args.spool, read(TRUST))
+        report = standings(read(args.bundle), args.directory, args.spool, read(TRUST), args.assets)
         write(args.out, report)
         print(json.dumps({k: v for k, v in report.items() if k != "results"}))
 

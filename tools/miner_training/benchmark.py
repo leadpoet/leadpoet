@@ -1,12 +1,13 @@
 """Keyless worker. Operate only inside the independently controlled GPU lease."""
 
-import hashlib
 import itertools
 import json
 import os
 import time
 from pathlib import Path
 
+from .custody import fresh
+from .replay import inventory
 from .runtime import CHOICES, RuntimeFailure
 from .screen import canonical, digest, read, require
 from .sponsor import ARMS, REPEATS, verify_ticket
@@ -25,18 +26,7 @@ def write(path, value):
 
 def snapshot(path):
     """Hash a flat immutable local snapshot. Reject executable weights and links."""
-    path = Path(path)
-    require(path.is_dir() and not path.is_symlink(), "expected immutable model directory")
-    files = {}
-    for file in sorted(path.iterdir()):
-        require(file.is_file() and not file.is_symlink() and
-                file.suffix in (".json", ".safetensors", ".jinja", ".model", ".txt"),
-                "unexpected base artifact")
-        with file.open("rb") as stream:
-            files[file.name] = hashlib.file_digest(stream, "sha256").hexdigest()
-    require("config.json" in files and any(n.endswith(".safetensors") for n in files),
-            "missing base files")
-    return canonical(files)
+    return canonical(inventory(path)[0])
 
 
 def schedule(work, repeat):
@@ -66,6 +56,7 @@ def execute(work, ticket, trust, spool, repeat, load):
     started = _deadline(lease)
     root = Path(spool) / lease["lease"]
     if repeat == 0:
+        fresh(ticket["proof"], started)
         root.mkdir(mode=0o700, exist_ok=False)
     else:
         prior = read(root / "0" / "complete.json")

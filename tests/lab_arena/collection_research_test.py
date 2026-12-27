@@ -713,8 +713,9 @@ def test_comparison_worker_keeps_interruption_when_index_upload_fails(tmp_path, 
                      "events": [contracts.hash_bytes((base / "events/00000.json").read_bytes())]}
 
 
+@pytest.mark.parametrize("target", ["events/index.json", "saved/workflow-output.json", "saved/split.json"])
 @pytest.mark.parametrize("failure", ["upload", "acknowledgment", "readback"])
-def test_completed_index_fault_keeps_event_pointer_without_replacing_index(tmp_path, monkeypatch, failure):
+def test_completed_index_fault_keeps_event_pointer_without_replacing_index(tmp_path, monkeypatch, failure, target):
     from lab_arena import collection_judge as judge, collection_worker
     from lab_arena.service import LocalObjectStore
     from tests.lab_arena.collection_judge_test import PROMPT
@@ -723,40 +724,53 @@ def test_completed_index_fault_keeps_event_pointer_without_replacing_index(tmp_p
 
     class FailedCompletion(LocalObjectStore):
         def put(self, key, value):
-            if key.endswith("/events/index.json"):
-                attempts.append(json.loads(value)["status"])
+            if key.endswith("/" + target):
+                attempts.append(json.loads(value))
                 if failure == "upload":
                     raise OSError("index unavailable")
             super().put(key, value)
-            if key.endswith("/events/index.json") and failure == "acknowledgment":
+            if key.endswith("/" + target) and failure == "acknowledgment":
                 raise KeyboardInterrupt
 
         def get_bounded(self, key, limit):
-            if key.endswith("/events/index.json") and failure == "readback":
+            if key.endswith("/" + target) and failure == "readback":
                 return b"corrupt"
             return super().get_bounded(key, limit)
 
-    def finished(*args, record, **kwargs):
+    def finished(*args, record, save, **kwargs):
         record({"index": 0, "kind": "finish"})
+        save("workflow-output", {"finish": "answered", "answer": "final"})
         return {}, {}
 
     monkeypatch.setattr(collection_worker, "play_workflow", finished)
     j = dict(job(), scenario_id="P7-s1", mode="pilot")
     policy = judge.BatchPolicy(j["batch_id"], "fixed", judge.digest(PROMPT), pilot=True)
     error = {"upload": OSError, "acknowledgment": KeyboardInterrupt, "readback": ValueError}[failure]
+    split = {"partition": "train"} if target == "saved/split.json" else None
     with pytest.raises(error):
         collection_worker.process_job(
             job=j, assignment={"run_id": j["job_id"]}, policy=policy, prompt=PROMPT,
             intake=None, broker=None, objects=FailedCompletion(tmp_path), sources=(None, None), epoch=lambda: 1,
+            split=split,
         )
     base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
     ptr = json.loads((base / "saved/interruption.json").read_text())
     saved = json.loads((tmp_path / ptr["key"]).read_text())
-    assert saved == {"cause": error.__name__, "job_id": j["job_id"],
-                     "events": [contracts.hash_bytes((base / "events/00000.json").read_bytes())]}
-    assert attempts == ["completed"]
+    assert len(attempts) == 1
+    if target.startswith("saved/"):
+        from lab_arena.collection_workflow import read_artifact
+
+        kind = "split" if split else "workflow-output"
+        assert saved.pop("unindexed") == {kind: attempts[0]}
+        original = read_artifact(LocalObjectStore(tmp_path), j["batch_id"], j["job_id"], kind, attempts[0], 8192)
+        assert original == (split or {"finish": "answered", "answer": "final"})
+        assert json.loads((base / "events/index.json").read_text())["status"] == "interrupted"
+    else:
+        assert attempts[0]["status"] == "completed"
+    events = [] if split else [contracts.hash_bytes((base / "events/00000.json").read_bytes())]
+    assert saved == {"cause": error.__name__, "job_id": j["job_id"], "events": events}
     if failure != "upload":
-        assert json.loads((base / "events/index.json").read_text())["status"] == "completed"
+        assert json.loads((base / target).read_text()) == attempts[0]
 
 
 @pytest.mark.parametrize("stop", [TimeoutError, KeyboardInterrupt, SystemExit])

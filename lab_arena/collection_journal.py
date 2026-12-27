@@ -239,18 +239,33 @@ def ordered_reads(objects, read, items):
 
 
 @contextmanager
+def preserve_shutdown(error):
+    """A failed evidence write must not turn a process stop into a retryable error."""
+    try:
+        yield
+    except Exception as write_error:
+        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+            raise error from write_error
+        raise
+
+
+@contextmanager
 def record_interruption(save):
     """Preserve the attempt on trapped shutdown without turning a stop into a retryable error."""
     try:
         yield
     except (Exception, KeyboardInterrupt, SystemExit) as exc:
-        try:
+        with preserve_shutdown(exc):
             save(type(exc).__name__)
-        except Exception as write_error:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise exc from write_error
-            raise
         raise
+
+
+def write_recovery_pointer(objects, key, ref):
+    """Verify the exact published bytes independently of the referenced artifact."""
+    data = judge._json(ref).encode()
+    objects.put(key, data)
+    if objects.get_bounded(key, len(data)) != data:
+        raise ValueError("private recovery pointer failed readback")
 
 
 class WorkflowJournal:
@@ -264,20 +279,26 @@ class WorkflowJournal:
         self.objects = objects
         self.path = f"collection/{batch}/{run_id}/events/"
         self.hashes = []
+        self.unindexed = {}
 
-    def save(self, kind, value, *, on_verified=None):
+    def recovery_fields(self):
+        return {"unindexed": dict(self.unindexed)} if self.unindexed else {}
+
+    def save(self, kind, value, *, on_verified=None, index=None):
         """Publish a private recovery pointer before later grading or billing steps."""
         from lab_arena.collection_workflow import store_artifact
 
         ref = store_artifact(self.objects, self.batch, self.run_id, kind, value)
+        # Keep verified objects recoverable across upload, acknowledgment and
+        # readback faults. Only confirmed pointers belong in the replay index.
+        self.unindexed[kind] = ref
         if on_verified is not None:
-            # A later pointer outage must not orphan a verified private object.
             on_verified(ref)
-        data = judge._json(ref).encode()
         key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
-        self.objects.put(key, data)
-        if self.objects.get_bounded(key, len(data)) != data:
-            raise ValueError("private recovery pointer failed readback")
+        write_recovery_pointer(self.objects, key, ref)
+        if index is not None:
+            index[kind] = ref
+        del self.unindexed[kind]
         return ref
 
     @staticmethod

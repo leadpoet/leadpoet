@@ -1214,6 +1214,144 @@ def test_failed_journal_cannot_be_replaced_by_prefetched_receipts(pool_fixture, 
             xp.pool_verified_result(reader, env.jobs[0], spec)
 
 
+def _read_interruption(env):
+    from lab_arena.collection_workflow import read_artifact
+
+    job, = env.jobs
+    batch, run = job["batch_id"], job["job_id"]
+    pointer = json.loads(env.objects.get_bounded(f"collection/{batch}/{run}/interruption.json", 8192))
+    failure = read_artifact(env.objects, batch, run, "interruption", pointer, 8 << 20)
+    assert failure["job_id"] == run
+    return job, failure
+
+
+@pytest.mark.parametrize("stop_type", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("fault", [None, "upload", "readback"])
+def test_shutdown_during_pool_turn_keeps_private_evidence_without_settling(
+    pool_fixture, monkeypatch, stop_type, fault
+):
+    from lab_arena.collection_generation import GenerationCapture
+    from lab_arena.collection_incomplete import incomplete_generator_proof
+    from lab_arena.collection_workflow import read_artifact
+
+    env = pool_fixture
+    stop = stop_type(19)
+    observe = GenerationCapture.observe
+    calls = []
+
+    def interrupt(capture, event):
+        observe(capture, event)
+        if event["kind"] == "reply":
+            calls.append(event["message"])
+            raise stop
+
+    monkeypatch.setattr(GenerationCapture, "observe", interrupt)
+    put = env.objects.put
+    get = env.objects.get_bounded
+    attempts = []
+
+    def store(key, data):
+        if key.endswith("/interruption.json"):
+            attempts.append(key)
+            if fault == "upload":
+                raise OSError("private store down")
+        return put(key, data)
+
+    def read(key, limit):
+        if fault == "readback" and key.endswith("/interruption.json"):
+            return b"corrupt"
+        return get(key, limit)
+
+    monkeypatch.setattr(env.objects, "put", store)
+    monkeypatch.setattr(env.objects, "get_bounded", read)
+    finished = []
+    good, _ = scripts_for(env, "P9")
+    with pytest.raises(type(stop)) as caught:
+        simulation(env, pool_raw(repeats=1), [good], on_pool_settled=finished.append)
+    assert caught.value is stop
+    assert len(calls) == len(attempts) == 1
+    assert not finished and not env.grants and env.jobs[0]["status"] == "running"
+    if fault == "upload":
+        assert isinstance(stop.__cause__, OSError)
+        return
+    if fault == "readback":
+        assert isinstance(stop.__cause__, ValueError)
+        monkeypatch.setattr(env.objects, "get_bounded", get)
+    job, failure = _read_interruption(env)
+    batch, run = job["batch_id"], job["job_id"]
+    assert failure["cause"] == type(stop).__name__ and failure["generator_finished"] is False
+    archived = failure["archived"]
+    assert any(k.startswith("wire-generate-") for k in archived)
+    doc = read_artifact(env.objects, batch, run, "workflow-output", archived["workflow-output"], 8 << 20)
+    assert doc["finish"] == "interrupted" and doc["messages"][-1]["role"] == "assistant"
+    assert not doc["out"]["answer"] and failure["events"]
+    assert incomplete_generator_proof(env.objects, batch, run) is None
+
+
+@pytest.mark.parametrize("fault", ["upload", "acknowledgment", "readback"])
+def test_lost_pool_output_pointer_does_not_replace_a_finished_answer(pool_fixture, monkeypatch, fault):
+    from lab_arena.collection_incomplete import incomplete_generator_proof
+    from lab_arena.collection_workflow import read_artifact
+
+    env = pool_fixture
+    put = env.objects.put
+    get = env.objects.get_bounded
+    attempts = []
+
+    def store(key, data):
+        if key.endswith("/saved/workflow-output.json"):
+            attempts.append(json.loads(data))
+            if len(attempts) == 1 and fault != "readback":
+                if fault == "acknowledgment":
+                    put(key, data)
+                raise OSError("lost pointer acknowledgment")
+        return put(key, data)
+
+    def read(key, limit):
+        if fault == "readback" and key.endswith("/saved/workflow-output.json"):
+            return b"corrupt"
+        return get(key, limit)
+
+    monkeypatch.setattr(env.objects, "put", store)
+    monkeypatch.setattr(env.objects, "get_bounded", read)
+    good, _ = scripts_for(env, "P9")
+    with pytest.raises(RuntimeError, match="ValueError" if fault == "readback" else "OSError"):
+        simulation(env, pool_raw(repeats=1), [good])
+    monkeypatch.setattr(env.objects, "get_bounded", get)
+    job, failure = _read_interruption(env)
+    batch, run = job["batch_id"], job["job_id"]
+    assert job["status"] == "failed" and job["price_microusd"] == 0
+    assert not job["quality"] and failure["generator_finished"] is False
+    assert "workflow-output" not in failure["archived"]
+    assert attempts == [failure["unindexed"]["workflow-output"]]
+    answer = read_artifact(env.objects, batch, run, "workflow-output", attempts[0], 8 << 20)
+    assert answer["finish"] == "answered" and answer["out"]["answer"]
+    pointer = env.objects.get_optional_bounded(f"collection/{batch}/{run}/saved/workflow-output.json", 8192)
+    assert (json.loads(pointer) if pointer else None) == (None if fault == "upload" else attempts[0])
+    assert incomplete_generator_proof(env.objects, batch, run) is None
+
+
+def test_shutdown_after_committed_pool_finish_never_submits_a_competing_result(pool_fixture, monkeypatch):
+    env = pool_fixture
+    attempts = []
+    complete = env.intake.complete
+
+    def interrupt_after_commit(*args):
+        attempts.append(args[2])
+        complete(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(env.intake, "complete", interrupt_after_commit)
+    good, _ = scripts_for(env, "P9")
+    with pytest.raises(KeyboardInterrupt):
+        simulation(env, pool_raw(repeats=1), [good])
+    job, failure = _read_interruption(env)
+    assert attempts == ["accepted"] and job["status"] == "accepted"
+    assert job["price_microusd"] > 0 and failure["generator_finished"] is True
+    assert failure["archived"]["manifest"]["sha256"] == job["artifact_sha256"]
+    assert "unindexed" not in failure
+
+
 def test_completed_model_run_survives_unavailable_usage_read(pool_fixture, monkeypatch):
     from lab_arena import collection_broker
     from lab_arena.store import ArenaStoreUnavailable

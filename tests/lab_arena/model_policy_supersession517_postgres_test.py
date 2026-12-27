@@ -13,6 +13,37 @@ from tests.lab_arena import legacy_company_cache501_postgres_test as company
 
 SQL=Path(__file__).parents[2]/'scripts/517-lab-arena-model-policy-supersession.sql'
 
+def _hosted_defaults(cur):
+    # Defaults belong to the creator. Reproduce the hosted grants for the
+    # actual migration role so a new private history table must remove them.
+    cur.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon,service_role')
+    cur.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO leadpoet_parity_reader')
+    cur.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon,authenticated,service_role')
+
+
+def use_migration_role(cur, owner_already_has_create=False):
+    # A local server may have no password and its bootstrap role must stay
+    # superuser. Use a separate non-superuser identity across commits.
+    cur.execute('CREATE ROLE arena_test_migrator NOLOGIN NOSUPERUSER INHERIT CREATEROLE BYPASSRLS')
+    cur.execute('GRANT lab_arena_owner TO arena_test_migrator')
+    cur.execute('ALTER SCHEMA public OWNER TO pg_database_owner')
+    cur.execute('REVOKE CREATE ON SCHEMA public FROM PUBLIC,lab_arena_owner')
+    if owner_already_has_create:
+        cur.execute('GRANT CREATE ON SCHEMA public TO lab_arena_owner')
+    cur.execute('GRANT USAGE,CREATE ON SCHEMA public TO arena_test_migrator WITH GRANT OPTION')
+    cur.execute('SET SESSION AUTHORIZATION arena_test_migrator')
+    _hosted_defaults(cur)
+    cur.execute("""
+        SELECT session_user, current_user, rolsuper,
+               pg_has_role(current_user,'lab_arena_owner','MEMBER'),
+               has_schema_privilege(current_user,'public','CREATE'),
+               has_schema_privilege('lab_arena_owner','public','USAGE'),
+               has_schema_privilege('lab_arena_owner','public','CREATE')
+          FROM pg_roles WHERE rolname=current_user
+    """)
+    assert cur.fetchone()==('arena_test_migrator','arena_test_migrator',False,True,True,True,owner_already_has_create)
+
+
 def preimage_database():
     gen=base.database.__wrapped__();db=next(gen)
     try:
@@ -31,11 +62,7 @@ def preimage_database():
                     cur.execute('GRANT SELECT ON public.'+relation+' TO leadpoet_parity_reader,lab_arena_service')
                 cur.execute("SELECT jsonb_build_array(pg_get_userbyid(c.relowner),(SELECT jsonb_agg(jsonb_build_array(pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable,pg_get_userbyid(a.grantor)) ORDER BY pg_get_userbyid(a.grantee),a.privilege_type) FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner)))a WHERE a.grantee<>c.relowner),c.relrowsecurity,c.relforcerowsecurity,c.reloptions) FROM pg_class c WHERE c.oid='public.lab_arena_published_results_v1'::regclass")
                 assert cur.fetchone()[0]==['lab_arena_owner',[['lab_arena_service','SELECT',False,'lab_arena_owner'],['leadpoet_parity_reader','SELECT',False,'lab_arena_owner']],False,False,['security_invoker=true']]
-                # Match postgres's live public-schema defaults. A new private
-                # history table must remove these inherited grants explicitly.
-                cur.execute('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO anon,service_role')
-                cur.execute('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO leadpoet_parity_reader')
-                cur.execute('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon,authenticated,service_role')
+                _hosted_defaults(cur)
         yield db
     finally:gen.close()
 
@@ -639,23 +666,11 @@ def test_private_revision_objects_remove_inherited_public_schema_grants(database
 
 
 @pytest.mark.parametrize('owner_already_has_create',[False,True])
-def test_non_superuser_postgres_restores_exact_schema_permissions(owner_already_has_create):
-    gen=preimage_database();db=next(gen);admin=None
+def test_non_superuser_migrator_restores_exact_schema_permissions(owner_already_has_create):
+    gen=preimage_database();db=next(gen)
     try:
         with db[0].connect(**db[1]) as conn,conn.cursor() as cur:
-            cur.execute('CREATE ROLE schema517_fixture_admin LOGIN SUPERUSER PASSWORD %s',(db[1]['password'],))
-            cur.execute('GRANT lab_arena_owner TO postgres')
-            cur.execute('ALTER SCHEMA public OWNER TO pg_database_owner')
-            cur.execute('REVOKE CREATE ON SCHEMA public FROM PUBLIC,lab_arena_owner')
-            if owner_already_has_create:
-                cur.execute('GRANT CREATE ON SCHEMA public TO lab_arena_owner')
-        admin=db[0].connect(**dict(db[1],user='schema517_fixture_admin'))
-        admin.autocommit=True
-        with admin.cursor() as cur:
-            cur.execute('ALTER ROLE postgres NOSUPERUSER INHERIT CREATEROLE BYPASSRLS')
-        with db[0].connect(**db[1]) as conn,conn.cursor() as cur:
-            cur.execute("SELECT current_user,(SELECT rolsuper FROM pg_roles WHERE rolname=current_user),has_schema_privilege('postgres','public','CREATE'),has_schema_privilege('lab_arena_owner','public','CREATE')")
-            assert cur.fetchone()==('postgres',False,True,owner_already_has_create)
+            use_migration_role(cur, owner_already_has_create)
             cur.execute("SELECT jsonb_build_array(oid,nspowner,nspacl::TEXT) FROM pg_namespace WHERE nspname='public'")
             before=cur.fetchone()[0]
             cur.execute("SELECT jsonb_agg(jsonb_build_array(defaclrole,defaclnamespace,defaclobjtype,defaclacl::TEXT) ORDER BY oid) FROM pg_default_acl")
@@ -690,7 +705,4 @@ def test_non_superuser_postgres_restores_exact_schema_permissions(owner_already_
             cur.execute("SELECT has_table_privilege('leadpoet_parity_reader','public.lab_arena_scoring_supersessions','SELECT'),has_table_privilege('lab_arena_service','public.lab_arena_scoring_supersessions','SELECT')")
             assert cur.fetchone()==(False,True)
     finally:
-        if admin is not None:
-            with admin.cursor() as cur:cur.execute('ALTER ROLE postgres SUPERUSER')
-            admin.close()
         gen.close()

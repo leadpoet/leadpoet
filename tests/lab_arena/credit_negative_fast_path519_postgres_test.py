@@ -128,26 +128,13 @@ def test_three_concurrent_real_claims_from_large_post_deadline_queue(database):
 
 
 def test_non_superuser_caller_replaces_owner_function_without_owner_schema_create(database):
-    admin=None
-    try:
-        with database[0].connect(**database[1]) as conn,conn.cursor() as cur:
-            cur.execute('CREATE ROLE credit519_fixture_admin LOGIN SUPERUSER PASSWORD %s',(database[1]['password'],))
-            cur.execute('GRANT lab_arena_owner TO postgres')
-            cur.execute('ALTER SCHEMA public OWNER TO pg_database_owner')
-            cur.execute('REVOKE CREATE ON SCHEMA public FROM PUBLIC,lab_arena_owner')
-            cur.execute("SELECT pg_get_functiondef('public.lab_arena_miner_credit_failure_v1(text)'::regprocedure)");saved=cur.fetchone()[0]
-            old=SQL.read_text().split('$old$')[1];new=SQL.read_text().split('$new$')[1]
-            assert saved.count(new)==1;cur.execute(saved.replace(new,old))
-            cur.execute("SELECT nspacl::text FROM pg_namespace WHERE nspname='public'");acl=cur.fetchone()[0]
-        admin=database[0].connect(**dict(database[1],user='credit519_fixture_admin'));admin.autocommit=True
-        with admin.cursor() as cur:cur.execute('ALTER ROLE postgres NOSUPERUSER INHERIT CREATEROLE BYPASSRLS')
-        with database[0].connect(**database[1]) as conn,conn.cursor() as cur:
-            cur.execute("SELECT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user),has_schema_privilege(current_user,'public','CREATE'),has_schema_privilege('lab_arena_owner','public','USAGE'),has_schema_privilege('lab_arena_owner','public','CREATE')")
-            assert cur.fetchone()==(False,True,True,False)
-            cur.execute(SQL.read_text());cur.execute(SQL.read_text())
-            cur.execute("SELECT nspacl::text FROM pg_namespace WHERE nspname='public'");assert cur.fetchone()==(acl,)
-            cur.execute("SELECT pg_get_functiondef('public.lab_arena_miner_credit_failure_v1(text)'::regprocedure)");assert cur.fetchone()==(saved,)
-    finally:
-        if admin is not None:
-            with admin.cursor() as cur:cur.execute('ALTER ROLE postgres SUPERUSER')
-            admin.close()
+    with database[0].connect(**database[1]) as conn,conn.cursor() as cur:
+        cur.execute("SELECT pg_get_functiondef('public.lab_arena_miner_credit_failure_v1(text)'::regprocedure)");saved=cur.fetchone()[0]
+        old=SQL.read_text().split('$old$')[1];new=SQL.read_text().split('$new$')[1]
+        assert saved.count(new)==1;cur.execute(saved.replace(new,old))
+        revision.use_migration_role(cur)
+        cur.execute("SELECT nspacl::text FROM pg_namespace WHERE nspname='public'");acl=cur.fetchone()[0]
+        conn.commit()
+        cur.execute(SQL.read_text());cur.execute(SQL.read_text())
+        cur.execute("SELECT nspacl::text FROM pg_namespace WHERE nspname='public'");assert cur.fetchone()==(acl,)
+        cur.execute("SELECT pg_get_functiondef('public.lab_arena_miner_credit_failure_v1(text)'::regprocedure)");assert cur.fetchone()==(saved,)

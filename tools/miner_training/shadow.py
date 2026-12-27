@@ -12,7 +12,7 @@ from .benchmark import snapshot, write
 from .intake import check_assets
 from .results import closing, standings
 from .screen import canonical, digest, fields, read, require
-from .sponsor import (LEASE_HASH, RETURN_HASH, build_digest, job, make_plan, offer, unsigned,
+from .sponsor import (LEASE_HASH, RETURN_HASH, build_digest, check_leases, job, make_plan, offer, unsigned,
                       validate_job, verify_ticket)
 
 
@@ -49,7 +49,6 @@ def stage(bundle, leases, assets, directory, trust):
     preflight(bundle, assets, trust)
     plan, offers = bundle["plan"], bundle["offers"]
     require(set(leases) == {item["lease"] for item in offers}, "incomplete slate")
-    require(len({l["gpu"]["name"] for l in leases.values()}) == 1, "hardware mismatch")
     for field in ("credit", "custody", "payer_id", "claim"):
         require(len({l[field] for l in leases.values()}) == len(offers), "reused sponsor evidence")
     requests = []
@@ -59,6 +58,7 @@ def stage(bundle, leases, assets, directory, trust):
         require(lease["image"] == trust["image"] and lease["base_snapshot"] == trust["base_snapshot"],
                 "untrusted deployment")
         requests.append(work)
+    check_leases(leases.values())
     directory.mkdir(mode=0o700, exist_ok=False)
     for work in requests:
         folder = directory / work["lease"]["lease"]

@@ -111,10 +111,11 @@ def signed(folder, name, kind, issuer, trust):
 def baseline(folder, trust, slate):
     """The independent reviewer selects the best untrained settings before lock."""
     doc = signed(folder, "baseline.json", BASELINE_HASH, sponsor.RETURN_HASH, trust)
-    fields(doc, "protocol reference parent base settings evidence " + BASELINE_HASH + " signature")
+    fields(doc, "protocol reference parent base hardware settings evidence " + BASELINE_HASH + " signature")
     require(doc["protocol"] == slate["protocol"], "wrong round lock protocol for baseline")
     require(doc["base"] == BASE and all(doc[k] == slate[k] for k in ("reference", "parent")),
             "wrong non-training baseline")
+    digest(doc["hardware"])
     fields(doc["settings"], " ".join(LANES))
     for pin in doc["settings"].values():
         digest(pin)
@@ -188,7 +189,7 @@ def check_meter(trace, lane, observed, manifest):
     for field in ("input_tokens", "tokens"):
         require(sum(call[field] for call in calls) == observed[field], "model token totals disagree")
     first, last = funding.amount(trace["started_ms"]), funding.amount(trace["finished_ms"])
-    require(manifest["started"] * 1000 <= first < last < (manifest["finished"] + 1) * 1000
+    require(manifest["started"] * 1000 <= first < last <= manifest["finished"] * 1000
             and last - first == observed["wall_ms"], "invalid job wall time")
 
 
@@ -254,6 +255,7 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         row[arm] = dict(result=item["result"], input_tokens=item["input_tokens"], tokens=item["tokens"],
                         wall_ms=item["wall_ms"], receipt=attempt, cost_micros=cost)
         accounting[attempt] = (row[arm], charges.pop(key))
+    require(rows, "empty capture")
     return rows, last_finished
 
 
@@ -501,13 +503,13 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
     last_finished = 0
     for repeat in sponsor.REPEATS:
         manifest = signed(folder, f"run-{repeat}.json", RUN_HASH, custody.PROOF_HASH, trust)
-        fields(manifest, "head reservation validator assignment launch repeat hardware session archive started finished "
+        fields(manifest, "head reservation validator assignment launch repeat hardware device session archive started finished "
                + RUN_HASH + " signature")
         require(manifest["validator"] == launch["validator"] and manifest["assignment"] == launch["assignment"],
                 "wrong capture assignment")
         require(manifest["head"] == head and manifest["reservation"] == reserve[RESERVE_HASH]
                 and type(manifest["repeat"]) is int and manifest["repeat"] == repeat, "wrong capture")
-        require(completed <= funding.amount(manifest["started"]) <= funding.amount(manifest["finished"])
+        require(completed <= funding.amount(manifest["started"]) < funding.amount(manifest["finished"])
                 <= reserve["expires"], "invalid capture window")
         if repeat == 0:
             access.check_start(launch, manifest["started"], manifest["launch"])
@@ -516,13 +518,14 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
         require(manifest["finished"] <= time.time(), "future capture")
         completed = manifest["finished"]
         refs.extend([digest(manifest["session"]), digest(manifest["archive"])])
-        digest(manifest["hardware"])
+        require(manifest["hardware"] == state["baseline"]["hardware"], "hardware changed")
+        digest(manifest["device"])
         if captures:
-            require(captures[0]["hardware"] == manifest["hardware"], "hardware changed")
+            require(captures[0]["device"] == manifest["device"], "device changed")
         captures.append(manifest)
-        rows, last_finished = attempts(folder / f"run-{repeat}.jsonl", manifest, models, charges, seen,
-                                       grades, plan["cases"], accounting, last_finished,
-                                       settings=state["baseline"]["settings"])
+        rows, last_finished = attempts(
+            folder / f"run-{repeat}.jsonl", manifest, models, charges, seen,
+            grades, plan["cases"], accounting, last_finished, settings=state["baseline"]["settings"])
         passes.append(dict(plan=pin, adapter=models["candidate"], rows=rows))
     review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
     fields(review, "head grades evidence " + GRADES_HASH + " signature")
@@ -536,7 +539,8 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
             require(cohort_grades.setdefault(key, grade) == grade, "inconsistent cohort grades")
     require(not charges and len(set(refs)) == len(refs), "unmatched charge or reused evidence")
     reconcile_costs(accounting)
-    proof = dict(launch=canonical(launch), hardware=captures[0]["hardware"], captures=[x[RUN_HASH] for x in captures],
+    proof = dict(launch=canonical(launch), hardware=captures[0]["hardware"], device=captures[0]["device"],
+                 started=captures[0]["started"], finished=captures[-1]["finished"], captures=[x[RUN_HASH] for x in captures],
                  reservation=reserve[RESERVE_HASH], release=release[RELEASE_HASH],
                  bill=bill[BILL_HASH], balance=balance(reserve, bill), grades=review[GRADES_HASH])
     access.verify_completion(release, proof["captures"])

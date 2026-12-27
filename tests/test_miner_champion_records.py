@@ -92,7 +92,8 @@ def baseline(folder, reviewer, slate):
     settings = {lane: canonical(["best non-training settings", lane]) for lane in LANES}
     return _signed(folder / "baseline.json", reviewer, receipts.BASELINE_HASH,
                    protocol=slate["protocol"], base=BASE, parent=slate["parent"], reference=slate["reference"],
-                   settings=settings, evidence=original(folder, b"fixture calibration"))
+                   hardware=canonical("fixture hardware"), settings=settings,
+                   evidence=original(folder, b"fixture calibration"))
 
 
 def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
@@ -123,7 +124,7 @@ def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, paye
     return doc
 
 
-def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None):
+def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None, device="gpu-1", warmup=0):
     """Write complete independently signed originals for the supplied confirmation."""
     assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe", "expensive")
     reserve = read(folder / "reservation.json")
@@ -139,6 +140,7 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
     for repeat in sponsor.REPEATS:
         stream_hash = sha256()
         started = receipts.time.time()
+        first_job = started + warmup
         with (folder / f"run-{repeat}.jsonl").open("xb") as stream:
             for index, key in enumerate(sorted(plan["cases"])):
                 case = plan["cases"][key]
@@ -165,7 +167,7 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                     grades[canonical([key, response, effects])] = result
                     meter = {k: v for k, v in row.items() if k not in ("case", "result")}
                     cost = 2 if gain == "expensive" and candidate else 1
-                    started_ms = started * 1000 + 120 * (3 * index + position)
+                    started_ms = first_job * 1000 + 120 * (3 * index + position)
                     route = "decision" if case["lane"] == "auto" else case["lane"]
                     trace = dict(meter=meter, model_input=_REQUESTS[key]["inputs"],
                                  settings=state["baseline"]["settings"][case["lane"]],
@@ -182,10 +184,10 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                     stream.write(line)
                     stream_hash.update(line)
                     charges[sha256(line).hexdigest()] = cost + overheads[row["attempt"]]
-        receipts.time.now = started + (360 * len(plan["cases"]) + 999) // 1000
+        receipts.time.now = first_job + (360 * len(plan["cases"]) + 999) // 1000
         _signed(folder / f"run-{repeat}.json", recorder, receipts.RUN_HASH, head=head,
                 reservation=reserve[receipts.RESERVE_HASH], repeat=repeat, hardware=canonical("fixture hardware"),
-                session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest(),
+                device=canonical(device), session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest(),
                 validator=launch["validator"], assignment=launch["assignment"], launch=canonical(launch),
                 started=started, finished=receipts.time.time())
     _signed(folder / "grades.json", reviewer, receipts.GRADES_HASH, head=head, grades=canonical(grades),
@@ -293,6 +295,15 @@ def test_reject_signed_inconsistent_invoice(sample):
     invoice = read(folder / "invoice.json")
     _resign(folder / "invoice.json", billing, receipts.BILL_HASH, billed_micros=invoice["billed_micros"] + 1)
     with pytest.raises(ValueError, match="uncovered or inconsistent bill"):
+        receipts.reconstruct(state, folder, trust)
+
+
+@pytest.mark.parametrize("field", ["hardware", "device"])
+def test_restart_cannot_change_the_hardware_or_device(sample, field):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    _resign(folder / "run-1.json", recorder, receipts.RUN_HASH, **{field: canonical("other")})
+    with pytest.raises(ValueError, match=field + " changed"):
         receipts.reconstruct(state, folder, trust)
 
 
@@ -811,10 +822,12 @@ def test_auto_meter_counts_router_fallback_and_repair():
              for i, (route, inputs, tokens) in enumerate([
                  ("decision", 20, 0), ("chat", 20, 48), ("chat", 44, 32)])]
     trace = dict(events=calls, started_ms=2000, finished_ms=2100)
-    manifest = dict(started=2, finished=2)
+    manifest = dict(started=2, finished=3)
     meter = dict(input_tokens=84, tokens=80, wall_ms=100)
     assert receipts.invocation_cost(trace, set()) == 3
     receipts.check_meter(trace, "auto", meter, manifest)
+    with pytest.raises(ValueError, match="job wall time"):
+        receipts.check_meter(trace, "auto", meter, dict(manifest, finished=2))
     with pytest.raises(ValueError, match="token totals"):
         receipts.check_meter(trace, "auto", dict(meter, input_tokens=64), manifest)
     with pytest.raises(ValueError, match="token totals"):

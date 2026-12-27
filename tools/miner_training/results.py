@@ -10,7 +10,7 @@ from .intake import _json
 from .runtime import CHOICES, CONFIDENCE, CURRENT_DATE, EFFORT, MAX_INPUT_TOKENS, MAX_NEW_TOKENS
 from .sales import grade, is_practice
 from .screen import canonical, digest, fields, read, require, sales_gains, screen
-from .sponsor import (ARMS, REPEATS, RETURN_HASH, ZERO, authority, check_admission, job, make_plan,
+from .sponsor import (ARMS, REPEATS, RETURN_HASH, ZERO, authority, check_admission, check_leases, job, make_plan,
                       task_id, unsigned, verify_ticket)
 
 
@@ -243,14 +243,14 @@ def standings(bundle, directory, spool, trust, assets, *, admissions=None):
                               offers, plan["entries"], panel), "inconsistent plan")
     require(canonical(plan) == trust["plan"], "untrusted plan")
     verifier = replay.load(assets, trust["base_snapshot"])
-    reports, devices, sessions, recipients = [], set(), set(), set()
+    reports, leases, sessions, recipients = [], [], set(), set()
     evidence = {field: set() for field in ("credit", "custody", "payer_id", "claim", "invoice", "teardown")}
     for item in offers:
         root = Path(directory) / item["lease"]
         work, ticket, returned = read_probe(root, trust)
         if admissions is not None:
             check_admission(work, admissions[work["models"]["adapter"]])
-        devices.add(work["lease"]["gpu"]["name"])
+        leases.append(work["lease"])
         for key, known in evidence.items():
             source = returned["settlement"] if key in ("invoice", "teardown") else work["lease"]
             require(source[key] not in known, f"reused {key}")
@@ -262,7 +262,7 @@ def standings(bundle, directory, spool, trust, assets, *, admissions=None):
         sessions.add(ticket["proof"]["session"]["hash"])
         recipients.add(ticket["proof"]["recipient"])
     require(len(sessions) == len(recipients) == len(offers), "reused supervisor")
-    require(len(devices) == 1, "hardware mismatch")
+    check_leases(leases)
     return shortlist(canonical(plan), reports)
 
 

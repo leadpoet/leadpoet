@@ -19,6 +19,19 @@ from test_miner_adapter import _valid_pair
 from test_miner_champion_records import abort, assignment, baseline, deposit_data, fixture_chain, fixture_pool, prepay, settle
 
 
+def test_matching_cards_can_run_together_but_one_gpu_cannot_be_double_booked():
+    def lease(device, start, end, name="H100"):
+        return dict(gpu=dict(name=name, uuid=device), issued=start, expires=end)
+
+    first = lease("GPU-A", 100, 120)
+    s.check_leases([lease("GPU-A", 120, 130), first, lease("GPU-B", 105, 128)])
+    for other in (lease(" GPU-a ", 119, 150), lease("GPU-A", 105, 110), lease("GPU-A", 90, 101)):
+        with pytest.raises(ValueError, match="overlapping GPU"):
+            s.check_leases([other, first])
+    with pytest.raises(ValueError, match="hardware mismatch"):
+        s.check_leases([first, lease("GPU-B", 105, 112, "H200")])
+
+
 class FixtureTokenizer:
     def get_vocab(self):
         return {**{x: ord(x) for x in "ABC?"}, "<|eot|>": 200008}

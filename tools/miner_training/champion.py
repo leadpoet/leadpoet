@@ -336,7 +336,7 @@ def compare(trust, directory):
     require(state["lock"]["build"] == sponsor.build_digest(), "different discovery build")
     plan = state["plan"]
     funding.evidence(directory / "evidence", state["lock"]["baseline"]["evidence"])
-    reports, consumed, hardware, grades = [], [], set(), {}
+    reports, consumed, windows, grades = [], [], [], {}
     for index, entry in enumerate(plan["entries"]):
         single = entrant(state, index)
         folder = directory / entry["adapter"]
@@ -346,11 +346,11 @@ def compare(trust, directory):
         require(registered is not None and proof["launch"] == registered, "wrong registered launch")
         result = confirmation.discover(single["plan"], passes, canonical(single["plan"]),
                                        cohort=len(plan["entries"]))
-        hardware.add(proof["hardware"])
+        windows.append((proof["device"], proof["started"], proof["finished"]))
         consumed.extend(refs)
         consumed.extend(attempts)
         reports.append(dict(result, proof=proof))
-    require(len(hardware) == 1, "cohort hardware mismatch")
+    sponsor.exclusive_windows(windows)
     report = results.shortlist(canonical(plan), reports)
     return advance(trust, state, report, consumed)
 

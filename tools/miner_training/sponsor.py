@@ -24,6 +24,19 @@ LEASE_HASH = "glimmer_shadow_lease_hash"
 RETURN_HASH = "glimmer_shadow_return_hash"
 
 
+def exclusive_windows(windows):
+    """Per device, one exclusive reservation at a time. End times are exclusive."""
+    ordered = sorted(windows)
+    for (device, _, end), (other, start, _) in zip(ordered, ordered[1:]):
+        require(device != other or end <= start, "overlapping GPU reservations")
+
+
+def check_leases(leases):
+    require(len({lease["gpu"]["name"] for lease in leases}) == 1, "hardware mismatch")
+    exclusive_windows((lease["gpu"]["uuid"].strip().casefold(), lease["issued"], lease["expires"])
+                      for lease in leases)
+
+
 def arm_order(index, repeat):
     """Balance all six arm orders and reverse each case on its fresh restart."""
     require(type(repeat) is int and repeat in REPEATS, "bad pass")

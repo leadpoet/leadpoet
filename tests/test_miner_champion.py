@@ -143,6 +143,28 @@ def test_only_repeated_signal_can_win(contest, gain, expected):
     assert result["champion"] == (state["finalist"] if expected == "replaced" else x.policy["genesis"])
 
 
+@pytest.mark.parametrize("same_device,warmup", [(True, 0), (False, 0), (True, 3), (False, 3)])
+def test_simultaneous_comparisons_cannot_share_dedicated_hardware(contest, same_device, warmup):
+    x = contest
+    inputs = cohort(x, "capacity", 2)
+    state = c.begin(x.trust, *inputs)
+    start = c.time.time()
+    for index in (0, 1):
+        # With a warmup only the setup overlaps, not the two measured jobs.
+        c.time.now = c.time.now - 2 if warmup and index else start
+        contender = c.entrant(state, index)
+        folder = inputs[-1] / contender["finalist"]
+        launch = register_launch(x, folder)
+        archive(folder, contender, x.recorder, x.billing, x.reviewer, launch=launch,
+                device="gpu-1" if same_device else f"gpu-{index}", warmup=warmup if index else 0)
+    if same_device:
+        with pytest.raises(ValueError, match="overlapping GPU"):
+            c.compare(x.trust, inputs[-1])
+        assert c.status(x.trust) == state
+    else:
+        assert c.compare(x.trust, inputs[-1])["reason"] == "tie"
+
+
 def test_tied_slate_retains_champion(contest):
     state = screen_round(contest, "one", ["quality", "quality"])
     assert state["stage"] == "retained" and state["reason"] == "tie"

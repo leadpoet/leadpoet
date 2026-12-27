@@ -47,15 +47,60 @@ def service_key():
     return "sb_secret_scoped-test-value"
 
 
+def _full_args(*, apply=True):
+    return [
+        "--apply" if apply else "--check", "--allowed-account", "493765492819",
+        "--service-key-fd", "99", "--aws-profile", "fixture-profile",
+        "--bucket", "arena-bucket", "--scorer-image", "registry.example/scorer@sha256:" + "a" * 64,
+        "--runner-hotkey", "runner", "--baseline-hotkey", "baseline",
+        "--chain-endpoint", "wss://chain.example", "--api-base-url", "https://gateway.example",
+        "--arena-signing-key-hash", "sha256:" + "b" * 64,
+    ]
+
+
+def _run_full_configuration(monkeypatch, raw, *, key=None, apply=True):
+    gateway = _MemorySecrets(raw)
+    validator = _MemorySecrets("{}")
+    clients = {MODULE.GATEWAY_SECRET: gateway, MODULE.VALIDATOR_SECRET: validator}
+
+    def configure(request, *, profile):
+        assert profile == "fixture-profile"
+        return MODULE._configure_secret_request(
+            request, client=clients[request["secret_id"]], account="493765492819",
+        )
+
+    monkeypatch.setenv(MODULE.AUTH_ENV, "1")
+    monkeypatch.setattr(MODULE, "_read_fd", lambda fd: service_key() if key is None else key)
+    monkeypatch.setattr(MODULE, "_configure_secret", configure)
+    return MODULE.main(_full_args(apply=apply)), gateway, validator
+
+
+def test_full_configuration_check_reads_both_targets_without_writing(monkeypatch, capsys):
+    code, gateway, validator = _run_full_configuration(monkeypatch, json.dumps(existing()), apply=False)
+    assert code == 0
+    assert gateway.reads == validator.reads == 1
+    assert not gateway.puts and not validator.puts
+    output = json.loads(capsys.readouterr().out)
+    assert output["mode"] == "check"
+    assert [target["applied"] for target in output["targets"]] == [False, False]
+
+
 @pytest.mark.parametrize("origin", ["https://db.example", "https://gateway.subnet71.com"])
-def test_gateway_configuration_uses_existing_aliases_and_disables_rewards(origin):
-    values = existing()
-    values["SUPABASE_URL"] = origin
-    updates = MODULE.gateway_updates(values, args(), service_key())
-    assert updates["LAB_ARENA_MODE"] == "live"
-    assert updates["LAB_ARENA_REWARDS_ENABLED"] == "false"
-    assert updates["LAB_ARENA_OPENROUTER_API_KEY"] == "openrouter-secret"
-    assert updates["LAB_ARENA_SUPABASE_URL"] == origin
+def test_full_configuration_keeps_unrelated_settings_and_resolves_aliases(monkeypatch, capsys, origin):
+    source = {**existing(), "SUPABASE_URL": origin, "KEEP": "same", "LAB_ARENA_MODE": "off"}
+    code, gateway, validator = _run_full_configuration(monkeypatch, json.dumps(source))
+    assert code == 0
+    assert len(gateway.puts) == len(validator.puts) == 1
+    updated = json.loads(gateway.puts[0]["SecretString"])
+    assert updated["LAB_ARENA_MODE"] == "live"
+    assert updated["LAB_ARENA_REWARDS_ENABLED"] == "false"
+    assert updated["LAB_ARENA_SERVICE_KEY"] == service_key()
+    assert updated["KEEP"] == "same"
+    for name in ("OPENROUTER_API_KEY", "SCRAPINGDOG_API_KEY", "DEEPLINE_API_KEY", "SUPABASE_URL"):
+        assert updated["LAB_ARENA_" + name] == updated[name] == source[name]
+    output = capsys.readouterr()
+    assert service_key() not in output.out + output.err
+    assert source["OPENROUTER_API_KEY"] not in output.out + output.err
 
 
 def test_gateway_nonsecret_configuration_derives_registry_repository():
@@ -80,67 +125,23 @@ def test_daily_cutoff_accepts_hour_six_and_rejects_out_of_range(tmp_path):
         MODULE._validate_args(parsed)
 
 
-@pytest.mark.parametrize("value,expected", [
-    ("2026-09-13T00:00:00Z", "2026-09-13T00:00:00+00:00"),
-    ("2026-09-13T00:00:00+05:30", "2026-09-13T00:00:00+05:30"),
-    ("", ""),
+@pytest.mark.parametrize("flag,label", [
+    ("--benchmark-disclosure-from", "benchmark disclosure"),
+    ("--contacts-from", "contact activation"),
+    ("--company-quality-from", "company quality activation"),
+    ("--company-judgment-from", "company judgment activation"),
+    ("--signal-judgment-from", "signal judgment activation"),
+    ("--intent-details-from", "intent details activation"),
+    ("--reasoning-capture-from", "reasoning capture activation"),
 ])
-def test_benchmark_disclosure_timestamp_accepts_timezone_aware_or_empty(value, expected):
-    assert MODULE._validate_benchmark_disclosure_from(value) == expected
-
-
 @pytest.mark.parametrize("value", [
-    "2026-09-13T00:00:00",
-    "2026-09-13",
-    "not-a-timestamp",
-    "2026-09-13T00:00:00Z\n",
-    "2026-09-13T00:00:00Z\r",
-    "2026-09-13T00:00:00Z\x00",
+    "2026-09-13T00:00:00", "2026-09-13", "not-a-timestamp",
+    "2026-09-13T00:00:00Z\n", "2026-09-13T00:00:00Z\r", "2026-09-13T00:00:00Z\x00",
 ])
-def test_benchmark_disclosure_timestamp_rejects_naive_or_malformed(value):
-    with pytest.raises(MODULE.ConfigurationError, match="benchmark disclosure timestamp"):
-        MODULE._validate_benchmark_disclosure_from(value)
-
-
-@pytest.mark.parametrize("value,expected", [
-    ("2026-09-13T00:00:00Z", "2026-09-13T00:00:00+00:00"),
-    ("2026-09-13T00:00:00+05:30", "2026-09-13T00:00:00+05:30"),
-    ("", ""),
-])
-def test_contacts_from_timestamp_accepts_timezone_aware_or_empty(value, expected):
-    assert MODULE._validate_contacts_from(value) == expected
-
-
-@pytest.mark.parametrize("value", [
-    "2026-09-13T00:00:00",
-    "2026-09-13",
-    "not-a-timestamp",
-    "2026-09-13T00:00:00Z\n",
-    "2026-09-13T00:00:00Z\x00",
-])
-def test_contacts_from_timestamp_rejects_naive_or_malformed(value):
-    with pytest.raises(MODULE.ConfigurationError, match="contact activation timestamp"):
-        MODULE._validate_contacts_from(value)
-
-
-def test_benchmark_disclosure_scope_updates_only_one_key(monkeypatch, tmp_path, capsys):
-    key = tmp_path / "ssh.pem"
-    key.write_text("fixture")
-    calls = []
-    monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **_authority: calls.append((request["secret_id"], request)) or {"ok": True})
-    assert MODULE.main([
-        "--benchmark-disclosure-from", "2026-09-13T00:00:00Z", "--check",
-        "--allowed-account", "493765492819", "--ssh-key", str(key),
-    ]) == 0
-    assert len(calls) == 1
-    request = calls[0][1]
-    assert calls[0][0] == MODULE.GATEWAY_SECRET
-    assert request["role"] == "benchmark_disclosure_only"
-    assert request["updates"] == {"LAB_ARENA_BENCHMARK_DISCLOSURE_FROM": "2026-09-13T00:00:00+00:00"}
-    assert request["aliases"] == {}
-    assert "service_key" not in request
-    assert request["apply"] is False
-    assert json.loads(capsys.readouterr().out)["ok"] is True
+def test_invalid_timestamp_stops_before_operator_access(monkeypatch, capsys, flag, label, value):
+    monkeypatch.setattr(MODULE, "_configure_secret", lambda *a, **k: pytest.fail("unexpected access"))
+    assert MODULE.main([flag, value, "--check", "--allowed-account", "493765492819"]) == 2
+    assert f"{label} timestamp" in capsys.readouterr().err
 
 
 def test_benchmark_disclosure_scope_requires_no_other_scope():
@@ -151,14 +152,12 @@ def test_benchmark_disclosure_scope_requires_no_other_scope():
         ])
 
 
-def test_openrouter_concurrency_scope_targets_only_gateway(monkeypatch, tmp_path, capsys):
-    key = tmp_path / "ssh.pem"
-    key.write_text("fixture")
+def test_openrouter_concurrency_scope_targets_only_gateway(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **_authority: calls.append((request["secret_id"], request)) or {"ok": True})
     assert MODULE.main([
         "--openrouter-max-concurrency", "200", "--check",
-        "--allowed-account", "493765492819", "--ssh-key", str(key),
+        "--allowed-account", "493765492819",
     ]) == 0
     assert calls == [(MODULE.GATEWAY_SECRET, {
         "secret_id": MODULE.GATEWAY_SECRET,
@@ -180,14 +179,12 @@ def test_openrouter_concurrency_cli_rejects_invalid_or_mixed_scope(options):
         MODULE.build_parser().parse_args(options + ["--allowed-account", "493765492819"])
 
 
-def test_openrouter_concurrency_apply_requires_existing_authorization(monkeypatch, tmp_path, capsys):
-    key = tmp_path / "ssh.pem"
-    key.write_text("fixture")
+def test_openrouter_concurrency_apply_requires_existing_authorization(monkeypatch, capsys):
     monkeypatch.delenv(MODULE.AUTH_ENV, raising=False)
     monkeypatch.setattr(MODULE, "_configure_secret", lambda *a: pytest.fail("unauthorized remote call"))
     assert MODULE.main([
         "--openrouter-max-concurrency", "4", "--apply",
-        "--allowed-account", "493765492819", "--ssh-key", str(key),
+        "--allowed-account", "493765492819",
     ]) == 2
     assert MODULE.AUTH_ENV in capsys.readouterr().err
 
@@ -207,6 +204,12 @@ def test_contacts_scopes_are_mutually_exclusive():
 
 
 @pytest.mark.parametrize("option,role,updates", [
+    (["--benchmark-disclosure-from", "2026-09-13T00:00:00Z"], "benchmark_disclosure_only",
+     {"LAB_ARENA_BENCHMARK_DISCLOSURE_FROM": "2026-09-13T00:00:00+00:00"}),
+    (["--benchmark-disclosure-from", "2026-09-13T00:00:00+05:30"], "benchmark_disclosure_only",
+     {"LAB_ARENA_BENCHMARK_DISCLOSURE_FROM": "2026-09-13T00:00:00+05:30"}),
+    (["--benchmark-disclosure-from", ""], "benchmark_disclosure_only",
+     {"LAB_ARENA_BENCHMARK_DISCLOSURE_FROM": ""}),
     (["--signal-judgment-from", "2026-10-20T00:00:00Z"], "signal_judgment_from_only",
      {"LAB_ARENA_SIGNAL_JUDGMENT_FROM": "2026-10-20T00:00:00+00:00"}),
     (["--signal-judgment-from", ""], "signal_judgment_from_only",
@@ -256,6 +259,11 @@ def test_contacts_scopes_are_mutually_exclusive():
         {"LAB_ARENA_REASONING_CAPTURE_FROM": ""},
     ),
     (
+        ["--contacts-from", "2026-09-13T00:00:00+05:30"],
+        "contacts_from_only",
+        {"LAB_ARENA_CONTACTS_FROM": "2026-09-13T00:00:00+05:30"},
+    ),
+    (
         ["--contacts-from", "2026-09-13T00:00:00Z"],
         "contacts_from_only",
         {"LAB_ARENA_CONTACTS_FROM": "2026-09-13T00:00:00+00:00"},
@@ -276,14 +284,14 @@ def test_contacts_scopes_are_mutually_exclusive():
         {"LAB_ARENA_CONTACTS_GENERATION_ENABLED": "false"},
     ),
 ])
-def test_contacts_scope_updates_only_one_key(monkeypatch, tmp_path, capsys, option, role, updates):
-    key = tmp_path / "ssh.pem"
-    key.write_text("fixture")
+def test_timestamp_and_contact_scopes_update_only_requested_keys(monkeypatch, capsys, option, role, updates):
     calls = []
-    monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **_authority: calls.append((request["secret_id"], request)) or {"ok": True})
-    assert MODULE.main(option + ["--check", "--allowed-account", "493765492819", "--ssh-key", str(key)]) == 0
+    monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **kw: calls.append(request) or {"ok": True})
+    assert MODULE.main(option + ["--check", "--allowed-account", "493765492819"]) == 0
     assert len(calls) == 1
-    request = calls[0][1]
+    request = calls[0]
+    assert request["secret_id"] == MODULE.GATEWAY_SECRET
+    assert request["allowed_accounts"] == ["493765492819"]
     assert request["role"] == role
     assert request["updates"] == updates
     assert request["aliases"] == {}
@@ -292,13 +300,11 @@ def test_contacts_scope_updates_only_one_key(monkeypatch, tmp_path, capsys, opti
     assert json.loads(capsys.readouterr().out)["ok"] is True
 
 
-def test_scorer_image_only_requires_a_digest_pinned_registry_reference(tmp_path):
-    key = tmp_path / "key"
-    key.write_text("fixture")
+def test_scorer_image_only_requires_a_digest_pinned_registry_reference():
     valid = "registry.example/team/scorer:v2@sha256:" + "a" * 64
     parsed = MODULE.build_parser().parse_args([
         "--scorer-image-only", "--scorer-image", valid,
-        "--allowed-account", "493765492819", "--ssh-key", str(key),
+        "--allowed-account", "493765492819",
     ])
     MODULE._validate_args(parsed)
     for image in (
@@ -320,16 +326,14 @@ def test_scorer_image_only_scope_is_mutually_exclusive():
         ])
 
 
-def test_scorer_image_only_check_updates_only_the_scorer_image(monkeypatch, tmp_path, capsys):
-    key = tmp_path / "key"
-    key.write_text("fixture")
+def test_scorer_image_only_check_updates_only_the_scorer_image(monkeypatch, capsys):
     image = "registry.example/team/scorer@sha256:" + "b" * 64
     calls = []
     monkeypatch.setattr(MODULE, "_read_fd", lambda fd: pytest.fail("must not read service key"))
     monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **_authority: calls.append((request["secret_id"], request)) or {"ok": True})
     assert MODULE.main([
         "--scorer-image-only", "--scorer-image", image, "--check",
-        "--allowed-account", "493765492819", "--ssh-key", str(key),
+        "--allowed-account", "493765492819",
     ]) == 0
     assert len(calls) == 1
     assert calls[0][0] == MODULE.GATEWAY_SECRET
@@ -340,28 +344,24 @@ def test_scorer_image_only_check_updates_only_the_scorer_image(monkeypatch, tmp_
     assert json.loads(capsys.readouterr().out)["ok"] is True
 
 
-def test_scorer_image_only_apply_keeps_authorization_gate_and_scope(monkeypatch, tmp_path):
-    key = tmp_path / "key"
-    key.write_text("fixture")
+def test_scorer_image_only_apply_keeps_authorization_gate_and_scope(monkeypatch):
     image = "registry.example/team/scorer@sha256:" + "c" * 64
     monkeypatch.delenv(MODULE.AUTH_ENV, raising=False)
     monkeypatch.setattr(MODULE, "_configure_secret", lambda *args: pytest.fail("unauthorized remote call"))
     assert MODULE.main([
         "--scorer-image-only", "--scorer-image", image, "--apply",
-        "--allowed-account", "493765492819", "--ssh-key", str(key),
+        "--allowed-account", "493765492819",
     ]) == 2
 
 
-def test_scorer_image_only_apply_sends_exactly_one_target(monkeypatch, tmp_path):
-    key = tmp_path / "key"
-    key.write_text("fixture")
+def test_scorer_image_only_apply_sends_exactly_one_target(monkeypatch):
     image = "registry.example/team/scorer@sha256:" + "d" * 64
     calls = []
     monkeypatch.setenv(MODULE.AUTH_ENV, "1")
     monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **_authority: calls.append((request["secret_id"], request)) or {"ok": True, "applied": True})
     assert MODULE.main([
         "--scorer-image-only", "--scorer-image", image, "--apply",
-        "--allowed-account", "493765492819", "--ssh-key", str(key),
+        "--allowed-account", "493765492819",
     ]) == 0
     assert len(calls) == 1
     assert calls[0][1]["apply"] is True
@@ -379,31 +379,37 @@ def test_validator_uses_protected_hotkey_and_persistent_arena_state():
     "OPENROUTER_API_KEY", "SCRAPINGDOG_API_KEY", "DEEPLINE_API_KEY",
     "SUPABASE_URL",
 ])
-def test_gateway_configuration_rejects_missing_existing_values(missing):
+@pytest.mark.parametrize("absent", [False, True])
+def test_full_configuration_rejects_missing_existing_values(monkeypatch, capsys, missing, absent):
     values = existing()
-    values[missing] = ""
-    with pytest.raises(MODULE.ConfigurationError, match="required existing value"):
-        MODULE.gateway_updates(values, args(), service_key())
+    if absent:
+        del values[missing]
+    else:
+        values[missing] = ""
+    code, gateway, validator = _run_full_configuration(monkeypatch, json.dumps(values))
+    assert code == 2
+    assert not gateway.puts and not validator.puts
+    assert "required_existing_value_missing" in capsys.readouterr().err
 
 
-def test_gateway_configuration_rejects_malformed_service_key():
-    with pytest.raises(MODULE.ConfigurationError, match="service key is malformed"):
-        MODULE.gateway_updates(existing(), args(), "not-a-scoped-key")
+def test_full_configuration_rejects_malformed_service_key_before_reading_secrets(monkeypatch, capsys):
+    code, gateway, validator = _run_full_configuration(monkeypatch, "{}", key="not-a-scoped-key")
+    assert code == 2
+    assert gateway.reads == validator.reads == 0
+    assert "service key is malformed" in capsys.readouterr().err
 
 
-def test_document_merge_preserves_unrelated_json_and_dotenv_content():
-    encoded, kind = MODULE.update_document('{"KEEP":"same","LAB_ARENA_MODE":"off"}', {"LAB_ARENA_MODE": "live"})
-    assert kind == "json"
-    assert json.loads(encoded) == {"KEEP": "same", "LAB_ARENA_MODE": "live"}
-
-    encoded, kind = MODULE.update_document("# keep me\nexport KEEP='same value'\nLAB_ARENA_MODE=off\n", {"LAB_ARENA_MODE": "live"})
-    assert kind == "dotenv"
-    assert "# keep me" in encoded
-    assert "export KEEP='same value'" in encoded
-    assert "export LAB_ARENA_MODE=live" in encoded
+def test_full_configuration_preserves_unrelated_dotenv_content(monkeypatch):
+    keep = "# keep me\nexport KEEP='same value'\n"
+    raw = keep + "LAB_ARENA_MODE=off\n" + "".join(f"{k}={v}\n" for k, v in existing().items())
+    code, gateway, _ = _run_full_configuration(monkeypatch, raw)
+    assert code == 0
+    updated = gateway.puts[0]["SecretString"]
+    assert updated.startswith(keep + "export LAB_ARENA_MODE=live\n")
+    assert updated.count("LAB_ARENA_MODE=") == 1
 
 
-def test_secret_configuration_never_starts_ssh_or_aws_subprocess(monkeypatch, tmp_path, capsys):
+def test_secret_configuration_never_starts_ssh_or_aws_subprocess(monkeypatch, capsys):
     from scripts import production_secret_operator
     client = _MemorySecrets("export KEEP=same\n")
     monkeypatch.setattr(production_secret_operator, "secret_operator_client",
@@ -420,19 +426,17 @@ def test_secret_configuration_never_starts_ssh_or_aws_subprocess(monkeypatch, tm
 
 
 @pytest.mark.parametrize("selection,expected", [("enabled", "true"), ("disabled", "false")])
-def test_testnet_proxy_configuration_changes_only_the_route(monkeypatch, tmp_path, selection, expected):
-    key = tmp_path / "key"
-    key.write_text("fixture")
+def test_testnet_proxy_configuration_changes_only_the_route(monkeypatch, selection, expected):
     requests_seen = []
 
-    def ssh(request, **_authority):
+    def configure(request, **_authority):
         requests_seen.append(request)
         return {"ok": True, "applied": request["apply"]}
 
-    monkeypatch.setattr(MODULE, "_configure_secret", ssh)
+    monkeypatch.setattr(MODULE, "_configure_secret", configure)
     assert MODULE.main([
         "--testnet-proxy", selection, "--allowed-account", "493765492819",
-        "--ssh-key", str(key), "--check",
+        "--check",
     ]) == 0
     assert len(requests_seen) == 1
     assert requests_seen[0]["updates"] == {"LAB_ARENA_TESTNET_ENABLED": expected}
@@ -441,14 +445,12 @@ def test_testnet_proxy_configuration_changes_only_the_route(monkeypatch, tmp_pat
     assert "service_key" not in requests_seen[0]
 
 
-def test_testnet_proxy_apply_keeps_the_existing_authorization_gate(monkeypatch, tmp_path):
-    key = tmp_path / "key"
-    key.write_text("fixture")
+def test_testnet_proxy_apply_keeps_the_existing_authorization_gate(monkeypatch):
     monkeypatch.delenv(MODULE.AUTH_ENV, raising=False)
     monkeypatch.setattr(MODULE, "_configure_secret", lambda *args: pytest.fail("unauthorized remote call"))
     assert MODULE.main([
         "--testnet-proxy", "enabled", "--allowed-account", "493765492819",
-        "--ssh-key", str(key), "--apply",
+        "--apply",
     ]) == 2
 
 
@@ -461,11 +463,11 @@ def test_testnet_proxy_scope_cannot_be_mixed_with_credential_configuration():
 
 
 @pytest.mark.parametrize("encoded", [False, True])
-def test_testnet_proxy_remote_apply_preserves_mainnet_configuration(tmp_path, encoded):
+def test_testnet_proxy_remote_apply_preserves_mainnet_configuration(encoded):
     values = {"LAB_ARENA_MODE": "live", "LAB_ARENA_CREDENTIAL_KMS_KEY_ID": "keep-key",
               "KEEP": "same", "LAB_ARENA_TESTNET_ENABLED": "false"}
     raw = json.dumps(values) if encoded else "\n".join(k + "=" + v for k, v in values.items())
-    updated = _run_request_with_fake_client(tmp_path, raw, request_override={
+    updated = _run_request_with_fake_client(raw, request_override={
         "role": "testnet_proxy", "updates": {"LAB_ARENA_TESTNET_ENABLED": "true"},
         "aliases": {},
     })
@@ -516,7 +518,7 @@ class _MemorySecrets:
         return {"VersionId": version}
 
 
-def _run_request_with_fake_client(tmp_path, raw, *, expect_success=True, return_state=False, request_override=None):
+def _run_request_with_fake_client(raw, *, expect_success=True, return_state=False, request_override=None):
     client = _MemorySecrets(raw)
     request = {
         "secret_id": MODULE.GATEWAY_SECRET,
@@ -666,29 +668,29 @@ def test_ranked_harness_scope_is_mutually_exclusive():
         ])
 
 
-def test_operator_fake_aws_preserves_space_values_and_identical_unrelated_duplicates(tmp_path):
+def test_operator_fake_aws_preserves_space_values_and_identical_unrelated_duplicates():
     raw = "SSH_CLIENT=10.0.0.1 123 22\nREPEAT=same\nREPEAT=same\nOPENROUTER_API_KEY=or\nSCRAPINGDOG_API_KEY=sd\nDEEPLINE_API_KEY=deep\nSUPABASE_URL=https://db.example\nSUPABASE_ANON_KEY=anon\n"
-    updated = _run_request_with_fake_client(tmp_path, raw)
+    updated = _run_request_with_fake_client(raw)
     assert "SSH_CLIENT=10.0.0.1 123 22\n" in updated
     assert updated.count("REPEAT=same\n") == 2
     assert "export LAB_ARENA_OPENROUTER_API_KEY=or\n" in updated
 
 
-def test_operator_fake_aws_preserves_json_alias_source_keys(tmp_path):
+def test_operator_fake_aws_preserves_json_alias_source_keys():
     source = {"OPENROUTER_API_KEY": "or", "SCRAPINGDOG_API_KEY": "sd", "DEEPLINE_API_KEY": "deep", "SUPABASE_URL": "https://db.example", "SUPABASE_ANON_KEY": "anon", "KEEP": "same"}
-    updated = json.loads(_run_request_with_fake_client(tmp_path, json.dumps(source, separators=(",", ":"))))
+    updated = json.loads(_run_request_with_fake_client(json.dumps(source, separators=(",", ":"))))
     assert updated["OPENROUTER_API_KEY"] == "or"
     assert updated["LAB_ARENA_OPENROUTER_API_KEY"] == "or"
     assert updated["KEEP"] == "same"
 
 
-def test_operator_fake_aws_rejects_duplicate_target_key(tmp_path):
+def test_operator_fake_aws_rejects_duplicate_target_key():
     raw = "LAB_ARENA_MODE=off\nLAB_ARENA_MODE=off\nOPENROUTER_API_KEY=or\nSCRAPINGDOG_API_KEY=sd\nDEEPLINE_API_KEY=deep\nSUPABASE_URL=https://db.example\nSUPABASE_ANON_KEY=anon\n"
-    result = _run_request_with_fake_client(tmp_path, raw, expect_success=False)
+    result = _run_request_with_fake_client(raw, expect_success=False)
     assert result == {"ok": False, "code": "target_key_duplicate"}
 
 
-def test_operator_fake_aws_noops_when_current_document_already_matches(tmp_path):
+def test_operator_fake_aws_noops_when_current_document_already_matches():
     source = {
         "OPENROUTER_API_KEY": "or", "SCRAPINGDOG_API_KEY": "sd",
         "DEEPLINE_API_KEY": "deep", "SUPABASE_URL": "https://db.example",
@@ -698,15 +700,15 @@ def test_operator_fake_aws_noops_when_current_document_already_matches(tmp_path)
         "LAB_ARENA_SERVICE_KEY": "sb_secret_scoped-test",
     }
     raw = json.dumps(source, separators=(",", ":"))
-    result, state = _run_request_with_fake_client(tmp_path, raw, return_state=True)
+    result, state = _run_request_with_fake_client(raw, return_state=True)
     assert result["unchanged"] is True
     assert state == {"current": "initial", "versions": {"initial": raw}}
 
 
-def test_operator_scorer_image_scope_updates_only_the_scorer_key(tmp_path):
+def test_operator_scorer_image_scope_updates_only_the_scorer_key():
     source = {"KEEP": "same", "LAB_ARENA_MODE": "live", "LAB_ARENA_SCORER_IMAGE": "old"}
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(source), request_override={
+        json.dumps(source), request_override={
             "role": "scorer_image_only", "updates": {
                 "LAB_ARENA_SCORER_IMAGE": "registry.example/team/scorer@sha256:" + "e" * 64,
             }, "aliases": {}, "service_key": "",
@@ -717,9 +719,9 @@ def test_operator_scorer_image_scope_updates_only_the_scorer_key(tmp_path):
     assert updated["LAB_ARENA_MODE"] == "live"
 
 
-def test_operator_scorer_image_scope_rejects_unrelated_targets(tmp_path):
+def test_operator_scorer_image_scope_rejects_unrelated_targets():
     result = _run_request_with_fake_client(
-        tmp_path, json.dumps({"KEEP": "same"}), expect_success=False,
+        json.dumps({"KEEP": "same"}), expect_success=False,
         request_override={
             "role": "scorer_image_only", "updates": {
                 "LAB_ARENA_SCORER_IMAGE": "new", "KEEP": "must-not-change",
@@ -731,11 +733,11 @@ def test_operator_scorer_image_scope_rejects_unrelated_targets(tmp_path):
 
 @pytest.mark.parametrize("encoded", [False, True])
 @pytest.mark.parametrize("apply", [False, True])
-def test_operator_openrouter_concurrency_preserves_secret_and_reports_only_metadata(tmp_path, encoded, apply):
+def test_operator_openrouter_concurrency_preserves_secret_and_reports_only_metadata(encoded, apply):
     source = {"KEEP": "fixture-sensitive-value", "LAB_ARENA_REWARDS_ENABLED": "true",
               "LAB_ARENA_MODE": "live", "LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": "2"}
     raw = json.dumps(source, separators=(",", ":")) if encoded else "".join(f"export {k}={v}\n" for k, v in source.items())
-    result, state = _run_request_with_fake_client(tmp_path, raw, return_state=True, request_override={
+    result, state = _run_request_with_fake_client(raw, return_state=True, request_override={
         "role": "openrouter_concurrency_only", "aliases": {}, "service_key": "",
         "apply": apply, "updates": {"LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": "200"},
     })
@@ -753,8 +755,8 @@ def test_operator_openrouter_concurrency_preserves_secret_and_reports_only_metad
 
 
 @pytest.mark.parametrize("value", ["0", "201", "4.0", "04", "4\n", "", 4, True])
-def test_operator_openrouter_concurrency_rejects_invalid_values_without_write(tmp_path, value):
-    result = _run_request_with_fake_client(tmp_path, '{}', expect_success=False, request_override={
+def test_operator_openrouter_concurrency_rejects_invalid_values_without_write(value):
+    result = _run_request_with_fake_client('{}', expect_success=False, request_override={
         "role": "openrouter_concurrency_only", "aliases": {}, "service_key": "",
         "updates": {"LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": value},
     })
@@ -767,17 +769,17 @@ def test_operator_openrouter_concurrency_rejects_invalid_values_without_write(tm
     {"service_key": "sb_secret_fixture"},
     {"updates": {"LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": "4", "LAB_ARENA_REWARDS_ENABLED": "false"}},
 ])
-def test_operator_openrouter_concurrency_rejects_scope_expansion(tmp_path, extra):
-    result = _run_request_with_fake_client(tmp_path, '{}', expect_success=False, request_override={
+def test_operator_openrouter_concurrency_rejects_scope_expansion(extra):
+    result = _run_request_with_fake_client('{}', expect_success=False, request_override={
         "role": "openrouter_concurrency_only", "aliases": {}, "service_key": "",
         "updates": {"LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": "4"}, **extra,
     })
     assert result == {"ok": False, "code": "openrouter_concurrency_scope_invalid"}
 
 
-def test_operator_openrouter_concurrency_noops_without_new_version(tmp_path):
+def test_operator_openrouter_concurrency_noops_without_new_version():
     raw = '{"KEEP":"same","LAB_ARENA_OPENROUTER_MAX_CONCURRENCY":"4"}'
-    result, state = _run_request_with_fake_client(tmp_path, raw, return_state=True, request_override={
+    result, state = _run_request_with_fake_client(raw, return_state=True, request_override={
         "role": "openrouter_concurrency_only", "aliases": {}, "service_key": "",
         "updates": {"LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": "4"},
     })
@@ -785,14 +787,14 @@ def test_operator_openrouter_concurrency_noops_without_new_version(tmp_path):
     assert state == {"current": "initial", "versions": {"initial": raw}}
 
 
-def test_operator_benchmark_disclosure_scope_updates_only_target(tmp_path):
+def test_operator_benchmark_disclosure_scope_updates_only_target():
     source = {
         "KEEP": "same",
         "LAB_ARENA_MODE": "live",
         "LAB_ARENA_BENCHMARK_DISCLOSURE_FROM": "old",
     }
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(source), request_override={
+        json.dumps(source), request_override={
             "role": "benchmark_disclosure_only",
             "updates": {
                 "LAB_ARENA_BENCHMARK_DISCLOSURE_FROM": "2026-09-13T00:00:00Z",
@@ -828,9 +830,8 @@ def test_operator_benchmark_disclosure_scope_updates_only_target(tmp_path):
         "service_key": "sb_secret_forbidden",
     },
 ])
-def test_operator_benchmark_disclosure_scope_rejects_extra_fields(tmp_path, request_override):
+def test_operator_benchmark_disclosure_scope_rejects_extra_fields(request_override):
     result = _run_request_with_fake_client(
-        tmp_path,
         json.dumps({"KEEP": "same"}),
         expect_success=False,
         request_override={"role": "benchmark_disclosure_only", **request_override},
@@ -843,9 +844,8 @@ def test_operator_benchmark_disclosure_scope_rejects_extra_fields(tmp_path, requ
     "2026-09-13T00:00:00Z\n",
     "not-a-timestamp",
 ])
-def test_operator_benchmark_disclosure_scope_rejects_invalid_timestamp(tmp_path, value):
+def test_operator_benchmark_disclosure_scope_rejects_invalid_timestamp(value):
     result = _run_request_with_fake_client(
-        tmp_path,
         json.dumps({"KEEP": "same"}),
         expect_success=False,
         request_override={
@@ -858,14 +858,13 @@ def test_operator_benchmark_disclosure_scope_rejects_invalid_timestamp(tmp_path,
     assert result == {"ok": False, "code": "benchmark_disclosure_timestamp_invalid"}
 
 
-def test_operator_contacts_from_scope_updates_only_target_and_uses_cas(tmp_path):
+def test_operator_contacts_from_scope_updates_only_target_and_uses_cas():
     source = {
         "KEEP": "same",
         "LAB_ARENA_MODE": "live",
         "LAB_ARENA_CONTACTS_FROM": "old",
     }
     result, state = _run_request_with_fake_client(
-        tmp_path,
         json.dumps(source),
         return_state=True,
         request_override={
@@ -888,9 +887,8 @@ def test_operator_contacts_from_scope_updates_only_target_and_uses_cas(tmp_path)
 
 
 @pytest.mark.parametrize("selection,expected", [("enabled", "true"), ("disabled", "false")])
-def test_operator_contacts_generation_scope_preserves_unrelated_values(tmp_path, selection, expected):
+def test_operator_contacts_generation_scope_preserves_unrelated_values(selection, expected):
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path,
         json.dumps({"KEEP": "same", "LAB_ARENA_MODE": "live"}),
         request_override={
             "role": "contacts_generation_only",
@@ -1038,9 +1036,8 @@ def test_weekly_slot_decay_apply_requires_existing_authorization(monkeypatch, ca
         {"aliases": {}, "service_key": "sb_secret_forbidden"},
     ),
 ])
-def test_operator_contacts_scopes_reject_extra_fields(tmp_path, role, updates, extra):
+def test_operator_contacts_scopes_reject_extra_fields(role, updates, extra):
     result = _run_request_with_fake_client(
-        tmp_path,
         json.dumps({"KEEP": "same"}),
         expect_success=False,
         request_override={"role": role, "updates": updates, **extra},
@@ -1056,9 +1053,8 @@ def test_operator_contacts_scopes_reject_extra_fields(tmp_path, role, updates, e
     "2026-09-13T00:00:00Z\n",
     "not-a-timestamp",
 ])
-def test_operator_contacts_from_scope_rejects_invalid_timestamp(tmp_path, value):
+def test_operator_contacts_from_scope_rejects_invalid_timestamp(value):
     result = _run_request_with_fake_client(
-        tmp_path,
         json.dumps({"KEEP": "same"}),
         expect_success=False,
         request_override={
@@ -1095,46 +1091,42 @@ def test_service_uses_configured_registry_client_for_scorer():
     assert "registry = images.RegistryClient()" not in scorer_block
 
 
-def test_miner_credentials_scope_changes_only_requested_kms_key(tmp_path):
+def test_miner_credentials_scope_changes_only_requested_kms_key():
     source = {"LAB_ARENA_CREDENTIAL_KMS_KEY_ID": "alias/existing-key",
               "LAB_ARENA_MODE": "live", "LAB_ARENA_DAILY_CUTOFF_UTC": "6",
               "LAB_ARENA_SERVICE_KEY": "sb_secret_unchanged"}
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(source), request_override={
+        json.dumps(source), request_override={
             "role": "miner_credentials", "updates": {"LAB_ARENA_CREDENTIAL_KMS_KEY_ID": "alias/new-key"}, "service_key": "",
             "aliases": {},
         }))
     assert updated == dict(source, LAB_ARENA_CREDENTIAL_KMS_KEY_ID="alias/new-key")
 
 
-def test_miner_credentials_scope_does_not_require_service_key_or_touch_validator(monkeypatch, tmp_path, capsys):
-    key = tmp_path / "ssh.pem"
-    key.write_text("test")
+def test_miner_credentials_scope_does_not_require_service_key_or_touch_validator(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(MODULE, "_read_fd", lambda fd: pytest.fail("must not read service key"))
     monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **_authority: calls.append((request["secret_id"], request)) or {"ok": True})
-    assert MODULE.main(["--miner-credentials-only", "--check", "--allowed-account", "493765492819", "--ssh-key", str(key)]) == 0
+    assert MODULE.main(["--miner-credentials-only", "--check", "--allowed-account", "493765492819"]) == 0
     assert len(calls) == 1 and calls[0][0] == MODULE.GATEWAY_SECRET
     assert calls[0][1]["updates"] == {} and calls[0][1]["apply"] is False
     assert calls[0][1]["aliases"] == {}
     assert json.loads(capsys.readouterr().out)["ok"] is True
 
 
-def test_miner_credentials_can_be_disabled_without_changing_other_configuration(monkeypatch, tmp_path):
-    key = tmp_path / "ssh.pem"
-    key.write_text("test")
+def test_miner_credentials_can_be_disabled_without_changing_other_configuration(monkeypatch):
     calls = []
     monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **_authority: calls.append(request) or {"ok": True})
-    assert MODULE.main(["--miner-credentials-only", "--miner-credential-kms-key-id", "", "--check", "--allowed-account", "493765492819", "--ssh-key", str(key)]) == 0
+    assert MODULE.main(["--miner-credentials-only", "--miner-credential-kms-key-id", "", "--check", "--allowed-account", "493765492819"]) == 0
     assert calls[0]["updates"] == {"LAB_ARENA_CREDENTIAL_KMS_KEY_ID": ""}
     assert calls[0]["aliases"] == {}
 
 
 @pytest.mark.parametrize("value", ["2026-09-13T00:00:00Z", ""])
-def test_operator_company_quality_activation_preserves_other_settings(tmp_path, value):
+def test_operator_company_quality_activation_preserves_other_settings(value):
     initial = {"KEEP": "same", "LAB_ARENA_CONTACTS_FROM": "2026-09-12T00:00:00Z", "LAB_ARENA_MODE": "live"}
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(initial), request_override={
+        json.dumps(initial), request_override={
             "role": "company_quality_from_only",
             "updates": {"LAB_ARENA_COMPANY_QUALITY_FROM": value},
             "aliases": {}, "service_key": "",
@@ -1144,13 +1136,13 @@ def test_operator_company_quality_activation_preserves_other_settings(tmp_path, 
 
 
 @pytest.mark.parametrize("value", ["2026-10-19T00:00:00Z", ""])
-def test_operator_company_cache_activation_preserves_grading_and_image(tmp_path, value):
+def test_operator_company_cache_activation_preserves_grading_and_image(value):
     initial = {
         "KEEP": "same", "LAB_ARENA_COMPANY_QUALITY_FROM": "",
         "LAB_ARENA_SCORER_IMAGE": "keep-image", "LAB_ARENA_MODE": "live",
     }
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(initial), request_override={
+        json.dumps(initial), request_override={
             "role": "company_judgment_from_only",
             "updates": {"LAB_ARENA_COMPANY_JUDGMENT_FROM": value},
             "aliases": {}, "service_key": "",
@@ -1164,14 +1156,14 @@ def test_operator_company_cache_activation_preserves_grading_and_image(tmp_path,
     ({"updates": {"LAB_ARENA_COMPANY_JUDGMENT_FROM": "2026-10-19T00:00:00Z", "KEEP": "changed"}}, "company_judgment_from_scope_invalid"),
     ({"secret_id": "leadpoet/prod/validator/env"}, "company_judgment_from_scope_invalid"),
 ])
-def test_operator_company_cache_activation_rejects_invalid_scope(tmp_path, overrides, expected):
+def test_operator_company_cache_activation_rejects_invalid_scope(overrides, expected):
     request = {
         "role": "company_judgment_from_only",
         "updates": {"LAB_ARENA_COMPANY_JUDGMENT_FROM": "2026-10-19T00:00:00Z"},
         "aliases": {}, "service_key": "", **overrides,
     }
     result = _run_request_with_fake_client(
-        tmp_path, json.dumps({"KEEP": "same"}), expect_success=False,
+        json.dumps({"KEEP": "same"}), expect_success=False,
         request_override=request,
     )
     assert result == {"ok": False, "code": expected}
@@ -1187,14 +1179,14 @@ def test_company_cache_activation_cannot_change_quality_at_same_time():
 
 
 @pytest.mark.parametrize("value", ["2026-09-15T00:00:00Z", ""])
-def test_operator_intent_details_activation_preserves_other_settings(tmp_path, value):
+def test_operator_intent_details_activation_preserves_other_settings(value):
     initial = {
         "KEEP": "same",
         "LAB_ARENA_CONTACTS_FROM": "2026-09-12T00:00:00Z",
         "LAB_ARENA_MODE": "live",
     }
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(initial), request_override={
+        json.dumps(initial), request_override={
             "role": "intent_details_from_only",
             "updates": {"LAB_ARENA_INTENT_DETAILS_FROM": value},
             "aliases": {}, "service_key": "",
@@ -1210,9 +1202,9 @@ def test_operator_intent_details_activation_preserves_other_settings(tmp_path, v
     ({"LAB_ARENA_COMPANY_QUALITY_FROM": "2026-09-13T00:00:00"}, "company_quality_from_timestamp_invalid"),
     ({"LAB_ARENA_COMPANY_QUALITY_FROM": "2026-09-13T00:00:00Z", "KEEP": "changed"}, "company_quality_from_scope_invalid"),
 ])
-def test_operator_company_quality_activation_rejects_bad_scope_or_timestamp(tmp_path, updates, expected):
+def test_operator_company_quality_activation_rejects_bad_scope_or_timestamp(updates, expected):
     result = _run_request_with_fake_client(
-        tmp_path, json.dumps({"KEEP": "same"}), expect_success=False,
+        json.dumps({"KEEP": "same"}), expect_success=False,
         request_override={"role": "company_quality_from_only", "updates": updates, "aliases": {}, "service_key": ""},
     )
     assert result == {"ok": False, "code": expected}
@@ -1222,20 +1214,20 @@ def test_operator_company_quality_activation_rejects_bad_scope_or_timestamp(tmp_
     ({"LAB_ARENA_INTENT_DETAILS_FROM": "2026-09-15T00:00:00"}, "intent_details_from_timestamp_invalid"),
     ({"LAB_ARENA_INTENT_DETAILS_FROM": "2026-09-15T00:00:00Z", "KEEP": "changed"}, "intent_details_from_scope_invalid"),
 ])
-def test_operator_intent_details_activation_rejects_bad_scope_or_timestamp(tmp_path, updates, expected):
+def test_operator_intent_details_activation_rejects_bad_scope_or_timestamp(updates, expected):
     result = _run_request_with_fake_client(
-        tmp_path, json.dumps({"KEEP": "same"}), expect_success=False,
+        json.dumps({"KEEP": "same"}), expect_success=False,
         request_override={"role": "intent_details_from_only", "updates": updates, "aliases": {}, "service_key": ""},
     )
     assert result == {"ok": False, "code": expected}
 
 
 @pytest.mark.parametrize("value", ["2026-10-21T00:00:00Z", ""])
-def test_operator_reasoning_capture_activation_preserves_other_settings(tmp_path, value):
+def test_operator_reasoning_capture_activation_preserves_other_settings(value):
     initial = {"KEEP": "same", "LAB_ARENA_INTENT_DETAILS_FROM": "2026-09-15T00:00:00+00:00",
                "LAB_ARENA_SCORER_IMAGE": "keep-image", "LAB_ARENA_MODE": "live"}
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(initial), request_override={
+        json.dumps(initial), request_override={
             "role": "reasoning_capture_from_only",
             "updates": {"LAB_ARENA_REASONING_CAPTURE_FROM": value,
                         **({"LAB_ARENA_REASONING_BASELINE_SOURCE_SHA256": "sha256:" + "a" * 64,
@@ -1262,9 +1254,9 @@ def test_operator_reasoning_capture_activation_preserves_other_settings(tmp_path
       "LAB_ARENA_REASONING_BASELINE_SOURCE_URL": "https://example.org/archive/" + "b" * 40 + ".tar.gz"},
      "reasoning_baseline_source_url_invalid"),
 ])
-def test_operator_reasoning_capture_activation_rejects_bad_scope_or_timestamp(tmp_path, updates, expected):
+def test_operator_reasoning_capture_activation_rejects_bad_scope_or_timestamp(updates, expected):
     result = _run_request_with_fake_client(
-        tmp_path, json.dumps({"KEEP": "same"}), expect_success=False,
+        json.dumps({"KEEP": "same"}), expect_success=False,
         request_override={"role": "reasoning_capture_from_only", "updates": updates, "aliases": {}, "service_key": ""},
     )
     assert result == {"ok": False, "code": expected}
@@ -1288,13 +1280,13 @@ def test_reasoning_activation_requires_pinned_baseline_url():
 
 
 @pytest.mark.parametrize("value", ["2026-10-19T00:00:00Z", ""])
-def test_operator_signal_cache_activation_preserves_grading_and_image(tmp_path, value):
+def test_operator_signal_cache_activation_preserves_grading_and_image(value):
     initial = {
         "KEEP": "same", "LAB_ARENA_COMPANY_QUALITY_FROM": "",
         "LAB_ARENA_SCORER_IMAGE": "keep-image", "LAB_ARENA_MODE": "live",
     }
     updated = json.loads(_run_request_with_fake_client(
-        tmp_path, json.dumps(initial), request_override={
+        json.dumps(initial), request_override={
             "role": "signal_judgment_from_only",
             "updates": {"LAB_ARENA_SIGNAL_JUDGMENT_FROM": value},
             "aliases": {}, "service_key": "",
@@ -1308,14 +1300,14 @@ def test_operator_signal_cache_activation_preserves_grading_and_image(tmp_path, 
     ({"updates": {"LAB_ARENA_SIGNAL_JUDGMENT_FROM": "2026-10-19T00:00:00Z", "KEEP": "changed"}}, "signal_judgment_from_scope_invalid"),
     ({"secret_id": "leadpoet/prod/validator/env"}, "signal_judgment_from_scope_invalid"),
 ])
-def test_operator_signal_cache_activation_rejects_invalid_scope(tmp_path, overrides, expected):
+def test_operator_signal_cache_activation_rejects_invalid_scope(overrides, expected):
     request = {
         "role": "signal_judgment_from_only",
         "updates": {"LAB_ARENA_SIGNAL_JUDGMENT_FROM": "2026-10-19T00:00:00Z"},
         "aliases": {}, "service_key": "", **overrides,
     }
     result = _run_request_with_fake_client(
-        tmp_path, json.dumps({"KEEP": "same"}), expect_success=False,
+        json.dumps({"KEEP": "same"}), expect_success=False,
         request_override=request,
     )
     assert result == {"ok": False, "code": expected}
@@ -1407,13 +1399,7 @@ def test_full_configuration_preserves_both_preflights_and_partial_apply(monkeypa
             raise MODULE.ConfigurationError("aws_command_failed")
         return {"ok": True, "applied": request["apply"]}
     monkeypatch.setattr(MODULE, "_configure_secret", configure)
-    assert MODULE.main([
-        "--apply", "--allowed-account", "493765492819", "--service-key-fd", "99",
-        "--bucket", "arena-bucket", "--scorer-image", "registry.example/scorer@sha256:" + "a" * 64,
-        "--runner-hotkey", "runner", "--baseline-hotkey", "baseline",
-        "--chain-endpoint", "wss://chain.example", "--api-base-url", "https://gateway.example",
-        "--arena-signing-key-hash", "sha256:" + "b" * 64,
-    ]) == 2
+    assert MODULE.main(_full_args()) == 2
     assert calls[:2] == [(MODULE.GATEWAY_SECRET, False), (MODULE.VALIDATOR_SECRET, False)]
     if failure == "preflight":
         assert len(calls) == 2

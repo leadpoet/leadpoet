@@ -1,0 +1,158 @@
+"""Private intake uses signed, independently ordered offers and local assets."""
+
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+
+from bittensor_wallet import Keypair
+import pytest
+
+from test_miner_adapter import _valid_pair
+from tools.miner_training import adapter, entry, intake, screen, sponsor
+
+
+def put(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, sort_keys=True))
+    return sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def sample(tmp_path):
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    candidate, reference = _valid_pair(value=.25)
+    parent, _ = _valid_pair(value=.12)
+    for name, blob in (("reference", reference), ("parent", parent)):
+        directory = root / name
+        directory.mkdir()
+        (directory / adapter.ADAPTER_FILENAME).write_bytes(blob)
+    protocol = screen.canonical("unique test round")
+    offers = []
+    for name, value in (("//Alice", .25), ("//Bob", .5)):
+        wallet = Keypair.create_from_uri(name)
+        candidate, _ = _valid_pair(value=value)
+        recipe = root / "recipe-input.json"
+        recipe.write_text('{"synthetic":"recipe"}')
+        path = root / "candidate-input" / adapter.ADAPTER_FILENAME
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(candidate)
+        reveal, sealed = entry.prepare(path, root / "reference" / adapter.ADAPTER_FILENAME,
+                                       protocol, wallet.ss58_address, recipe)
+        offer = sponsor.offer(wallet, protocol, sealed, screen.canonical(name), 1000)
+        offers.append(offer)
+        folder = root / offer["lease"]
+        (folder / "candidate").mkdir(parents=True)
+        (folder / "candidate" / adapter.ADAPTER_FILENAME).write_bytes(candidate)
+        (folder / "recipe.json").write_bytes(recipe.read_bytes())
+        put(folder / "reveal.json", reveal)
+    ledger = dict(protocol=protocol, reference=sha256(reference).hexdigest(),
+                  parent=adapter.validate_adapter_bytes(parent, reference).sha256, offers=offers)
+    pin = put(root / "ledger.json", ledger)
+    return SimpleNamespace(root=root, ledger=ledger, pin=pin)
+
+
+def test_prepares_ordered_slate_once(sample):
+    digest = intake.prepare(sample.root, sample.pin)
+    output = sample.root / "slate.json"
+    assert digest == sha256(output.read_bytes()).hexdigest()
+    assert output.stat().st_mode & 0o077 == 0
+    slate = json.loads(output.read_bytes())
+    assert slate["offers"] == sample.ledger["offers"]
+    assert [e["hotkey"] for e in slate["entries"]] == [o["sealed"]["hotkey"] for o in slate["offers"]]
+    with pytest.raises(FileExistsError):
+        intake.prepare(sample.root, sample.pin)
+    assert sha256(output.read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.parametrize("case", ["pin", "signature", "duplicate", "reveal", "candidate",
+                                  "recipe", "reference", "parent", "symlink", "extra", "privacy"])
+def test_rejects_invalid_intake_without_output(sample, case):
+    root, ledger, pin = sample.root, sample.ledger, sample.pin
+    first, second = (root / item["lease"] for item in ledger["offers"])
+    if case == "pin":
+        pin = "0" * 64
+    elif case == "signature":
+        ledger["offers"][0]["signature"] = "0" * 128
+        pin = put(root / "ledger.json", ledger)
+    elif case == "duplicate":
+        ledger["offers"][1] = ledger["offers"][0]
+        pin = put(root / "ledger.json", ledger)
+    elif case == "reveal":
+        (first / "reveal.json").write_bytes((second / "reveal.json").read_bytes())
+    elif case == "candidate":
+        (first / "candidate" / adapter.ADAPTER_FILENAME).write_bytes(
+            (second / "candidate" / adapter.ADAPTER_FILENAME).read_bytes())
+    elif case == "recipe":
+        (first / "recipe.json").write_text("{}")
+    elif case in ("reference", "parent"):
+        (root / case / adapter.ADAPTER_FILENAME).write_bytes(b"corrupt")
+    elif case == "symlink":
+        (first / "recipe.json").unlink()
+        (first / "recipe.json").symlink_to(second / "recipe.json")
+    elif case == "extra":
+        (first / "candidate" / "adapter_config.json").write_text("{}")
+    elif case == "privacy":
+        root.chmod(0o755)
+    with pytest.raises((ValueError, OSError)):
+        intake.prepare(root, pin)
+    assert not (root / "slate.json").exists()
+
+
+def test_rejects_directory_symlink(sample):
+    root = sample.root
+    first = root / sample.ledger["offers"][0]["lease"]
+    second = root / sample.ledger["offers"][1]["lease"]
+    first.rename(root / "original")
+    first.symlink_to(second, target_is_directory=True)
+    with pytest.raises(OSError):
+        intake.prepare(root, sample.pin)
+    assert not (root / "slate.json").exists()
+
+
+def test_rejects_duplicate_json_keys(sample):
+    raw = (sample.root / "ledger.json").read_bytes()
+    raw = b'{"protocol":"bad",' + raw[1:]
+    (sample.root / "ledger.json").write_bytes(raw)
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        intake.prepare(sample.root, sha256(raw).hexdigest())
+    assert not (sample.root / "slate.json").exists()
+
+
+def test_rejects_parent_replay(sample):
+    root, ledger = sample.root, sample.ledger
+    first = root / ledger["offers"][0]["lease"]
+    reveal = json.loads((first / "reveal.json").read_bytes())
+    ledger["parent"] = reveal["adapter"]
+    (root / "parent" / adapter.ADAPTER_FILENAME).write_bytes(
+        (first / "candidate" / adapter.ADAPTER_FILENAME).read_bytes())
+    pin = put(root / "ledger.json", ledger)
+    with pytest.raises(ValueError, match="parent replay"):
+        intake.prepare(root, pin)
+    assert not (root / "slate.json").exists()
+
+
+def test_offer_cannot_be_replayed_in_another_protocol(sample):
+    sample.ledger["protocol"] = screen.canonical("different round")
+    pin = put(sample.root / "ledger.json", sample.ledger)
+    with pytest.raises(ValueError, match="bad GPU offer"):
+        intake.prepare(sample.root, pin)
+    assert not (sample.root / "slate.json").exists()
+
+
+def test_sales_comparison_bound_to_intake_and_sponsor(sample):
+    from tools.miner_training import sales1000
+
+    pin = intake.prepare(sample.root, sample.pin)
+    slate = screen.read(sample.root / "slate.json")
+    for offer, reveal in zip(slate["offers"], slate["entries"], strict=True):
+        job = sales1000.prepare(slate, pin, offer["lease"])
+        assert job["candidate"] == reveal["adapter"] and job["parent"] == slate["parent"]
+        assert job["route"] == "chat" and not job["authorized"]
+    with pytest.raises(ValueError, match="wrong sponsor"):
+        sales1000.prepare(slate, pin, screen.canonical("other"))
+    slate["entries"].reverse()
+    with pytest.raises(ValueError, match="unexpected slate"):
+        sales1000.prepare(slate, pin, offer["lease"])
+    with pytest.raises(ValueError, match="bad reveal"):
+        sales1000.prepare(slate, screen.canonical(slate), offer["lease"])

@@ -62,6 +62,7 @@ def closing(work, folder, settlement, ticket, verifier):
     digest(settlement["invoice"])
     digest(settlement["teardown"])
     capture = custody.verify_capture(folder, ticket)
+    require(not list(folder.glob("[01]/interruption.json")), "interrupted worker requires adjudication")
     outcome = settlement["outcome"]
     if outcome == "complete":
         roots = [canonical(read(folder / str(r) / "complete.json")) for r in REPEATS]

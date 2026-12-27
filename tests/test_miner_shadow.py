@@ -336,6 +336,12 @@ def test_candidate_disqualification_requires_evidenced_model_failure(setup, caus
     report = results.standings(read(f.bundle), f.directory, f.spool, f.trust, f.assets)
     assert report["results"][0]["disposition"] == "disqualified"
     assert report["review"] is None and report["emission_bps"] == 0
+    folder = f.spool / f.lease_id
+    write(folder / "0" / "interruption.json", dict(error="TimeoutError", exitcode=-9))
+    capture = custody.capture_request(folder, f.ticket)
+    (folder / "capture.json").write_text(json.dumps(sign_document(f.session, capture, hash_field=custody.CAPTURE_HASH)))
+    with pytest.raises(ValueError, match="interrupted"):
+        results.closing(f.work, folder, settlement, f.ticket, f.verifier)
 
 
 def test_public_panel_and_label_identifiers(setup):

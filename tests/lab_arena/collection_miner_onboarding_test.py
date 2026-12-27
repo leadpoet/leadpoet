@@ -30,7 +30,7 @@ def test_wallet_read_error_reports_how_to_select_the_wallet(capsys, tmp_path):
 
 @pytest.mark.parametrize("scope", [intake.TASK_SCOPE, intake.CORRECTION_SCOPE])
 @pytest.mark.parametrize("slots", [None, 1, 6])
-def test_register_from_terminal_prompts_only_for_funding_keys(scope, slots, monkeypatch):
+def test_register_from_terminal_prompts_only_for_funding_keys(scope, slots, monkeypatch, capsys):
     from lab_arena import miner_submit
     for name in ("OPENROUTER_API_KEY", "OPENROUTER_MANAGEMENT_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -70,6 +70,8 @@ def test_register_from_terminal_prompts_only_for_funding_keys(scope, slots, monk
     extra = [] if slots is None else ["--max-slots-per-day", str(slots)]
     assert collection_cli.run(register_args(scope,extra), lambda _: key, session=session) == 0
     assert len(prompts) == 2
+    output = capsys.readouterr()
+    assert "sk-or-v1-" not in output.out + output.err + "".join(prompts)
 
 
 @pytest.mark.parametrize(("code", "guidance"), [

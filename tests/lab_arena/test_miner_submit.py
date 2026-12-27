@@ -1,6 +1,7 @@
 import base64
 import getpass
 import hashlib
+import json
 from pathlib import Path
 import warnings
 
@@ -10,7 +11,6 @@ from lab_arena import miner_submit
 from lab_arena import contracts, source_bundle
 from lab_arena.miner_submit import (
     MinerSubmissionError,
-    prompt_submission_credentials,
     submit_agent_source,
     validate_agent_source,
 )
@@ -308,34 +308,27 @@ def test_invalid_credentials_fail_before_network(tmp_path, credentials):
     assert caught.value.code == "submission_credentials_required"
 
 
-def test_credential_prompts_are_masked_and_environment_values_skip_prompts():
-    prompts = []
-    prompted = prompt_submission_credentials(
-        environ={},
-        getpass_fn=lambda prompt: prompts.append(prompt) or "masked-secret-value",
-    )
-    assert prompted == {name: "masked-secret-value" for name in CREDENTIALS}
-    assert prompts == [
-        "OpenRouter API key: ",
-        "OpenRouter management key: ",
-        "Deepline API key: ",
-        "Scrapingdog API key (optional; press Enter to omit): ",
-    ]
+def test_separate_arena_submission_uses_environment_without_prompting(monkeypatch, capsys):
+    from lab_arena import miner_cli
 
-    def fail_prompt(_prompt):  # pragma: no cover - must not run
-        raise AssertionError("environment credentials should not prompt")
+    for name, value in CREDENTIALS.items():
+        monkeypatch.setenv(name.upper(), value)
+    monkeypatch.setattr(getpass, "getpass", lambda _: pytest.fail("unexpected prompt"))
+    monkeypatch.setattr(miner_cli, "_keypair", lambda _: _Keypair())
+    result = {"status": "accepted", "submission_id": "sub-0123456789abcdef0123456789abcdef"}
 
-    assert prompt_submission_credentials(
-        environ={
-            "OPENROUTER_API_KEY": CREDENTIALS["openrouter_api_key"],
-            "OPENROUTER_MANAGEMENT_KEY": CREDENTIALS[
-                "openrouter_management_key"
-            ],
-            "DEEPLINE_API_KEY": CREDENTIALS["deepline_api_key"],
-            "SCRAPINGDOG_API_KEY": CREDENTIALS["scrapingdog_api_key"],
-        },
-        getpass_fn=fail_prompt,
-    ) == CREDENTIALS
+    def submit(**kwargs):
+        assert kwargs["credentials"] == CREDENTIALS
+        assert kwargs["api_base_url"] == "https://arena.example"
+        return result
+
+    monkeypatch.setattr(miner_cli, "submit_agent_source", submit)
+    assert miner_cli.main([
+        "submit-model", "--api-base-url", "https://arena.example", "--source", "./agent",
+    ]) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out) == result
+    assert not output.err
 
 
 def test_getpass_warning_fails_instead_of_echoing_credentials():
@@ -344,61 +337,8 @@ def test_getpass_warning_fails_instead_of_echoing_credentials():
         raise AssertionError("warning must stop the prompt")  # pragma: no cover
 
     with pytest.raises(MinerSubmissionError) as caught:
-        prompt_submission_credentials(environ={}, getpass_fn=unsafe_prompt)
+        miner_submit.read_masked_credential("Funding key: ", getpass_fn=unsafe_prompt)
     assert caught.value.code == "credential_prompt_unavailable"
-
-
-def test_interactive_submission_keeps_credentials_out_of_input_and_output(monkeypatch):
-    ordinary_prompts = []
-    masked_prompts = []
-    output = []
-    submitted = {}
-    answers = iter(("./agent", "yes"))
-    secrets = iter(CREDENTIALS.values())
-
-    def fake_submit(**kwargs):
-        submitted.update(kwargs)
-        return {
-            "status": "accepted",
-            "submission_id": "sub-0123456789abcdef0123456789abcdef",
-            "round_id": "arena-2026-09-04",
-        }
-
-    monkeypatch.setattr(miner_submit, "submit_agent_source", fake_submit)
-    assert miner_submit.run_interactive_submission(
-        _Keypair(),
-        "https://arena.example",
-        input_fn=lambda prompt: ordinary_prompts.append(prompt) or next(answers),
-        output_fn=output.append,
-        getpass_fn=lambda prompt: masked_prompts.append(prompt) or next(secrets),
-        environ={},
-    )
-    assert len(ordinary_prompts) == 2
-    assert len(masked_prompts) == 4
-    assert submitted["credentials"] == CREDENTIALS
-    rendered = "\n".join(output + ordinary_prompts + masked_prompts)
-    assert all(secret not in rendered for secret in CREDENTIALS.values())
-
-
-def test_interactive_submission_formats_real_failure_without_type_error(monkeypatch):
-    output = []
-    monkeypatch.setattr(
-        miner_submit,
-        "submit_agent_source",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            MinerSubmissionError("source_upload_failed", "http_403\nsecret")
-        ),
-    )
-    answers = iter(("./agent", "yes"))
-    secrets = iter(CREDENTIALS.values())
-    assert not miner_submit.run_interactive_submission(
-        _Keypair(), "https://arena.example",
-        input_fn=lambda _prompt: next(answers), output_fn=output.append,
-        getpass_fn=lambda _prompt: next(secrets), environ={},
-    )
-    rendered = "\n".join(output)
-    assert "source_upload_failed (http_403\\x0asecret)" in rendered
-    assert "TypeError" not in rendered
 
 
 def test_server_error_text_is_not_propagated():

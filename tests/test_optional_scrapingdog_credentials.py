@@ -190,7 +190,7 @@ def test_default_probe_drops_secret_bearing_transport_exception(monkeypatch):
     assert SCRAPINGDOG_KEY not in str(captured.value)
 
 
-def test_environment_and_prompt_omit_blank_optional_key():
+def test_environment_omits_absent_or_blank_optional_key():
     environment = {
         "OPENROUTER_API_KEY": RUNTIME_KEY,
         "OPENROUTER_MANAGEMENT_KEY": MANAGEMENT_KEY,
@@ -199,10 +199,10 @@ def test_environment_and_prompt_omit_blank_optional_key():
     assert miner_submit.submission_credentials_from_environment(environment) == (
         _submitted_credentials(scrapingdog=False)
     )
-    prompted = miner_submit.prompt_submission_credentials(
-        environ=environment, getpass_fn=lambda prompt: "" if "Scrapingdog" in prompt else None
+    environment["SCRAPINGDOG_API_KEY"] = ""
+    assert miner_submit.submission_credentials_from_environment(environment) == (
+        _submitted_credentials(scrapingdog=False)
     )
-    assert prompted == _submitted_credentials(scrapingdog=False)
 
 
 def test_finalize_contract_accepts_omission_and_rejects_malformed_optional_field():

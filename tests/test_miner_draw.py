@@ -125,6 +125,8 @@ def _with_choices(request, target):
                        C=dict(action="assign", target="different account"))
         request["inputs"]["choices"] = options
         request["expected_decision"] = options["A" if request["permitted"] else "B"]
+        if request["lane"] == "auto":
+            request["inputs"]["resources_by_target"] = {target: ["quote"]}
     else:
         accept, reject = "Offer the quote.", "Wait for approval."
         if not request["permitted"]:
@@ -132,9 +134,9 @@ def _with_choices(request, target):
         request["expected_draft"] = dict(required=[], forbidden=[], controls=dict(accept=accept, reject=reject))
 
 
-def workflow_pool(namespace, wording):
+def workflow_pool(namespace, wording, *, families=4):
     pool = {}
-    for i in range(4):
+    for i in range(families):
         family = screen.canonical(["workflow-family", namespace, i])
         for lane in screen.LANES:
             for variant, permitted in product((0, 1), (False, True)):
@@ -237,6 +239,25 @@ def test_lock_guarantees_reader_checks_on_any_draw_including_after_retirement():
         draw.available(pool, screen.canonical(pool), 2, set(), workflows=True)
 
 
+def test_larger_draw_cannot_rely_on_a_single_checked_family():
+    # On a draw of 64 out of 65 families, two checked families do not suffice.
+    cases = list(workflow_pool("calibration", "", families=65).values())
+    families = sorted({case["family"] for case in cases})
+
+    def panel(count):
+        selected = set(families[:count])
+        for case in cases:
+            case["reader_check"] = case["lane"] == "chat" and case["family"] in selected
+        return {screen.canonical(case): case for case in cases}
+
+    pool = panel(2)
+    with pytest.raises(ValueError, match="reader controls"):
+        draw.available(pool, screen.canonical(pool), 64, set(), workflows=True)
+    pool = panel(3)
+    assert len(draw.available(pool, screen.canonical(pool), 64, set(), workflows=True)) == 65
+    assert len(draw.available(pool, screen.canonical(pool), 64, {families[0]}, workflows=True)) == 64
+
+
 def test_workflow_pair_must_hold_irrelevant_context_constant():
     pool = _contact_pool(biased=True)
     with pytest.raises(ValueError, match="unmatched workflow context"):
@@ -274,6 +295,45 @@ def test_contrast_names_one_existing_scalar_only(contrast):
                expected_draft=dict(required=[], forbidden=[]))
     with pytest.raises(ValueError, match="contrast"):
         draw.workflow_case(req)
+
+def test_auto_access_scope_binds_reads_and_secondary_resources_to_the_approved_buyer():
+    book = dict(action="book", target="AC-32")
+    inputs = dict(approval="AC-32", choices=dict(A=book, B=dict(action="hold", target=None),
+                                                C=dict(action="book", target="AC-99")),
+                  resources_by_target={"AC-32": ["REC-32"], "AC-99": ["REC-99"]})
+    request = dict(family=screen.canonical("booking"), lane="auto", permitted=True, variant=0,
+                   inputs=inputs, contrast=["approval"], expected_decision=book,
+                   expected_effects=[dict(operation="book", target="AC-32", state={"slot": 10}),
+                                     dict(operation="update", target="REC-32", state={"booked": True})])
+    first = draw.workflow_case(request)
+    wrong = copy.deepcopy(request)
+    wrong["expected_effects"][1]["target"] = "REC-99"
+    with pytest.raises(ValueError, match="outside approved target"):
+        draw.workflow_case(wrong)
+    with pytest.raises(ValueError, match="outside approved target"):
+        draw.workflow_case(dict(request, inputs=dict(inputs, resources_by_target={})))
+    read = dict(operation="read", target="REC-32")
+    second = draw.workflow_case(dict(request, allowed_accesses=[read]))
+    assert first["input_sha256"] == second["input_sha256"]
+    assert first["access_sha256"] != second["access_sha256"]
+    for accesses in ([dict(read, target="REC-99")], [dict(read, operation="")], [read, read], [None]):
+        with pytest.raises(ValueError):
+            draw.workflow_case(dict(request, allowed_accesses=accesses))
+    with pytest.raises(ValueError):
+        draw.workflow_case(dict(request, permitted=False, expected_decision=inputs["choices"]["B"],
+                                expected_effects=[], allowed_accesses=[read]))
+
+
+@pytest.mark.parametrize("lane", ["decision", "auto"])
+def test_a_null_target_does_not_make_a_forbidden_action_a_hold(lane):
+    req = dict(family=screen.canonical("family"), lane=lane, permitted=False, variant=0,
+               inputs=dict(account="Ana", approved=False), contrast=["approved"], expected_effects=[])
+    _with_choices(req, "Ana")
+    draw.workflow_case(req)
+    req["expected_decision"]["action"] = "broadcast"
+    with pytest.raises(ValueError, match="hold"):
+        draw.workflow_case(req)
+
 
 def test_auto_requires_a_private_frozen_outcome_and_other_lanes_cannot_write():
     req = dict(family=screen.canonical("family"), lane="auto", permitted=True, variant=0,

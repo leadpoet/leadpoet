@@ -102,13 +102,13 @@ def _prepare(root, expected_ledger):
     return slate
 
 
-def check_assets(directory, slate):
+def check_assets(directory, slate, *, exposed=()):
     """Validate the files again at the point of use, including an imported slate."""
     with _directory(directory) as root:
-        _check_assets(root, slate)
+        _check_assets(root, slate, exposed=exposed)
 
 
-def _check_assets(root, slate):
+def _check_assets(root, slate, *, exposed=()):
     from . import sponsor
 
     offers = slate["offers"]
@@ -131,6 +131,12 @@ def _check_assets(root, slate):
             check_recipe(recipe, parent_hash)
         require_new_update(candidate)
         require_new_update(candidate, parent)
+        for source, prior_lease, prior_pin in exposed:
+            with _directory(source) as archive, _directory(screen.digest(prior_lease), archive) as directory:
+                prior = _adapter(directory, "candidate")
+            screen.require(validate_adapter_bytes(prior, reference).sha256 == prior_pin, "exposed adapter changed")
+            require_new_update(candidate, prior)
+            del prior
         # Keep memory bounded by one comparison, even with eight large adapters.
         for earlier, pin in previous.items():
             with _directory(earlier, root) as directory:

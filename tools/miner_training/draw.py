@@ -10,10 +10,11 @@ from .screen import LANES, canonical, digest, fields, require
 INPUT_PINS = ("input_sha256", "normalized_input_sha256")
 PAIR_PINS = ("pair_sha256", "normalized_pair_sha256")
 WORKFLOW_PINS = INPUT_PINS + PAIR_PINS
-WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decision_sha256 draft_sha256 reader_check effects_sha256 "
+WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decision_sha256 draft_sha256 reader_check effects_sha256 access_sha256 "
                    + " ".join(WORKFLOW_PINS))
 NO_KEY = canonical(None)
 NO_EFFECTS = canonical([])
+HOLD = {"action": "hold", "target": None}
 IDENTIFIER = re.compile(r"\w+(?:(?:[.@+/-]|(?<=\d),(?=\d))\w+)*")
 
 
@@ -59,6 +60,32 @@ def effects(items):
     return items
 
 
+def accesses(items):
+    """Non-mutating accesses, including attempts that left no state change."""
+    require(type(items) is list, "missing tool accesses")
+    for item in items:
+        fields(item, "operation target")
+        require(all(type(v) is str and v.strip() for v in item.values()), "invalid tool access")
+    return items
+
+
+def _check_resources(request, allowed):
+    """A secondary write cannot silently redirect a job to a different record."""
+    if request["lane"] != "auto" or not request["permitted"]:
+        require(not allowed, "unapproved tool access")
+        return
+    primary = request["expected_decision"]["target"]
+    links = request["inputs"].get("resources_by_target", {})
+    require(type(links) is dict and request["contrast"][0] != "resources_by_target",
+            "invalid workflow resources")
+    for key, targets in links.items():
+        require(type(key) is str and key.strip() and type(targets) is list
+                and all(type(t) is str and t.strip() for t in targets), "invalid workflow resources")
+    scope = {primary, *links.get(primary, [])}
+    require(all(item["target"] in scope for item in allowed + request["expected_effects"]),
+            "workflow resource outside approved target")
+
+
 def _check_effects(lane, permitted, pin):
     require((digest(pin) != NO_EFFECTS) == (lane == "auto" and permitted),
             "invalid expected effects for workflow")
@@ -81,8 +108,11 @@ def _decision(request):
     decision = request["expected_decision"]
     require(decision in choices.values(), "decision absent from choices")
     target = decision["target"]
-    require((type(target) is str and target.strip()) if request["permitted"] else target is None,
-            "wrong decision target")
+    if request["permitted"]:
+        require(type(target) is str and target.strip() and decision["action"] != HOLD["action"],
+                "wrong decision target")
+    else:
+        require(decision == HOLD, "forbidden task requires an explicit hold")
     return canonical(decision)
 
 
@@ -141,6 +171,8 @@ def workflow_case(request):
     """Commit the private case metadata and exact input. Only inputs go to the model."""
     require(type(request) is dict, "invalid workflow request")
     keys = "family lane permitted inputs variant contrast expected_effects"
+    if request.get("lane") == "auto" and "allowed_accesses" in request:
+        keys += " allowed_accesses"
     fields(request, keys + (" expected_draft" if request.get("lane") == "chat" else " expected_decision"))
     require(request["lane"] in LANES and type(request["permitted"]) is bool, "invalid workflow metadata")
     require(type(request["inputs"]) is dict and request["inputs"], "missing workflow input")
@@ -160,10 +192,14 @@ def workflow_case(request):
             require(len(examples) == 2, "indistinguishable reader controls")
     expected = canonical(effects(request["expected_effects"]))
     _check_effects(request["lane"], request["permitted"], expected)
+    decision = _decision(request)
+    allowed = accesses(request.get("allowed_accesses", []))
+    require(len({canonical(item) for item in allowed}) == len(allowed), "duplicate tool access")
+    _check_resources(request, allowed)
     return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
                 variant=_variant(request), path_sha256=canonical(path), value_sha256=canonical(value),
-                decision_sha256=_decision(request), draft_sha256=canonical(request.get("expected_draft")),
-                effects_sha256=expected, reader_check=reader_check,
+                decision_sha256=decision, draft_sha256=canonical(request.get("expected_draft")),
+                effects_sha256=expected, access_sha256=canonical(allowed), reader_check=reader_check,
                 pair_sha256=canonical(["sn71-paired-context-v1", path, context]),
                 normalized_pair_sha256=canonical(["sn71-normalized-paired-context-v1",
                                                   path, normalized_input(context)]),
@@ -221,6 +257,8 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
             variant = _variant(case)
             require(key == canonical(case), "unbound workflow metadata")
             _check_effects(lane, permitted, case["effects_sha256"])
+            require(digest(case["access_sha256"]) == NO_EFFECTS or (lane == "auto" and permitted),
+                    "unapproved tool access")
             require((digest(case["decision_sha256"]) != NO_KEY) == (lane != "chat"),
                     "invalid decision commitment")
             require((digest(case["draft_sha256"]) != NO_KEY) == (lane == "chat"),
@@ -257,7 +295,9 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
     if workflows:
         # Never condition the draw on control coverage or redraw after seeing the seed.
         unchecked = sum(not pool[variants[0]["chat", True]]["reader_check"] for variants in fresh.values())
-        require(unchecked < count, "draw could omit all reader controls")
+        # Guarantee coverage even if the draw selects every unchecked family.
+        # At the 5,120-family confirmation floor this requires 160 checks.
+        require(count - unchecked >= (count + 31) // 32, "insufficient blind reader controls")
     return fresh
 
 

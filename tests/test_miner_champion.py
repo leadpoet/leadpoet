@@ -39,16 +39,21 @@ def arena(root, monkeypatch, count, *, genesis=None, reference=None):
 @pytest.fixture
 def contest(tmp_path, monkeypatch):
     monkeypatch.setattr(c, "MIN_FAMILIES", 12)
-    return arena(tmp_path, monkeypatch, 12)
+    x = arena(tmp_path, monkeypatch, 12)
+    # These controller tests use symbolic tensor IDs. The signed participant
+    # CLI test and intake tests run the verifier on actual safetensors.
+    x.inspections = []
+    monkeypatch.setattr(c, "check_assets", lambda folder, slate, *, exposed: x.inspections.append(list(exposed)))
+    return x
 
 
-def cohort(x, name, size=1):
+def cohort(x, name, size=1, *, first_adapter=None):
     protocol = canonical(["protocol", name])
     parent = c.status(x.trust)["champion"]
     slate = dict(parent=parent, protocol=protocol, reference=x.policy["reference"], entries=[], offers=[])
     for index in range(size):
         wallet = Keypair.create_from_uri(("//Alice", "//Bob")[index])
-        adapter = canonical([name, index])
+        adapter = first_adapter if index == 0 and first_adapter else canonical([name, index])
         entry = dict(hotkey=wallet.ss58_address, adapter=adapter, recipe=canonical("recipe"),
                      salt=canonical(["salt", adapter]))
         sealed = dict(hotkey=entry["hotkey"], commitment=commitment(protocol, **entry))
@@ -169,6 +174,40 @@ def test_tied_slate_retains_champion(contest):
     state = screen_round(contest, "one", ["quality", "quality"])
     assert state["stage"] == "retained" and state["reason"] == "tie"
     assert state["champion"] == contest.policy["genesis"]
+
+
+@pytest.mark.parametrize("gains", [["none"], ["wall_ms", "wall_ms"]])
+def test_scored_work_cannot_reenter_by_changing_the_protocol(contest, gains):
+    x = contest
+    result = screen_round(x, "first", gains)
+    assert result["stage"] == "retained"
+    for index in range(len(gains)):
+        with pytest.raises(ValueError, match="already exposed"):
+            cohort(x, f"second-{index}", first_adapter=canonical(["first", index]))
+    assert c.status(x.trust) == result
+    assert c.begin(x.trust, *cohort(x, "fresh"))["stage"] == "discovery"
+
+
+def test_cancellation_cannot_buy_another_draw_for_exposed_work(contest):
+    from test_miner_champion_records import settle
+
+    x = contest
+    inputs = cohort(x, "early", 2)
+    state = c.begin(x.trust, *inputs)
+    completed, unused = [c.entrant(state, i) for i in range(2)]
+    folder = inputs[-1] / completed["finalist"]
+    archive(folder, completed, x.recorder, x.billing, x.reviewer, gain="quality",
+            launch=register_launch(x, folder))
+    settle(inputs[-1] / unused["finalist"], x.recorder, x.billing, {})
+    stop = sponsor.unsigned(dict(previous=canonical(state), incident=canonical("stop")), c.STOP_HASH)
+    closed = c.cancel(x.trust, sign_document(x.issuer, stop, hash_field=c.STOP_HASH), inputs[-1])
+    assert closed["stage"] == "cancelled"
+    with pytest.raises(ValueError, match="already exposed"):
+        cohort(x, "retry", first_adapter=completed["finalist"])
+    fresh = cohort(x, "new", first_adapter=unused["finalist"])
+    assert x.inspections[-1] == [(str(inputs[-1]), inputs[0]["offers"][0]["lease"], completed["finalist"])]
+    assert c.begin(x.trust, *fresh)["stage"] == "discovery"
+    assert x.inspections[-1] == x.inspections[-2]
 
 
 def test_no_redraw_or_reuse_after_cancellation(contest):

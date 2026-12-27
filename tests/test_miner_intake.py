@@ -77,6 +77,33 @@ def test_prepares_ordered_slate_once(sample):
     assert sha256(output.read_bytes()).hexdigest() == digest
 
 
+def test_reparameterized_update_is_not_new_in_a_later_cohort(sample, tmp_path):
+    intake.prepare(sample.root, sample.pin)
+    slate = screen.read(sample.root / "slate.json")
+    prior = tmp_path / "prior"
+    lease = screen.canonical("former lease")
+    folder = prior / lease / "candidate"
+    folder.mkdir(parents=True)
+    path = folder / adapter.ADAPTER_FILENAME
+    # Negating both factors changes every tensor but leaves their product unchanged.
+    original, reference = _valid_pair(value=-.25)
+    pin = adapter.validate_adapter_bytes(original, reference).sha256
+    assert pin not in {row["adapter"] for row in slate["entries"]}
+    intake.check_assets(sample.root, slate)
+    path.write_bytes(original)
+    with pytest.raises(ValueError, match="equivalent update"):
+        intake.check_assets(sample.root, slate, exposed=[(prior, lease, pin)])
+    distinct, _ = _valid_pair(value=.75)
+    path.write_bytes(distinct)
+    with pytest.raises(ValueError, match="exposed adapter changed"):
+        intake.check_assets(sample.root, slate, exposed=[(prior, lease, pin)])
+    other = adapter.validate_adapter_bytes(distinct, reference).sha256
+    intake.check_assets(sample.root, slate, exposed=[(prior, lease, other)])
+    path.unlink()
+    with pytest.raises((OSError, ValueError)):
+        intake.check_assets(sample.root, slate, exposed=[(prior, lease, other)])
+
+
 @pytest.mark.parametrize("case", ["pin", "signature", "duplicate", "reveal", "candidate",
                                   "recipe", "reference", "parent", "symlink", "extra", "privacy"])
 def test_rejects_invalid_intake_without_output(sample, case):

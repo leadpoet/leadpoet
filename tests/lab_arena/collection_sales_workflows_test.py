@@ -45,7 +45,8 @@ def test_set_and_writing():
         assert not sales._continues(turn, ranked.wire_bytes(dict(x=x, y=y)))
 
 
-def test_scopes_and_turn_admission(monkeypatch):
+@pytest.fixture
+def toy_study(monkeypatch):
     model = "thinkingmachines/inkling-2-mini"
     turn = dict(
         user="Choose a count.",
@@ -84,7 +85,26 @@ def test_scopes_and_turn_admission(monkeypatch):
     )
     monkeypatch.setattr(sales, "TEMPLATES", sha256(raw).hexdigest())
     monkeypatch.setattr(sales, "DESIGN", sha256(plan).hexdigest())
-    study = sales.SalesWorkflows(raw, plan)
+    return sales.SalesWorkflows(raw, plan)
+
+
+def test_offer_uses_frozen_study_without_trusting_caller_data(toy_study, monkeypatch):
+    offer = next(toy_study.manifests())
+    fresh = next(toy_study.manifests())
+    monkeypatch.setattr(toy_study, "manifests", lambda: pytest.fail("rebuilt the study"))
+    first = toy_study.offer(offer)
+    first.routes.clear()
+    offer["arms"][0]["budget_microusd"] += 1
+    with pytest.raises(ValueError, match="unregistered sales offer"):
+        toy_study.offer(offer)
+    second = toy_study.offer(fresh)
+    assert second.routes == fresh["routes"]
+    assert second.batch_id == "pool-" + ranked.digest(fresh)
+    assert len(second.slots) == len(fresh["cases"])
+
+
+def test_scopes_and_turn_admission(toy_study):
+    study = toy_study
     job = dict(study._slots["0"], reward_rate_bps=13000)
     study.check_slot("0", job)
     for change in (dict(slot=False), dict(attempt=2), dict(reward_rate_bps=12500), dict(budget_microusd=1)):

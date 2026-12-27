@@ -243,8 +243,10 @@ class SalesWorkflows:
         self.openings = {(m, first[i]): k for k, (m, i) in self._positions.items()}
         _require(len(self.openings) == len(self._positions), "ambiguous sales opening")
         self._slots = {}
+        self._manifests_by_batch = {}
         for manifest in self.manifests():
             batch = "pool-" + ranked.digest(manifest)
+            self._manifests_by_batch[batch] = manifest
             (arm,) = manifest["arms"]
             for slot, row in enumerate(manifest["cases"]):
                 self._slots[row["assignment"]] = dict(
@@ -421,10 +423,10 @@ class SalesWorkflows:
         from lab_arena.collection_scorecard import load_for
 
         bid = "pool-" + ranked.digest(raw)
-        for manifest in self.manifests():
-            if ranked.digest(manifest) == bid[5:]:
-                return load_for(raw, manifest, bid)
-        raise ValueError("unregistered sales offer")
+        manifest = self._manifests_by_batch.get(bid)
+        if manifest is None:
+            raise ValueError("unregistered sales offer")
+        return load_for(raw, manifest, bid)
 
 
 SCHEMA = "sales-1000-dev1"

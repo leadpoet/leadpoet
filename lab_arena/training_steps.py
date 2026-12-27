@@ -1083,6 +1083,12 @@ def _candidate(example, call, *, host_observed=False, worker_proofs=None, allow_
                              'source_quality': copy.deepcopy(example.get('completeness') or {})}]}
 
 
+def _sorted_unique(rows):
+    """Keep the last row per canonical value and reuse those bytes for ordering."""
+    by_json = {contracts.canonical_json(row): row for row in rows}
+    return [by_json[key] for key in sorted(by_json)]
+
+
 def _build(examples, rules=None, *, host_observed=False, full_thinking_candidate=None, role='source'):
     """Export individual exact pairs; a journal prefix never proves a full ICP."""
     rules = rules or Rules()
@@ -1156,7 +1162,7 @@ def _build(examples, rules=None, *, host_observed=False, full_thinking_candidate
     splits = {'train': [], 'eval': [], 'analysis': []}
     future_groups = source_groups.future_groups(rules.eval_after)
     for digest, record in sorted(candidates.items()):
-        record['source_refs'] = sorted({contracts.canonical_json(ref): ref for ref in record['source_refs']}.values(), key=contracts.canonical_json)
+        record['source_refs'] = _sorted_unique(record['source_refs'])
         assignments = {source_groups.assignment(episode, seed=rules.seed,
                                                  eval_percent=rules.eval_percent,
                                                  eval_after=rules.eval_after,
@@ -1174,7 +1180,7 @@ def _build(examples, rules=None, *, host_observed=False, full_thinking_candidate
                              'reason': split_reason})
             continue
         splits[split].append(record)
-    splits['analysis'] = sorted({contracts.canonical_json(row): row for row in analysis}.values(), key=contracts.canonical_json)
+    splits['analysis'] = _sorted_unique(analysis)
     manifest_rules = asdict(rules)
     manifest_rules['split_grouping'] = training_dataset.SPLIT_GROUPING
     manifest = {'schema_version': SCHEMA_VERSION, 'rules': manifest_rules,

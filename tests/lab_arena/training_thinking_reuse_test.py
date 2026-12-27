@@ -278,6 +278,63 @@ def test_saved_score_binding_changes_the_sealed_export_digest():
                for ref in record['source_refs'])
 
 
+def test_project_candidates_scan_provider_calls_once_per_source(monkeypatch):
+    class Calls(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    def feed(examples, rules, *, full_thinking_candidate, role):
+        for example in examples:
+            for identity in ("b", "a", "missing"):
+                ref = {"call_identity": identity, "run_id": "run", "example_hash": example["example_hash"],
+                       "delivered_response_sha256": "unavailable"}
+                full_thinking_candidate(example, {"source_refs": [ref]})
+        return {"train": [], "eval": [], "analysis": []}, {
+            "rules": {}, "dataset_version": "v1", "split_source_hashes": []}
+
+    seen = []
+
+    def deliver(call, digest):
+        seen.append(call["name"])
+        raise ValueError("delivered_response_unavailable")
+
+    monkeypatch.setattr(training_steps, "_build", feed)
+    monkeypatch.setattr(training_thinking, "coverage", lambda examples: {"distinct_verified_exports": 0})
+    monkeypatch.setattr(training_thinking, "_individual_research_evidence", lambda *a, **k: frozenset())
+    monkeypatch.setattr(training_thinking, "_delivered_response", deliver)
+    sources = []
+    for name in ("one", "two"):
+        calls = Calls([{"run_id": "other", "call_identity": "a", "name": "wrong run"},
+                       {"run_id": "run", "call_identity": "a", "name": "first " + name},
+                       {"run_id": "run", "call_identity": "a", "name": "duplicate"},
+                       {"run_id": "run", "call_identity": "b", "name": "second " + name}])
+        sources.append({"example_hash": name, "provider_calls": calls})
+
+    training_thinking.build(sources)
+    assert seen == ["second one", "first one", "second two", "first two"]
+    assert [source["provider_calls"].scans for source in sources] == [1, 1]
+
+
+def test_step_refs_are_encoded_once_for_both_deduplication_and_ordering(monkeypatch):
+    example = example_for("new_policy")
+    original = contracts.canonical_json
+    refs = []
+
+    def counted(value):
+        if isinstance(value, dict) and "teacher_reasoning_metadata" in value:
+            refs.append(value)
+        return original(value)
+
+    monkeypatch.setattr(contracts, "canonical_json", counted)
+    splits, _ = training_steps.build([example], RULES)
+    exported = [ref for split in ("train", "eval") for row in splits[split] for ref in row["source_refs"]]
+    assert len(refs) == len(exported) == 3
+    assert all(any(row is ref for row in refs) for ref in exported)
+
+
 def test_delivery_failure_drops_candidates_after_source_evidence_reuse():
     example = example_for('new_policy')
     splits, historical = training_steps._build([example], RULES)

@@ -2412,6 +2412,17 @@ def _combined_coverage(reports):
     return result
 
 
+def _first_calls(rows):
+    """Index ordinary export rows. Keep the original scan for malformed inputs."""
+    first = {}
+    for row in rows:
+        if (type(row) is not dict or type(row.get("call_identity")) is not str
+                or type(row.get("run_id")) is not str):
+            return {}
+        first.setdefault((row["call_identity"], row["run_id"]), row)
+    return first
+
+
 def build(examples, rules: training_steps.Rules | None = None, *, role='source'):
     """Return private candidates only for proven full generated thinking."""
     rules = rules or training_steps.Rules()
@@ -2427,8 +2438,10 @@ def build(examples, rules: training_steps.Rules | None = None, *, role='source')
     coverage_reports = []
     coverage_sources = set()
     coverage_by_source = {}
+    calls = None
 
     def project_candidate(example, candidate, *, worker_proofs=None):
+        nonlocal calls
         # The shared builder calls this while this one source is in memory.
         # Global candidate deduplication and cluster assignment still run there.
         ref = candidate["source_refs"][0]
@@ -2436,8 +2449,13 @@ def build(examples, rules: training_steps.Rules | None = None, *, role='source')
         if ref_key in projected_refs:
             return
         projected_refs.add(ref_key)
-        call = next((row for row in example.get("provider_calls") or []
-                     if row.get("call_identity") == ref["call_identity"] and row.get("run_id") == ref["run_id"]), None)
+        if calls is None:
+            calls = _first_calls(example.get("provider_calls") or [])
+        if calls:
+            call = calls.get((ref["call_identity"], ref["run_id"]))
+        else:
+            call = next((row for row in example.get("provider_calls") or []
+                         if row.get("call_identity") == ref["call_identity"] and row.get("run_id") == ref["run_id"]), None)
         if call is None:
             return
         if role == 'judge' and _judge_exception(example, call, individual=True) is not None:
@@ -2507,9 +2525,10 @@ def build(examples, rules: training_steps.Rules | None = None, *, role='source')
                                           if training_coverage.uses_host_result_evidence(example.get("configuration") or {}) else {})}}]}
         record["candidate_id"] = contracts.document_hash({key: record[key] for key in
             ("format", "input", "prior_observations", "generated_thinking", "target")})
-        projected[contracts.canonical_json(ref)] = record
+        projected[ref_key] = record
 
     def sources():
+        nonlocal calls
         for example in examples:
             source = example.get("example_hash")
             if source not in coverage_sources:
@@ -2519,6 +2538,7 @@ def build(examples, rules: training_steps.Rules | None = None, *, role='source')
                     coverage_reports.append(report)
                     coverage_by_source[source] = report
             yield example
+            calls = None
             del example
 
     splits, historical = training_steps._build(sources(), rules, full_thinking_candidate=project_candidate,
@@ -2536,8 +2556,7 @@ def build(examples, rules: training_steps.Rules | None = None, *, role='source')
                     existing["source_refs"].extend(record["source_refs"])
     for split, records in records_by_split.items():
         for record in records.values():
-            record["source_refs"] = sorted({contracts.canonical_json(ref): ref for ref in record["source_refs"]}.values(),
-                                           key=contracts.canonical_json)
+            record["source_refs"] = training_steps._sorted_unique(record["source_refs"])
         output[split] = [records[key] for key in sorted(records)]
     output["analysis"] = copy.deepcopy(splits["analysis"])
     manifest = {"schema_version": SCHEMA_VERSION, "rules": historical["rules"],

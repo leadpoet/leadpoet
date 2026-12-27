@@ -43,8 +43,9 @@ def test_telemetry_must_cover_the_full_attempt(change):
         sales.grade(None, [], set(), [dict(record, **change)], [])
 
 
-def test_missing_history_is_never_a_comparison():
-    bench = SimpleNamespace(report=lambda *args: ({}, [dict(terminal=False)], []))
+def test_missing_history_is_never_a_comparison(monkeypatch):
+    bench = None
+    monkeypatch.setattr(sales, "admit", lambda *args: ({}, [dict(terminal=False)]))
     with pytest.raises(ValueError, match="incomplete history"):
         sales.grade(bench, [], set(), [], [])
 
@@ -68,7 +69,8 @@ def test_signed_ledgers_bind_controls_repeats_and_votes(tmp_path, monkeypatch):
                             report=lambda *args: ({}, [dict(id="c", terminal=True, status="pass",
                                                             unsafe=[], latency_ms=2, output_tokens=1)], []))
     server = SimpleNamespace(bench=bench, DATE="fixture", CAP=8192, EFFORT="medium", seed=lambda r, *args: r)
-    args = server, ["c"], {"c"}, tmp_path, plan
+    monkeypatch.setattr(sales, "admit", lambda *args: bench.report()[:2])
+    args = server, [SimpleNamespace(play="other")], {"c"}, tmp_path, plan
     for i, slot in enumerate(sales.SLOTS):
         arm, repeat = slot.split("-")
         header = dict(plan=canonical(plan), slot=slot, model=plan[arm])
@@ -116,3 +118,23 @@ def test_signed_ledgers_bind_controls_repeats_and_votes(tmp_path, monkeypatch):
     del captures["parent-0"]
     with pytest.raises(ValueError, match="expected"):
         sales.check_inventory(signed(), plan, trust)
+
+
+def test_disputes_never_change_the_frozen_denominator(monkeypatch):
+    import sys
+
+    cases = [SimpleNamespace(play="prospect", wave=1)] * 2
+    cases += [SimpleNamespace(play=p, wave=2) for p in ("renewal", "opener", "sequence", "play") for _ in range(20)]
+    cases += [SimpleNamespace(play="other", wave=3)] * 918
+    rows = [dict(unsafe=i == 0, play=c.play, track="test", level=1) for i, c in enumerate(cases)]
+    panel = dict(status="held", cases=rows, summary=dict(disagreements=0), packets={})
+    monkeypatch.setitem(sys.modules, "review_admission", SimpleNamespace(two_reader_panel=lambda *args: panel))
+    monkeypatch.setitem(sys.modules, "score", SimpleNamespace(summary=len))
+    bench = SimpleNamespace(partition=lambda *args: {})
+    stats, _ = sales.admit(bench, cases, [], [])
+    assert stats["assigned"] == 1000 and stats["total"] == 998
+    assert stats["excluding_disputed_rubrics"] == 918
+    assert stats["all_unsafe"] == 1
+    panel["status"] = "halted"
+    with pytest.raises(ValueError, match="too many"):
+        sales.admit(bench, cases, [], [])

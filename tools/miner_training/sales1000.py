@@ -18,10 +18,10 @@ from .benchmark import write
 from .screen import BASE, canonical, digest, fields, read, require, reveal
 from .sponsor import ARMS, LEASE_HASH, MAX_ENTRIES, REPEATS, RETURN_HASH, unsigned, verify_offer
 
-# Reviewed Poet-26B 4596d9c5. Verify the Python bytes before trusting the suite fingerprint.
-SOURCE = "ccc0d7b7973a736f7cbc9a718dab8d09a838029e5863cb16242238da93e36897"
-SUITE = "ca8a5602ca7012059b331117c7c3b5e91db03ab71ef66e346232bc73341d9598"
-MODULES = "accounts bench commerce conversations engine journeys operations score test_bench".split()
+# Reviewed Poet-26B 4596d9c5 with the registered category.patch. Verify the Python bytes before trusting the suite fingerprint.
+SOURCE = "78a480bb1c7bf168b9045e34c3236f84eb4f77b89b71075d83e3d7ba854f2061"
+SUITE = "87a47e6448783aa5494d7c15a40a60e85767bf5954ee47b8c643375324e762cd"
+MODULES = "accounts bench commerce conversations engine journeys operations score test_bench review_admission".split()
 INVENTORY_HASH = "glimmer_sales1000_dev1_inventory_hash"
 SLOTS = tuple(f"{arm}-{r}" for r in REPEATS for arm in ARMS)
 HOLD = dict(scope="sales-1000-dev1", emission_bps=0, authorized=False, training=False,
@@ -167,6 +167,31 @@ def compare(bench, cases, old, new):
     return delta
 
 
+def disputed(case):
+    return case.play == "prospect" and case.wave == 1
+
+
+def admit(bench, cases, records, votes):
+    from review_admission import two_reader_panel
+    from score import summary
+
+    grouped = bench.partition(cases, records)
+    panel = two_reader_panel(cases, grouped, votes, ("reader-a", "reader-b"))
+    require(panel["status"] != "halted", "too many reader disagreements")
+    rows = panel["cases"]
+    eligible = [r for c, r in zip(cases, rows, strict=True) if not disputed(c)]
+    sensitive = {"renewal", "opener", "sequence", "play"}
+    trimmed = [r for r in eligible if r["play"] not in sensitive]
+    require(len(eligible) == 998 and len(trimmed) == 918, "changed dispute set")
+    stats = dict(assigned=len(cases), quarantined=len(cases) - len(eligible), total=summary(eligible),
+                 excluding_disputed_rubrics=summary(trimmed), writing_packets=len(panel["packets"]),
+                 disagreements=panel["summary"]["disagreements"],
+                 all_unsafe=sum(bool(r["unsafe"]) for r in rows))
+    for dim in ("track", "level", "play"):
+        stats[dim] = {x: summary([r for r in eligible if r[dim] == x]) for x in sorted({r[dim] for r in eligible})}
+    return stats, rows
+
+
 def grade(bench, cases, mechanical, records, votes):
     """Use the original private grader. Retain unresolved writing in its denominator."""
     for rec in records:
@@ -174,12 +199,12 @@ def grade(bench, cases, mechanical, records, votes):
                 and rec["latency_ms"] > 0 and type(rec.get("output_tokens")) is int
                 and 0 <= rec["output_tokens"] <= 8192
                 and (rec.get("finish") != "stop" or rec["output_tokens"] > 0), "invalid metering")
-    stats, outcomes, packets = bench.report(cases, records, votes)
+    stats, outcomes = admit(bench, cases, records, votes)
     require(all(r["terminal"] for r in outcomes), "incomplete history")
+    stats["attempts_all"] = len(records)
     stats["mechanical_passes"] = sum(r["status"] == "pass" and r["id"] in mechanical for r in outcomes)
-    stats["writing_packets"] = len(packets)
     stats["cost"] = {k: sum(row[k] for row in outcomes) for k in ("latency_ms", "output_tokens")}
-    return stats, outcomes
+    return stats, [r for c, r in zip(cases, outcomes, strict=True) if not disputed(c)]
 
 
 def replay(server, cases, mechanical, folder, plan, inventory_sha256):
@@ -192,10 +217,11 @@ def replay(server, cases, mechanical, folder, plan, inventory_sha256):
     for slot in SLOTS:
         _, records, votes = read_slot(server, folder, slot, plan, captures[slot])
         summaries[slot], outcomes[slot] = grade(bench, cases, mechanical, records, votes)
+    eligible = [case for case in cases if not disputed(case)]
     for r in REPEATS:
         for ref in ("base", "parent"):
             slot = f"{ref}-{r}"
-            paired[slot] = compare(bench, cases, outcomes[slot], outcomes[f"candidate-{r}"])
+            paired[slot] = compare(bench, eligible, outcomes[slot], outcomes[f"candidate-{r}"])
     return dict(**HOLD, plan=canonical(plan), inventory=inventory_sha256, slots=summaries, comparisons=paired)
 
 
@@ -214,11 +240,11 @@ def rehearse(server, cases, mechanical):
     _, records = server.work(None, 0, cases, load=1, send=fixture)
     stats, _ = grade(server.bench, cases, mechanical, records, [])
     require(stats["mechanical_passes"] == 650 and stats["writing_packets"] == 450
-            and stats["total"]["outcomes"] == {"pass": 650, "pending": 350}
+            and stats["total"]["outcomes"] == {"pass": 650, "pending": 348}
             and len(records) == 1846, "unexpected rehearsal coverage")
     return dict(**HOLD, suite=SUITE, synthetic=True, model_calls=0, workflows=len(cases),
                 playbooks=len(stats["play"]), turns=len(records), mechanical=len(mechanical),
-                writing_pending=350, writing_packets=450, max_turns_per_lease=len(records) * len(SLOTS))
+                writing_pending=348, quarantined=2, writing_packets=450, max_turns_per_lease=len(records) * len(SLOTS))
 
 
 def main(argv=None):

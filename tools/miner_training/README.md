@@ -99,9 +99,17 @@ Intake writes `$ASSETS/slate.json` once. Keep the printed digest. Use a current 
 
 ### Sales 1000 development comparison
 
-This private diagnostic uses the [reviewed Poet sources](https://github.com/leadpoet/Poet-26B/tree/4596d9c5b8b8e9627c2057802da87567c7b40f74/node/sales_1000) and the Glimmer server's multi-turn loop. Keep the entire evaluator, cases, keys, votes and outputs off the miner and GPU. Only the current message history can reach a separately cleared model. The 1,000 workflows share 50 playbooks, including 650 mechanically graded workflows and 350 requiring blind review of up to 450 writing fields. They are exposed development data. Exclude them from training, reward tuning and promotion. Use new disjoint families for confirmation.
+This private diagnostic uses the [reviewed Poet sources](https://github.com/leadpoet/Poet-26B/tree/4596d9c5b8b8e9627c2057802da87567c7b40f74/node/sales_1000) and the Glimmer server's multi-turn loop. Keep the entire evaluator, cases, keys, votes and outputs off the miner and GPU. Only the current message history can reach a separately cleared model. The 1,000 workflows share 50 playbooks. The [registered correction](https://github.com/leadpoet/Poet-26B/blob/4596d9c5b8b8e9627c2057802da87567c7b40f74/results/sales-1000-dev1-2026-12-21/continuation.md) changes 18 prompts. Keep the two disputed pilot cases in cost and safety accounting and exclude them from comparisons. This leaves 650 mechanical and 348 writing workflows. Also report the 918 cases outside four disputed writing playbooks. They are exposed development data. Exclude them from training, reward tuning and promotion. Use new disjoint families for confirmation.
 
 ```sh
+# Build a private, disposable snapshot with the same correction as the original continuation.
+set -eo pipefail
+umask 077
+POET=$(mktemp -d)
+STUDY=results/sales-1000-dev1-2026-12-21
+git -C "$POET_REPO" archive 4596d9c5b8b8e9627c2057802da87567c7b40f74 \
+  node/glimmer_server.py node/sales_1000 "$STUDY/category.patch" | tar -x -C "$POET"
+git -C "$POET" apply "$STUDY/category.patch"
 python -B -m tools.miner_training.sales1000 "$POET/node" rehearse
 python -B -m tools.miner_training.sales1000 "$POET/node" plan "$ASSETS/slate.json" plan.json \
   --slate-sha256 "$SLATE_SHA" --lease "$LEASE"
@@ -112,7 +120,7 @@ The rehearsal checks every turn with in-memory test answers and makes zero model
 For separately authorized captures, keep six private slots, `base-0`, `parent-0`, `candidate-0` and the corresponding `-1` repeat. For each slot, the operator supplies two private files.
 
 - `<slot>.archive.jsonl` starts with `plan` (printed plan digest), `slot` and `model` (the arm's exact base identifier or adapter digest). Each subsequent line has `id`, `turn`, the original Glimmer server `request` object, HTTP `status`, unmodified response string `raw` and positive integer `latency_ms`. Use the frozen Glimmer server template date, seed function and local model alias. Keep full token IDs including reasoning. The evaluator derives the ledger from those exchanges and validates each request against the earlier replies. An unresolved server or transport failure holds comparison.
-- `<slot>.votes.jsonl` contains the original Poet reader records, empty before review. Bind each reader and any adjudication to the original writing packet.
+- `<slot>.votes.jsonl` contains Poet reader records with private roster aliases `reader-a` and `reader-b`, empty before review. Apply the two-reader safety veto and invitation length check. Hold missing or split decisions. The reviewed panel halts above 47 splits. Bind each reader to the original writing packet. Preserve the original identities and raw judgments independently.
 
 Retain all attempts and original blind reviews privately. Have the independent custodian verify the model, timing, lease scope, raw evidence, ledger derivation, independent readers and adjudication against the signed records. File hashes cannot establish those facts.
 

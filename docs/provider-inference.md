@@ -7,6 +7,10 @@ Once the new vault build is approved, a new model, campaign, prompt or output sc
 | OpenRouter | `leadpoet collection-register --attested-vault --spend-limit-usd 5 --inference-model '*'` | Text chat completions at `openrouter.ai/api/v1/chat/completions` | The existing subnet reservation, revocation and provider-bill checks apply. |
 | DecisionModels | `leadpoet decisionmodels-register --spend-limit-usd 5 --model '*'` | None yet. The vault validates EU decision requests for `api.decisionmodels.io/v1/systemone`, then refuses them with `decisionmodels_vault_spend_cap_required`. | Enrollments stay pending. Funding needs a measured release that enforces the miner's total and per-call charge inside the vault, plus gateway proof of payer ownership and settled call cost. |
 
+The Decision Models command shows the hotkey, model scope, EU region and your provider spending limit before asking for the key. Use a terminal and confirm only the scope you intend to sign. The wildcard `*` covers every model in that region. Enrollment stores the encrypted key and signed consent. It does not enable provider calls.
+
+If confirmation is interrupted, run `leadpoet decisionmodels-statement` with the same wallet, hotkey and gateway. Check the submission ID before signing again. A new registration creates a new ID. To revoke one submission, run `leadpoet decisionmodels-revoke --submission-id SUBMISSION_ID` and check for `revoked` with that ID.
+
 The request flow is owned by `lead_order_vault/provider_inference.py` and `VaultClient.provider_inference` in `lab_arena/lead_orders/vault_client.py`.
 
 Use a dedicated funding key with paid account-default plugins disabled, since OpenRouter can apply those settings to every request. [OpenRouter plugin defaults](https://openrouter.ai/docs/guides/features/plugins/overview)

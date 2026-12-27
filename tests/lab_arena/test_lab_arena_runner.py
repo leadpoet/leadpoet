@@ -3726,12 +3726,12 @@ def completion_recovery_clock(monkeypatch, config):
     elapsed = [0.0]
     start = config.clock().timestamp()
     config.clock = lambda: datetime.fromtimestamp(start + elapsed[0], tz=timezone.utc)
-    monkeypatch.setattr(rn.time, "monotonic", lambda: elapsed[0])
 
     def advance(delay):
         elapsed[0] += delay
 
-    monkeypatch.setattr(rn.time, "sleep", advance)
+    # Other threads sleeping on the process clock must not advance this retry budget.
+    monkeypatch.setattr(rn, "time", SimpleNamespace(monotonic=lambda: elapsed[0], sleep=advance))
     return elapsed, advance
 
 
@@ -4294,6 +4294,8 @@ def test_dependency_limit_reports_bounded_counters_without_paths(
 def test_source_cache_retains_final_payload_and_cache_footprint_limits(
     tmp_path, monkeypatch, failure,
 ):
+    from tests.lab_arena.runner_cache_fixture import allow_source_eviction
+
     payload = _source_archive_with_requirements("fixture-package==1.0.0\n")
     monkeypatch.setattr(rn, "MAX_DEPENDENCY_BYTES", 32)
 
@@ -4307,16 +4309,7 @@ def test_source_cache_retains_final_payload_and_cache_footprint_limits(
         cache_root, lambda *_args: payload, dependency_installer=install,
         max_bytes=1 if failure == "cache_footprint" else rn.DEFAULT_SOURCE_CACHE_MAX_BYTES,
     )
-    remove_cache_path = rn._remove_cache_path
-
-    def remove_as_production_root(path):
-        # Production runs as root. This unprivileged fixture must unlock its
-        # own extracted read-only directories before the same cleanup call.
-        for directory, _, _ in os.walk(path):
-            os.chmod(directory, 0o700)
-        remove_cache_path(path)
-
-    monkeypatch.setattr(rn, "_remove_cache_path", remove_as_production_root)
+    allow_source_eviction(tmp_path, monkeypatch)
     if failure == "at_payload_limit":
         with cache.acquire("run-1", "a" * 64, SOURCE_REF, "sub-fixture", len(payload)) as (_, dependencies):
             installed = dependencies / "package" / "module.py"

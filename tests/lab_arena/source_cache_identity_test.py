@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from lab_arena import runner, source_bundle
+from tests.lab_arena.runner_cache_fixture import allow_source_eviction
 from tests.lab_arena.test_lab_arena_runner import _source_archive_with_requirements
 
 
@@ -59,16 +60,7 @@ def sources(tmp_path, monkeypatch):
         installs.append(current["run"])
         (target / "installed.py").write_text(current["run"])
 
-    remove = runner._remove_cache_path
-
-    def remove_as_owner(path):
-        # Production runs as root. Unlock only this disposable fixture's
-        # read-only directories before invoking the unchanged cleanup helper.
-        for directory, _names, _files in os.walk(path):
-            os.chmod(directory, 0o700)
-        remove(path)
-
-    monkeypatch.setattr(runner, "_remove_cache_path", remove_as_owner)
+    allow_source_eviction(tmp_path, monkeypatch)
     root = tmp_path / "sources"
 
     def make(**kwargs):
@@ -81,6 +73,17 @@ def acquire(cache, payloads, run_id, ref, submission="sub-fixed"):
     return cache.acquire(
         run_id, "fixture-token", ref, submission, len(payloads[run_id])
     )
+
+
+def test_evicted_source_can_be_leased_again_on_the_same_runner(sources):
+    make, root, payloads, fetches, installs = sources
+    cache = make(max_entries=1)
+    for run in ("old", "new", "old"):
+        with acquire(cache, payloads, run, run + "/source.tar.gz", "sub-" + run) as (source, deps):
+            assert not source.stat().st_mode & 0o222 and not deps.stat().st_mode & 0o222
+            assert (deps / "installed.py").read_text() == run
+            assert list(root.iterdir()) == [source.parent]
+    assert fetches == installs == ["old", "new", "old"]
 
 
 @pytest.mark.parametrize("restart", [False, True])

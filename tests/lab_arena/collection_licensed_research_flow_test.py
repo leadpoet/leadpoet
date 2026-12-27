@@ -230,7 +230,11 @@ def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key, *, expire
             cur.execute("SELECT pg_backend_pid()")
             pid=cur.fetchone()[0]
             if expire:
-                cur.execute("UPDATE collection_provider_credit SET observed_at=clock_timestamp()-interval '14 minutes 57 seconds' WHERE key_id=%s", (reserve_key,))
+                cur.execute(
+                    "UPDATE collection_provider_credit SET observed_at=clock_timestamp()-interval '14 minutes 57 seconds' "
+                    "WHERE key_id=%s RETURNING observed_at+interval '15 minutes'", (reserve_key,)
+                )
+                expires_at, = cur.fetchone()
             else:
                 cur.execute("UPDATE collection_provider_credit SET key_room=0 WHERE key_id=%s", (reserve_key,))
         work=workers.submit(apply,p,activation)
@@ -240,13 +244,25 @@ def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key, *, expire
             while time.monotonic()<until:
                 # The observer transaction can predate the new activation backend.
                 c.execute("SELECT pg_stat_clear_snapshot()")
-                c.execute("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid)))",(pid,))
-                if c.fetchone()[0]: break
+                c.execute("SELECT query_start FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))", (pid,))
+                blocked = c.fetchone()
+                if blocked:
+                    break
                 time.sleep(.02)
             else:
                 pytest.fail("activation did not wait for a concurrent balance change")
-        if expire:
-            time.sleep(3.1)  # The witnessed observation expires while its provider row is locked.
+            if expire:
+                # Prove the credit was fresh at admission and expired under the
+                # lock. Elapsed time in Python cannot establish PostgreSQL time.
+                assert blocked[0] < expires_at
+                until = time.monotonic() + 10
+                while time.monotonic() < until:
+                    c.execute("SELECT clock_timestamp() >= %s", (expires_at,))
+                    if c.fetchone()[0]:
+                        break
+                    time.sleep(.05)
+                else:
+                    pytest.fail("provider credit did not expire while activation was blocked")
         changing.commit()
         with pytest.raises(Exception,match="usable 700, required 1000"):
             work.result(timeout=8)

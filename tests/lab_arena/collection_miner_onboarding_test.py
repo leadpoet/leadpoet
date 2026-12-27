@@ -79,10 +79,15 @@ def test_standing_terms_cannot_report_an_offer_for_a_different_scope(command, wr
     assert not output.out and "do not match" in output.err
 
 
-@pytest.mark.parametrize("terminal", [True, False])
-def test_standing_consent_explains_work_availability_before_signing(terminal, monkeypatch, capsys):
-    offer = intake.terms("live", intake.POOL_SCOPE, reward_rate_bps=13000)
-    args = miner_cli.build_parser().parse_args(["collection-register", "--spend-limit-usd", "1.23"])
+@pytest.mark.parametrize(("terminal", "options", "scope"), [
+    (False, [], None),
+    (True, [], None),
+    (True, ["--inference-model", "*"], "all eligible models (*)"),
+    (True, ["--inference-model", "vendor/model-1"], "vendor/model-1"),
+])
+def test_standing_consent_explains_work_availability_before_signing(terminal, options, scope, monkeypatch, capsys):
+    offer = intake.terms("live", intake.POOL_SCOPE, reward_rate_bps=13700)
+    args = miner_cli.build_parser().parse_args(["collection-register", "--spend-limit-usd", "1.23", *options])
     session = SimpleNamespace(
         get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: offer),
         post=lambda *a, **kw: pytest.fail("submitted a grant"),
@@ -93,12 +98,53 @@ def test_standing_consent_explains_work_availability_before_signing(terminal, mo
         assert terminal
         message = capsys.readouterr().err
         assert offer["terms"] in message and "$1.23" in message
+        assert "1.37x actual settled generator charges for each authorized, verified complete run." in message
+        assert "when each run is authorized" in message
+        assert ("OpenRouter model consent" in message) is bool(scope)
+        if scope:
+            assert scope in message and "global" in message and "sales_sandbox" in message
+            assert "cannot be increased" in message
         assert "cannot predict whether or when this key will receive work" in message
         return "no"
 
     monkeypatch.setattr("builtins.input", decline)
     assert collection_cli.run(args, lambda _: pytest.fail("opened the wallet"), session=session) == 2
     assert ("Enrollment cancelled" if terminal else "--accept-terms") in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("model", ["", "name:online", "issuer/model\nforged", "\x1b[2J", "openrouter/auto", "acme/search"])
+def test_invalid_model_scope_never_reaches_consent_or_key_entry(model, monkeypatch, capsys):
+    args = miner_cli.build_parser().parse_args([
+        "collection-register", "--spend-limit-usd", "1", "--inference-model", model,
+    ])
+    offer = intake.terms("live", intake.POOL_SCOPE, reward_rate_bps=13000)
+    session = SimpleNamespace(
+        get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: offer),
+        post=lambda *a, **kw: pytest.fail("posted a grant"),
+    )
+    monkeypatch.setattr(collection_cli.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("asked for consent"))
+    monkeypatch.setattr(collection_cli, "read_masked_credential", lambda _: pytest.fail("asked for a key"))
+    assert collection_cli.run(args, lambda _: pytest.fail("opened the wallet"), session=session) == 2
+    output = capsys.readouterr()
+    assert not output.out and "--inference-model" in output.err
+    assert "forged" not in output.err and "\x1b" not in output.err
+
+
+def test_replacement_reviews_the_new_grant_without_inheriting_optional_consent(monkeypatch, capsys):
+    args = miner_cli.build_parser().parse_args(["collection-topup", "--spend-limit-usd", "0.000123"])
+    terms = intake.terms("live", intake.POOL_SCOPE, reward_rate_bps=13000)
+    session = SimpleNamespace(get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: terms))
+    monkeypatch.setattr(collection_cli.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+
+    def decline(prompt):
+        review = capsys.readouterr().err
+        assert "$0.000123" in review and "does not carry over optional OpenRouter model consent" in review
+        return "no"
+
+    monkeypatch.setattr("builtins.input", decline)
+    assert collection_cli.run(args, lambda _: pytest.fail("opened wallet"), session=session) == 2
+    assert "Enrollment cancelled" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("interactive", [True, False])

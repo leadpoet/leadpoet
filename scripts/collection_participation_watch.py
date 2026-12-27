@@ -413,6 +413,20 @@ def capacity_snapshot(db, selected, reserve):
     return report
 
 
+def queue_reserve(observed):
+    """Use one observation for all supply alerts. A failed preview is not gross inventory."""
+    reserve = observed.get("reserve")
+    if reserve is None or {"reserve", "dispatch", "capacity"}.intersection(observed.get("read_errors", {})):
+        return None
+    capacity = observed.get("capacity") or {}
+    if "preview_slots" in capacity:
+        return dict(reserve, unissued=capacity["preview_slots"])
+    if observed.get("dispatch", {}).get("preview_batches") == 0:
+        return dict(reserve, unissued=0)
+    # Legacy observations without a preview or read error only have a gross count.
+    return reserve
+
+
 def reserve_short(runway):
     """No approved window left, or what remains covers under a day at the last 30 minutes of starts."""
     if not runway["windows"]:
@@ -438,18 +452,12 @@ def runway_projection(data, previous, now):
         if (isinstance(sample, list) and len(sample) == 2 and isinstance(sample[0], str)
                 and type(sample[1]) is int and datetime.fromisoformat(sample[0]).timestamp() >= cutoff):
             history.append(sample)
-    reserve = data.get("reserve")
+    reserve = queue_reserve(data)
     if reserve is None:
-        # An unread reserve keeps the last stage, like the other last-read signals.
+        # Preserve the last complete projection without mixing ticks.
         return dict(previous or {"stage": "unknown"}, history=history, stale=True)
     capacity = data.get("capacity") if "preview_slots" in (data.get("capacity") or {}) else None
-    if capacity is not None:
-        startable = capacity["preview_slots"]
-    elif data.get("dispatch", {}).get("preview_batches") == 0:
-        startable = 0  # Workers filter out every batch; nothing registered can start.
-    else:
-        # Older saved snapshots used "ready" for the gross unissued count.
-        startable = reserve.get("unissued", reserve.get("ready", 0))
+    startable = reserve.get("unissued", reserve.get("ready", 0))
     supply = reserve["draws"] + startable
     if not history or now.timestamp() - datetime.fromisoformat(history[-1][0]).timestamp() >= RUNWAY_SAMPLE_MINUTES * 60:
         history.append([now.isoformat(), reserve["starts_30m"]])
@@ -594,6 +602,11 @@ def daily_targets(env, db, weights, previous):
 
 def preview_idle(data, prior, now):
     capacity = data.get("capacity") or {}
+    if queue_reserve(data) is None:
+        # A known start ends a stall. An unread interval cannot establish a new one.
+        if prior.get("alert") and not data.get("reserve", {}).get("starts_30m"):
+            return dict(prior, stale=True)
+        return {}
     if (not capacity.get("fundable") or not capacity.get("preview_slots")
             or data.get("reserve", {}).get("starts_30m") != 0):
         return {}
@@ -638,13 +651,9 @@ def notices(data, *, observed=None):
     days = data.get("daily_targets")
     if days and days["previous_microusd"] > 0 and 2 * days["target_microusd"] <= days["previous_microusd"]:
         signals[TARGET_DROP] = days["utc_day"]
-    if "reserve" in data:
-        supply = data["reserve"]
-        if "capacity" in observed:
-            supply = dict(supply, unissued=observed["capacity"]["preview_slots"])
-        elif observed.get("dispatch", {}).get("preview_batches") == 0:
-            supply = dict(supply, unissued=0)
-        signals[RESERVE_ALERT] = reserve_short(supply)
+    if "reserve" in observed:
+        # A gross upper bound can still prove a shortage, never a recovery.
+        signals[RESERVE_ALERT] = reserve_short(queue_reserve(observed) or observed["reserve"])
     if "funding" in data:
         signals[FUNDING_ALERT] = funding_concentrated(data["funding"])
     signals["private export indexes awaiting successful backup"] = data.get("snapshot_archives", {}).get("errors")
@@ -755,6 +764,8 @@ def _capacity_detail(directory, data, now):
     details = {"observed_at": now, "panel_routes": data.pop("panel_routes", None),
                "capacity": capacity}
     if capacity is not None:
+        if type(capacity.get("preview_slots")) is not int or capacity["preview_slots"] < 0:
+            raise ValueError("invalid preview slot count")
         summary = {k: v for k, v in capacity.items() if k not in ("hour", "inventory", "held_failures")}
         summary["hour"] = {k: sum(row[k] for row in capacity["hour"]) for k in (
             "accepted", "receipted", "failed", "rejected", "expired", "outstanding", "http429",
@@ -771,6 +782,16 @@ def save(directory, data):
     directory.mkdir(mode=0o700, exist_ok=True)
     path = directory / "status.json"
     previous = json.loads(path.read_text()) if path.exists() else {}
+    now = datetime.now(timezone.utc)
+    data = dict(data, observed_at=now.isoformat())
+    # Publish the detailed evidence before any signal relies on its summary.
+    try:
+        _capacity_detail(directory, data, data["observed_at"])
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        data.pop("capacity", None)
+        data.pop("panel_routes", None)
+        data.pop("panel_route_gaps", None)
+        data.setdefault("read_errors", {})["capacity"] = type(exc).__name__
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
@@ -789,15 +810,22 @@ def save(directory, data):
     if skipped_index:
         last_read["research_exports"] = previous_observations.get("research_exports")
     current = notices({name: value for name, value in last_read.items() if value is not None}, observed=data)
+    previous_signals = previous.get("signals", {})
+    if queue_reserve(data) is None and previous_signals.get(RESERVE_ALERT):
+        current[RESERVE_ALERT] = True
+    for source in ("dispatch", "capacity"):
+        signal_name = source + " read unavailable"
+        if source not in data and (source in data.get("read_errors", {}) or previous_signals.get(signal_name)):
+            current[signal_name] = 1
     try:
-        data["preview_idle"] = preview_idle(data, previous.get("preview_idle", {}), datetime.now(timezone.utc))
+        data["preview_idle"] = preview_idle(data, previous.get("preview_idle", {}), now)
         if data["preview_idle"].get("alert"):
             current[PREVIEW_IDLE] = True
     except (TypeError, ValueError, AttributeError) as exc:
         data.setdefault("read_errors", {})["preview_idle"] = type(exc).__name__
         current["preview idle read unavailable"] = True
     try:
-        data["runway"] = runway_projection(data, previous.get("runway"), datetime.now(timezone.utc))
+        data["runway"] = runway_projection(data, previous.get("runway"), now)
     except Exception as exc:
         # Never let the advisory projection stop the status write; restart its history.
         data.setdefault("read_errors", {})["runway"] = type(exc).__name__
@@ -810,24 +838,17 @@ def save(directory, data):
     for name in last_read:
         if name not in data:
             current[name + " read unavailable"] = 1
-    previous_signals = previous.get("signals", {})
     if skipped_index and previous_signals.get("research_exports read unavailable"):
         current["research_exports read unavailable"] = 1
     differences = sorted(k for k in current.keys() | previous_signals.keys() if current.get(k) != previous_signals.get(k))
-    now = datetime.now(timezone.utc).isoformat()
     event = previous.get("event")
-    if differences or not previous:
-        event = {"number": (event or {}).get("number", 0) + 1, "at": now,
+    changed = bool(differences) or not previous
+    if changed:
+        event = {"number": (event or {}).get("number", 0) + 1, "at": data["observed_at"],
                  "changes": {key: current.get(key, 0) for key in differences}}
+    _write_snapshot(path, dict(data, last_read=last_read, signals=current, event=event))
+    if changed:
         print(json.dumps(event), flush=True)
-    result = dict(data, observed_at=now, last_read=last_read, signals=current, event=event)
-    try:
-        _capacity_detail(directory, result, now)
-    except (OSError, KeyError, TypeError, ValueError) as exc:
-        result.pop("capacity", None)
-        result.pop("panel_routes", None)
-        result.setdefault("read_errors", {})["capacity"] = type(exc).__name__
-    _write_snapshot(path, result)
 
 
 def export_window(state_directory, db, env, previous, window, max_groups):
@@ -999,7 +1020,9 @@ def main():
             data["funding"] = funding_snapshot(db)
     except Exception as exc:
         data["read_errors"]["funding"] = type(exc).__name__
-    if db is not None:
+    if db is None:
+        data["read_errors"].update(dispatch="StoreUnavailable", capacity="StoreUnavailable")
+    else:
         try:
             from scripts.run_locked_collection import _pack_selection
             selection = _pack_selection(db)

@@ -156,6 +156,12 @@ remaining supply separately from this stage and from existing jobs in flight.
 An empty preview with no approved refill
 needs a workload decision. Neither alert changes authorization or pay.
 
+When a reserve, dispatch or capacity read fails, the watch marks the last
+complete forecast stale. Without one it reports `unknown`. Gross inventory
+can prove a shortage during an outage, but cannot clear one. A confirmed
+start ends an idle alert. Missing observations never count toward a new
+15-minute idle warning.
+
 The private watch identifies the latest paid quote when verified aggregate ALPHA
 falls below 95% of its reference amount. It compares integer RAO before USD
 conversion. This warning does not change payment, eligibility or job admission.

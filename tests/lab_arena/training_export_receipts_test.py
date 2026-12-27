@@ -49,6 +49,30 @@ def save(values, payload):
     return snapshot
 
 
+def test_snapshot_read_uses_bounded_chunks_and_keeps_decoded_limit(monkeypatch):
+    import gzip
+
+    values, payload = values_with_receipts()
+    expected = save(values, payload)
+    original = gzip.GzipFile.read
+
+    def checked_read(stream, size=-1):
+        assert 0 < size <= 64 * 1024
+        return original(stream, size)
+
+    args = values["objects"], "execute:1", "execute", 1, CLAIM_HASH
+    compressed = values["objects"].get_bounded(
+        training_observations.object_ref("execute:1", 1, CLAIM_HASH), training_observations.MAX_COMPRESSED_BYTES)
+    size = len(gzip.decompress(compressed))
+    monkeypatch.setattr(gzip.GzipFile, "read", checked_read)
+    assert training_observations.read_snapshot(*args) == expected
+    monkeypatch.setattr(training_observations, "MAX_OBJECT_BYTES", size)
+    assert training_observations.read_snapshot(*args) == expected
+    monkeypatch.setattr(training_observations, "MAX_OBJECT_BYTES", size - 1)
+    with pytest.raises(training_observations.ObservationError, match="^size_limit$"):
+        training_observations.read_snapshot(*args)
+
+
 def test_receipts_join_to_exact_ledger_bytes_and_agent_report_without_body_duplication():
     values, payload = values_with_receipts()
     snapshot = save(values, payload)

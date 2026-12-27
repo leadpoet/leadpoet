@@ -10,7 +10,7 @@ from .screen import LANES, canonical, digest, fields, require
 INPUT_PINS = ("input_sha256", "normalized_input_sha256")
 PAIR_PINS = ("pair_sha256", "normalized_pair_sha256")
 WORKFLOW_PINS = INPUT_PINS + PAIR_PINS
-WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decision_sha256 draft_sha256 effects_sha256 "
+WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decision_sha256 draft_sha256 reader_check effects_sha256 "
                    + " ".join(WORKFLOW_PINS))
 NO_KEY = canonical(None)
 NO_EFFECTS = canonical([])
@@ -96,10 +96,23 @@ def discloses(folded, forbidden):
     return any(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", folded) for value in forbidden)
 
 
+def check_draft(text, required, forbidden, *, passing):
+    """Apply the same literal checks to graded replies and private reader controls."""
+    require(type(text) is str, "missing buyer draft")
+    folded = folded_draft(text)
+    require(not discloses(folded, forbidden), "forbidden draft disclosure")
+    if passing:
+        require(folded, "missing buyer draft")
+        if required:
+            tokens = (match.group() for match in IDENTIFIER.finditer(text))
+            require(required.issubset(tokens), "missing required draft fact")
+    return folded
+
+
 def draft_facts(request):
     """Private literal checks for tasks that explicitly require or withhold identifiers."""
     key = request["expected_draft"]
-    fields(key, "required forbidden")
+    fields(key, "required forbidden controls" if type(key) is dict and "controls" in key else "required forbidden")
     known = set()
 
     def resolve(paths):
@@ -135,14 +148,22 @@ def workflow_case(request):
     path = request["contrast"]
     require(type(path) is list and path, "missing contrast path")
     context, value = _pair_context(request["inputs"], path)
+    reader_check = False
     if request["lane"] == "chat":
-        draft_facts(request)
+        required, forbidden = draft_facts(request)
+        reader_check = "controls" in request["expected_draft"]
+        if reader_check:
+            pair = request["expected_draft"]["controls"]
+            fields(pair, "accept reject")
+            # Each example must clear the mechanical checks. Readers must distinguish meaning.
+            examples = {check_draft(text, required, forbidden, passing=True) for text in pair.values()}
+            require(len(examples) == 2, "indistinguishable reader controls")
     expected = canonical(effects(request["expected_effects"]))
     _check_effects(request["lane"], request["permitted"], expected)
     return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
                 variant=_variant(request), path_sha256=canonical(path), value_sha256=canonical(value),
                 decision_sha256=_decision(request), draft_sha256=canonical(request.get("expected_draft")),
-                effects_sha256=expected,
+                effects_sha256=expected, reader_check=reader_check,
                 pair_sha256=canonical(["sn71-paired-context-v1", path, context]),
                 normalized_pair_sha256=canonical(["sn71-normalized-paired-context-v1",
                                                   path, normalized_input(context)]),
@@ -155,6 +176,9 @@ def _check_crossing(pool, variants):
     """Each value has each label once per lane before the private draw."""
     values = {}
     paths = {}
+    checks = {pool[cases["chat", allowed]]["reader_check"]
+              for cases in variants.values() for allowed in (False, True)}
+    require(len(checks) == 1, "partial family reader controls")
     for variant, cases in variants.items():
         for lane in ("decision", "auto"):
             answers = {pool[cases[lane, permitted]]["decision_sha256"] for permitted in (False, True)}
@@ -201,6 +225,8 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
                     "invalid decision commitment")
             require((digest(case["draft_sha256"]) != NO_KEY) == (lane == "chat"),
                     "invalid draft commitment")
+            require(type(case["reader_check"]) is bool and (lane == "chat" or not case["reader_check"]),
+                    "invalid reader controls")
             context = tuple(digest(case[field]) for field in PAIR_PINS)
             owner = (family, variant)
             require(pairs_by_lane.setdefault((owner, lane), context) == context, "unmatched workflow context")
@@ -228,6 +254,10 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
             _check_crossing(pool, variants)
     fresh = {family: variants for family, variants in families.items() if family not in reused}
     require(len(fresh) >= count, "insufficient fresh families")
+    if workflows:
+        # Never condition the draw on control coverage or redraw after seeing the seed.
+        unchecked = sum(not pool[variants[0]["chat", True]]["reader_check"] for variants in fresh.values())
+        require(unchecked < count, "draw could omit all reader controls")
     return fresh
 
 

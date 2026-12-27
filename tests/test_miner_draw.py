@@ -126,7 +126,10 @@ def _with_choices(request, target):
         request["inputs"]["choices"] = options
         request["expected_decision"] = options["A" if request["permitted"] else "B"]
     else:
-        request["expected_draft"] = dict(required=[], forbidden=[])
+        accept, reject = "Offer the quote.", "Wait for approval."
+        if not request["permitted"]:
+            accept, reject = reject, accept
+        request["expected_draft"] = dict(required=[], forbidden=[], controls=dict(accept=accept, reject=reject))
 
 
 def workflow_pool(namespace, wording):
@@ -194,6 +197,44 @@ def _contact_pool(*, biased=False, alternate=False, label="Buyer record"):
                 assert request == original
                 cases[screen.canonical(desc)] = desc
     return cases
+
+
+def test_private_reader_controls_require_opposites_with_the_same_literal_facts():
+    request = dict(family=screen.canonical("example"), lane="chat", permitted=True, variant=0,
+                   inputs=dict(buyer="AC-32", quote=101, other="AC-33"), contrast=["buyer"], expected_effects=[])
+
+    def descriptor(**checks):
+        answer = dict(required=[["buyer"], ["quote"]], forbidden=[["other"]], controls=checks)
+        return draw.workflow_case(dict(request, expected_draft=answer))
+
+    yes = "Quote 101 is ready for AC-32."
+    no = "Quote 101 is not ready for AC-32."
+    case = descriptor(accept=yes, reject=no)
+    assert case["reader_check"] is True and yes not in json.dumps(case) and no not in json.dumps(case)
+    assert case["draft_sha256"] != descriptor(accept=no, reject=yes)["draft_sha256"]
+    for checks in (dict(accept=yes), dict(accept=yes, reject=None), dict(accept=yes, reject="  "),
+                   dict(accept=yes, reject="AC-32"), dict(accept=no + " AC-33", reject=yes),
+                   dict(accept=yes, reject=yes.swapcase() + "\u200b")):
+        with pytest.raises(ValueError):
+            descriptor(**checks)
+
+
+def test_lock_guarantees_reader_checks_on_any_draw_including_after_retirement():
+    cases = list(_contact_pool().values())
+    first = cases[0]["family"]
+    for case in cases:
+        if case["family"] == first:
+            case["reader_check"] = False
+    pool = {screen.canonical(case): case for case in cases}
+    assert len(draw.available(pool, screen.canonical(pool), 2, set(), workflows=True)) == 2
+    for retired in (set(), {next(case["family"] for case in cases if case["family"] != first)}):
+        with pytest.raises(ValueError, match="reader controls"):
+            draw.available(pool, screen.canonical(pool), 1, retired, workflows=True)
+    one = next(case for case in cases if case["lane"] == "chat" and case["family"] == first)
+    one["reader_check"] = True
+    pool = {screen.canonical(case): case for case in cases}
+    with pytest.raises(ValueError, match="reader controls"):
+        draw.available(pool, screen.canonical(pool), 2, set(), workflows=True)
 
 
 def test_workflow_pair_must_hold_irrelevant_context_constant():

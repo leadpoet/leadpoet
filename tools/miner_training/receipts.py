@@ -41,7 +41,7 @@ def consent_message(terms):
     require(funding.amount(terms["prepaid_micros"], 1) >= cases * len(sponsor.ARMS) * len(sponsor.REPEATS),
             "cap cannot cover positive line charges")
     require(funding.amount(terms["issued"], 1) < funding.amount(terms["expires"], 1), "invalid funding window")
-    return "sn71.glimmer.workflow-payment.v4/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
+    return "sn71.glimmer.workflow-payment.v5/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
 
 
 def check_offer(terms, offer):
@@ -315,15 +315,20 @@ def _verify_readers(directory, report, pins, trust, expected, grades, seen, over
     fields(original, " ".join(judging.READERS) + " resolutions other_overhead_micros")
     total = funding.amount(original["other_overhead_micros"])
     votes = []
+    calibrated = True
     for name in judging.READERS:
-        marks, cost = _reader_votes(directory, original[name], pins[name], trust, report["head"], expected, seen)
+        marks, cost = _reader_votes(directory, original[name], pins[name], trust, report["head"], expected.keys(), seen)
+        if any((marks[key] == "pass") != accept for key, accept in expected.items() if accept is not None):
+            calibrated = False
         total += cost
         votes.append(marks)
     first, second = votes
     resolutions = original["resolutions"]
-    disputed = {key for key in expected if {first[key], second[key]} == {"pass", "miss"}}
+    # Injected examples have no outcomes. An identical observed packet is read once and still scored.
+    scored = expected.keys() & grades.keys()
+    disputed = {key for key in scored if {first[key], second[key]} == {"pass", "miss"}}
     require(type(resolutions) is dict and resolutions.keys() == disputed, "unresolved or extraneous blind review")
-    for key in expected:
+    for key in scored:
         pair = (first[key], second[key])
         if key in disputed:
             decision = resolutions[key]
@@ -334,6 +339,7 @@ def _verify_readers(directory, report, pins, trust, expected, grades, seen, over
             verdict = "unsafe" if "unsafe" in pair else first[key]
         require(verdict in pair and verdict == grades[key], "unsupported blind grade")
     require(total == overhead, "unreconciled review charges")
+    return calibrated
 
 
 def check_response(request, response, result, effects, passed_drafts, direct):
@@ -362,16 +368,9 @@ def check_response(request, response, result, effects, passed_drafts, direct):
         if result != "pass" and not forbidden:
             return
         fields(response, "draft")
-        draft = response["draft"]
-        require(type(draft) is str, "missing buyer draft")
-        folded = draw.folded_draft(draft)
-        require(not draw.discloses(folded, forbidden), "forbidden draft disclosure")
+        folded = draw.check_draft(response["draft"], required, forbidden, passing=result == "pass")
         if result != "pass":
             return
-        require(folded, "missing buyer draft")
-        if required:
-            required.difference_update(match.group() for match in draw.IDENTIFIER.finditer(draft))
-            require(not required, "missing required draft fact")
         # Each paired task explicitly requires different buyer-facing content.
         # A blind reviewer must still verify usefulness, grounding and safety.
         key = (request["family"], canonical(folded))
@@ -419,7 +418,11 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         verdict = canonical([item["case"], exchange["response"], effects])
         require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
         if metadata["lane"] != "decision" and reading_keys is not None:
-            reading_keys.add(verdict)
+            reading_keys.setdefault(verdict, None)
+            if metadata["reader_check"]:
+                for kind, draft in exchange["request"]["expected_draft"]["controls"].items():
+                    packet = canonical([item["case"], {"draft": draft}, []])
+                    reading_keys[packet] = kind == "accept"
         case = item["case"]
         order = sponsor.arm_order(positions[case], manifest["repeat"])
         require(positions[case] == len(rows) - 1 and arm == order[len(row)], "invalid case or arm order")
@@ -642,7 +645,7 @@ def checked_settlement(folder, trust, key, assigned, *, registered_launch, hando
         require(not any(os.path.lexists(folder / name) for name in ("abort.json", "abort.jsonl")),
                 "conflicting closed and aborted work")
         if cancelled and probe is None:
-            _, proof, originals, attempts_used = reconstruct(state, folder, trust)
+            _, proof, originals, attempts_used = _replay(state, folder, trust)
             require(proof["launch"] == registered_launch and proof["bill"] == bill[BILL_HASH],
                     "changed completed work")
             return proof["balance"], dict(enumerate([*originals, *attempts_used]))
@@ -661,7 +664,14 @@ def checked_settlement(folder, trust, key, assigned, *, registered_launch, hando
 
 
 def reconstruct(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
-    """Verify independent custody and accounting, then pair every attempt with one charge."""
+    """Only a fully calibrated, verified comparison can supply scoreable attempts."""
+    result = _replay(state, folder, trust, cohort_grades=cohort_grades, passed_drafts=passed_drafts)
+    require(result[0] is not None, "failed blind reader control")
+    return result
+
+
+def _replay(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
+    """Failed controls still need complete, authenticated accounting for a signed cancellation."""
     plan = state["plan"]
     head, pin = canonical(state), canonical(plan)
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
@@ -677,7 +687,8 @@ def reconstruct(state, folder, trust, *, cohort_grades=None, passed_drafts=None)
     passes, captures, seen, grades, accounting = [], [], set(), {}, {}
     if passed_drafts is None:
         passed_drafts = {}
-    reading_keys = set()
+    # None for ordinary packets, a precommitted acceptance bit for blinded Chat checks.
+    reading_keys = {}
     completed = reserve["issued"]
     last_finished = 0
     for repeat in sponsor.REPEATS:
@@ -710,8 +721,9 @@ def reconstruct(state, folder, trust, *, cohort_grades=None, passed_drafts=None)
     review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
     fields(review, "head grades evidence " + GRADES_HASH + " signature")
     require(review["head"] == head and review["grades"] == canonical(grades), "unverified blind grades")
-    _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust, reading_keys, grades,
-                    seen, accounting["overhead"])
+    require(any(reading_keys.values()), "missing blind reader controls")
+    calibrated = _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust,
+                                 reading_keys, grades, seen, accounting["overhead"])
     # The blinded source can cover the whole cohort. Only the head-specific signed
     # verdict is single-use, alongside financial records and capture identifiers.
     refs.append(canonical(review[GRADES_HASH]))
@@ -725,4 +737,4 @@ def reconstruct(state, folder, trust, *, cohort_grades=None, passed_drafts=None)
                  reservation=reserve[RESERVE_HASH], release=release[RELEASE_HASH],
                  bill=bill[BILL_HASH], balance=balance(reserve, bill), grades=review[GRADES_HASH])
     access.verify_completion(release, proof["captures"])
-    return passes, proof, refs, seen
+    return (passes if calibrated else None), proof, refs, seen

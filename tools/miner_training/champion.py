@@ -17,7 +17,7 @@ from .benchmark import write
 from .intake import _json, check_assets
 from .screen import BASE, canonical, digest, fields, read, require, reveal, validate_plan
 
-RULES = "sn71.glimmer.single-champion.v4"
+RULES = "sn71.glimmer.single-champion.v5"
 ROUND_HASH = "glimmer_champion_round_hash"
 REVIEW_HASH = "glimmer_champion_review_hash"
 STOP_HASH = "glimmer_champion_stop_hash"

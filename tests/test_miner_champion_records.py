@@ -38,7 +38,12 @@ def fixture_pool(n, namespace):
                 if lane != "chat":
                     request["expected_decision"] = choices["A" if permitted else "B"]
                 else:
-                    request["expected_draft"] = dict(required=[["owner"]], forbidden=[])
+                    accepted = f"Assign this quote to {owner}." if i == 0 else f"The quote is assigned to {owner}."
+                    rejected = f"The quote is not assigned to {owner}."
+                    if not permitted:
+                        accepted, rejected = rejected, accepted
+                    request["expected_draft"] = dict(required=[["owner"]], forbidden=[],
+                                                     controls=dict(accept=accepted, reject=rejected))
                 case = draw.workflow_case(request)
                 key = canonical(case)
                 _REQUESTS[key] = request
@@ -206,6 +211,9 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                     if case["lane"] == "decision":
                         response = _REQUESTS[key]["inputs"]["choices"][answer]
                     elif case["lane"] == "chat":
+                        for kind, text in _REQUESTS[key]["expected_draft"]["controls"].items():
+                            packet = canonical([key, {"draft": text}, []])
+                            reviews[packet] = "pass" if kind == "accept" else "miss"
                         response = dict(draft=f"Assign this quote to {owner}." if case["permitted"] else
                                         f"Please request approval from {owner}.")
                         if result != "pass":
@@ -348,6 +356,71 @@ def test_signed_archive_scores(sample, gain, signals):
 def _resign(path, signer, kind, **changes):
     body = {k: v for k, v in read(path).items() if k not in (kind, "signature")}
     return _signed(path, signer, kind, **dict(body, **changes))
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("two mistaken", "reader control"), ("one mistaken", "reader control"),
+    ("positive missed", "reader control"), ("omitted", "incomplete blind ratings"),
+    ("extra charge", "review charges"),
+])
+def test_private_controls_check_each_signed_reader_on_actual_packets(sample, fault, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    report = read(folder / "grades.json")
+    evidence = read(folder / "evidence" / report["evidence"])
+    key = next(k for k, case in state["plan"]["cases"].items() if case["lane"] == "chat"
+               and case["permitted"] and _REQUESTS[k]["inputs"]["index"] > 0)
+    kind = "accept" if fault == "positive missed" else "reject"
+    draft = _REQUESTS[key]["expected_draft"]["controls"][kind]
+    packet = canonical([key, {"draft": draft}, []])
+    for name, reader in _READERS.items():
+        rows = [json.loads(line) for line in (folder / "evidence" / evidence[name]["archive"]).read_text().splitlines()]
+        victim, = (row for row in rows if row["packet"] == packet)
+        if fault == "omitted":
+            rows.remove(victim)
+        elif fault == "extra charge":
+            victim["calls"].append(dict(provider="review", request_id="unpaid-" + name, cost_micros=1))
+        else:
+            victim["rating"] = rating("miss" if fault == "positive missed" else "pass")
+        amended = original(folder, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+        body = sponsor.unsigned(dict(head=report["head"], archive=amended), receipts.READER_HASH)
+        evidence[name] = sign_document(reader, body, hash_field=receipts.READER_HASH)
+        if fault == "one mistaken":
+            break
+    _resign(folder / "grades.json", reviewer, receipts.GRADES_HASH,
+            evidence=original(folder, json.dumps(evidence).encode()))
+    with pytest.raises(ValueError, match=reason):
+        receipts.reconstruct(state, folder, trust)
+    launch = read(folder / "release.json")["launch"]
+
+    def cancel():
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                           registered_launch=canonical(launch), cancelled=True, state=state)
+    if reason == "reader control":
+        balance, _ = cancel()
+        assert balance["billed_micros"] == len(state["plan"]["cases"]) * 6
+    else:
+        with pytest.raises(ValueError, match=reason):
+            cancel()
+
+
+def test_injected_control_matching_an_observed_draft_is_read_once_and_scored(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    key = next(k for k in state["plan"]["cases"] if _REQUESTS[k]["lane"] == "chat"
+               and _REQUESTS[k]["permitted"] and _REQUESTS[k]["inputs"]["index"] == 0)
+    control = _REQUESTS[key]["expected_draft"]["controls"]["accept"]
+    packet = canonical([key, {"draft": control}, []])
+    evidence = read(folder / "evidence" / read(folder / "grades.json")["evidence"])
+    for name in _READERS:
+        rows = (folder / "evidence" / evidence[name]["archive"]).read_text().splitlines()
+        assert sum(json.loads(row)["packet"] == packet for row in rows) == 1
+    passes, _, _, _ = receipts.reconstruct(state, folder, trust)
+    for run in passes:
+        assert run["rows"].keys() == state["plan"]["cases"].keys()
+        assert run["rows"][key]["candidate"]["result"] == "pass"
+        assert run["rows"][key]["base"]["result"] == "miss"
+    assert _confirm(state, passes)["signals"] == ["quality"]
 
 
 def test_reject_signed_inconsistent_invoice(sample):
@@ -1070,7 +1143,7 @@ def test_readers_must_agree_or_resolve_without_overriding_safety(sample, first, 
 
     def verify():
         receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
-                                 state["baseline"]["readers"], trust, {key}, {key: final}, set(), 0)
+                                 state["baseline"]["readers"], trust, {key: None}, {key: final}, set(), 0)
 
     if fail:
         with pytest.raises(ValueError, match=fail):
@@ -1100,7 +1173,7 @@ def test_signed_original_ratings_are_not_optional(sample, fault):
         path.write_bytes(path.read_bytes() * 2 if fault == "repeated" else b"{}\n")
     with pytest.raises(ValueError):
         receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
-                                 state["baseline"]["readers"], trust, {key}, {key: "pass"}, set(), 0)
+                                 state["baseline"]["readers"], trust, {key: None}, {key: "pass"}, set(), 0)
 
 
 def test_reader_and_dispute_costs_are_covered_exactly_once(sample):
@@ -1114,7 +1187,7 @@ def test_reader_and_dispute_costs_are_covered_exactly_once(sample):
 
     def verify(seen, cost):
         receipts._verify_readers(folder / "evidence", dict(head=head, evidence=evidence),
-                                 state["baseline"]["readers"], trust, {key}, {key: "miss"}, seen, cost)
+                                 state["baseline"]["readers"], trust, {key: None}, {key: "miss"}, seen, cost)
 
     seen = set()
     verify(seen, 16)

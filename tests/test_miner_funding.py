@@ -90,9 +90,12 @@ def funded(tmp_path, monkeypatch, sample):
             transfer = original(f"{selected[f.FUND_HASH]}/{batch}/{name}/transfer") if remaining else None
             refund = signed(dict(reservation=selected[f.FUND_HASH], payer_id=selected["consent"]["terms"]["payer_id"],
                                  deposit=deposit["deposit"], refunded_micros=remaining, transfer=transfer), f.REFUND_HASH)
+            calls = [dict(provider="fixture", request_id=deposit["deposit"], cost_micros=billed,
+                          receipt=original(f"{deposit['deposit']}/receipt"))]
+            manifest = dict(deposit=deposit["deposit"], calls=calls if status != "unused" else [])
             lines[name] = dict(refund=original(json.dumps(refund)),
                                invoice=original(f"{selected[f.FUND_HASH]}/{batch}/{name}/invoice"),
-                               attempts=original(f"{selected[f.FUND_HASH]}/{batch}/{name}/attempts"),
+                               attempts=original(json.dumps(manifest)),
                                account=deposit["account"], billed_micros=billed, status=status)
         return signed(dict(funding=selected[f.FUND_HASH], batch=batch, archive=canonical(["archive", batch]),
                            lines=lines), f.BILL_HASH, key)
@@ -413,3 +416,31 @@ def test_full_use_requires_zero_refund_without_a_transfer(funded):
     with pytest.raises(ValueError, match="unexpected refund transfer"):
         close(x, resign_bill(x, bill), batch, judge_cost=cost)
     close(x, x.statement(batch, judge_cost=cost), batch, judge_cost=cost)
+
+
+@pytest.mark.parametrize("fault", ["rebilled", "amount", "opaque", "missing_original", "deposit", "repeated"])
+def test_nonjudge_bills_must_reconcile_each_attempt(funded, fault):
+    x = funded
+    reserve(x)
+    batch = canonical("batch")
+    f.queue_once(x.grant, batch)
+    bill = x.statement(batch)
+    line = bill["lines"]["adjudication"]
+    call = dict(provider="openrouter.ai", request_id="already-read", cost_micros=line["billed_micros"],
+                receipt=x.original("attempt receipt"))
+    manifest = dict(deposit=x.grant["funding"]["adjudication"]["deposit"], calls=[call])
+    if fault == "rebilled":
+        with f.journal() as db:
+            f.consume(db, canonical("earlier comparison"), [f.invocation_id("openrouter", "already-read")])
+    elif fault == "amount":
+        call["cost_micros"] += 1
+    elif fault == "missing_original":
+        call["receipt"] = canonical("missing")
+    elif fault == "deposit":
+        manifest["deposit"] = x.grant["funding"]["buyers"]["deposit"]
+    elif fault == "repeated":
+        manifest["calls"].append(dict(call, cost_micros=0, receipt=x.original("second receipt")))
+    line["attempts"] = x.original("opaque" if fault == "opaque" else json.dumps(manifest))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        close(x, resign_bill(x, bill), batch)
+    assert close(x, x.statement(batch), batch)["refunded_micros"] > 0

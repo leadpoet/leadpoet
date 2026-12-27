@@ -210,6 +210,24 @@ def refund_evidence(directory, trust, ref, *, reservation, payer_id, deposit, re
     return refs
 
 
+def _service_calls(directory, line, deposit):
+    """Reconcile allocated invoice amounts and keep one ledger across services."""
+    manifest = _json(evidence(directory, line["attempts"]))
+    fields(manifest, "deposit calls")
+    calls = manifest["calls"]
+    require(manifest["deposit"] == deposit and type(calls) is list, "wrong attempt manifest")
+    require(line["status"] == "failed" or bool(calls) == (line["status"] == "complete"),
+            "inconsistent service status")
+    refs, total = [], 0
+    for call in calls:
+        fields(call, "provider request_id cost_micros receipt")
+        evidence(directory, call["receipt"])
+        refs.extend((invocation_id(call["provider"], call["request_id"]), call["receipt"]))
+        total += amount(call["cost_micros"])
+    require(total == line["billed_micros"], "attempt charges do not match invoice")
+    return refs
+
+
 def verify_bill(grant, statement, directory, trust, batch, judge_cost, references):
     """Final itemized bill. Missing, uncertain or over-cap lines stay held."""
     fields(statement, "funding batch archive lines " + BILL_HASH + " signature")
@@ -232,12 +250,13 @@ def verify_bill(grant, statement, directory, trust, batch, judge_cost, reference
                 (line["status"] != "unused" or billed == 0), "unresolved charge")
         require(line["account"] == deposit["account"] and billed <= deposit["prepaid_micros"],
                 "wrong account or excess charge")
-        if name == JUDGE:
-            require(billed == judge_cost, "judge invoice mismatch")
         evidence(directory, line["invoice"])
-        # A charge may exist even when grading never started. The verifier
-        # binds the private attempt manifest separately from the invoice.
-        evidence(directory, line["attempts"])
+        if name == JUDGE:
+            # The original judge archive is reconciled call by call in evaluation.exchanges.
+            require(billed == judge_cost, "judge invoice mismatch")
+            evidence(directory, line["attempts"])
+        else:
+            receipts.extend(_service_calls(directory, line, deposit["deposit"]))
         receipts.extend((line["invoice"], line["attempts"]))
         receipts.extend(refund_evidence(
             directory, trust, line["refund"], reservation=key, payer_id=grant["consent"]["terms"]["payer_id"],

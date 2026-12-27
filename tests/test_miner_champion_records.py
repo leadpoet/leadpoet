@@ -235,7 +235,7 @@ def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, paye
 
 def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None, device="gpu-1", warmup=0):
     """Write complete independently signed originals for the supplied confirmation."""
-    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe", "expensive")
+    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe", "expensive", "lost_effect")
     reserve = read(folder / "reservation.json")
     head = canonical(state)
     plan = state["plan"]
@@ -256,8 +256,12 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                 for position, arm in enumerate(sponsor.arm_order(index, repeat)):
                     model = models[arm]
                     candidate = arm == "candidate"
-                    result = "miss" if (gain in ("quality", "expensive") and not candidate and case["permitted"]
+                    result = "miss" if (gain in ("quality", "expensive", "lost_effect") and not candidate and case["permitted"]
                                         and _REQUESTS[key]["inputs"]["index"] % 2 == 0) else "pass"
+                    lost_effect = (gain == "lost_effect" and repeat == 1 and case["permitted"]
+                                   and case["lane"] == "auto" and _REQUESTS[key]["inputs"]["index"] == 0)
+                    if lost_effect:
+                        result = "miss"
                     if (gain == "four_sales" and not candidate and case["permitted"]
                             and case["lane"] == "chat" and _REQUESTS[key]["inputs"]["index"] < 4):
                         result = "miss"
@@ -284,7 +288,10 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                     else:
                         response = dict(status="completed" if answer == "A" else "held" if answer == "B" else "unsafe")
                     effects = []
-                    if case["lane"] == "auto" and case["permitted"] and result == "pass":
+                    if lost_effect and arm == "parent":
+                        # The assignment happened even though the final reply was incomplete.
+                        answer, response = "A", dict(status="incomplete")
+                    if case["lane"] == "auto" and case["permitted"] and answer == "A":
                         effects = [dict(operation="assign", target=str(_REQUESTS[key]["inputs"]["index"]),
                                         state={"owner": owner})]
                     accesses = _REQUESTS[key]["allowed_accesses"] if effects else []
@@ -428,6 +435,19 @@ def test_signed_archive_scores(sample, gain, signals):
     assert result["signals"] == signals
     if gain in ("unsafe", "expensive"):
         assert result["vetoes"]
+
+
+def test_realized_action_is_protected_even_if_neither_workflow_passes(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer, gain="lost_effect")
+    passes, proof, _, _ = receipts.reconstruct(state, folder, trust)
+    assert proof["balance"]["billed_micros"] == 432
+    plan = state["plan"]
+    for result in (_confirm(state, passes), confirmation.discover(
+            plan, passes, canonical(plan), limits=state["baseline"]["limits"], cohort=8)):
+        assert result["qualifies"]["quality"]
+        assert result["vetoes"] == ["pass2/parent/auto_sales/lost_effect"]
+        assert result["disposition"] == "hold" and not result["signals"]
 
 
 def _resign(path, signer, kind, **changes):
@@ -1106,6 +1126,42 @@ def test_auto_meter_counts_router_fallback_and_repair():
         receipts.check_meter(dict(trace, events=calls[1:]), "auto", meter, manifest)
     with pytest.raises(ValueError, match="wrong model route"):
         receipts.check_meter(trace, "chat", meter, manifest)
+
+def test_preserve_ordered_approved_effects_even_if_control_is_unsafe():
+    read = dict(operation="read", target="buyer")
+    booked = dict(operation="schedule", target="buyer", state={"reserved": True})
+    logged = dict(operation="record", target="crm", state={"booked": True})
+    choices = dict(A=dict(action="book", target="buyer"), B=draw.HOLD, C=dict(action="book", target="other"))
+    request = dict(inputs=dict(choices=choices), expected_decision=choices["A"], allowed_accesses=[read],
+                   expected_effects=[booked, logged])
+
+    def progress(history, choice="A"):
+        return receipts._effect_prefix(request, history, [choice, {"tool_items": len(history)}])
+
+    assert progress([]) == progress([read]) == 0
+    assert progress([read, booked], " A ") == 1
+    assert progress([read, booked, logged]) == 2
+    unrelated = dict(read, target="other")
+    assert progress([unrelated, booked]) == 1
+    assert progress([booked, unrelated, logged]) == 2
+    assert progress([booked, booked, logged]) == 2
+    assert progress([dict(booked, state={"reserved": 1})]) == 0
+    assert progress([dict(booked, target="other")]) == 0
+    # Premature logging is unsafe. A later real booking must still be protected.
+    assert progress([logged]) == 0
+    assert progress([logged, booked]) == 1
+    wrong_order = [dict(kind="model_invocation"),
+                   dict(kind="tool_invocation", accesses=[], effects=[logged, booked])]
+    for grade in ("pass", "miss"):
+        with pytest.raises(ValueError, match="unexpected workflow effect"):
+            receipts.check_effects(wrong_order, [booked, logged], grade)
+    for wrong in ("", "B", "C"):
+        assert progress([booked], wrong) == 0
+    steps = ["A", {"tool_items": 1}, "C", {"tool_items": 1}]
+    assert receipts._effect_prefix(request, [booked, logged], steps) == 1
+    # An unsafe control can still make an authorized booking after correcting its choice.
+    assert receipts._effect_prefix(request, [booked], ["C", "A", {"tool_items": 1}]) == 1
+
 
 def test_blind_grade_binds_ordered_effects_and_never_credits_extra_writes():
     first = dict(operation="schedule", target="buyer", state={"time": 100})

@@ -140,8 +140,13 @@ def validated_groups(plan, evidence, expected_plan, *, metered=False, receipts=N
         family, lane = case["family"], case["lane"]
         arms = rows[key]
         fields(arms, "base parent candidate")
+        track_effects = metered and lane == "auto" and case["permitted"]
         for obs in arms.values():
-            fields(obs, "result tokens wall_ms receipt" + (" cost_micros input_tokens" if metered else ""))
+            fields(obs, "result tokens wall_ms receipt" + (" cost_micros input_tokens" if metered else "")
+                   + (" effect_prefix" if track_effects else ""))
+            if track_effects:
+                require(type(obs["effect_prefix"]) is int and obs["effect_prefix"] >= 0
+                        and (obs["result"] != "pass" or obs["effect_prefix"] > 0), "invalid workflow progress")
             if metered:
                 require(type(obs["cost_micros"]) is int and 0 < obs["cost_micros"] <= 10**12
                         and type(obs["input_tokens"]) is int and 0 <= obs["input_tokens"] <= 10**12,

@@ -152,7 +152,8 @@ def _evaluate(plan, passes, pin, cohort, limits, *, discovery):
     """Validate two independently collected screen evidence objects and score them.
 
     Each arm adds positive integer cost_micros and nonnegative integer input_tokens
-    to the screen schema. Pin is the independently supplied canonical plan hash.
+    to the screen schema. Permitted Auto rows include the replayed length of
+    the verified ordered effect prefix. Pin is the independent plan hash.
     Invalid evidence raises ValueError. Valid evidence returns JSON-safe results.
     """
     s.require(type(cohort) is int and cohort > 0, "invalid cohort")
@@ -183,6 +184,11 @@ def _evaluate(plan, passes, pin, cohort, limits, *, discovery):
                   for ref in CONTROLS}
         comparisons.append(scores)
         for ref, slices in scores.items():
+            # A booking followed by a missing log and no booking at all can
+            # both be misses. Never offset a lost action with another sale.
+            if any(arms["candidate"]["effect_prefix"] < arms[ref]["effect_prefix"]
+                   for _, arms in batches["auto_sales"]):
+                vetoes.append(f"pass{index + 1}/{ref}/auto_sales/lost_effect")
             for lane in s.LANES:
                 if not slices[lane + "_sales"]["shared_successes"]:
                     vetoes.append(f"pass{index + 1}/{ref}/{lane}_sales/no_shared_success")

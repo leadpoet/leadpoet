@@ -1,11 +1,10 @@
 """Restart capture and operator pause retain natural-expiry receipt semantics."""
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-import threading
 
 import pytest
 
+from tests.postgres_migration_harness import run_behind_lock
 from tests.lab_arena import abandoned_host_recovery412_postgres_test as recovery
 from tests.lab_arena import restart_expired_zero_call394_postgres_test as guard
 from tests.lab_arena import score_host_retry398_postgres_test as identity
@@ -146,23 +145,11 @@ def test_capture_and_early_recovery_share_claim_control_lock(database,migrated,w
             with owner.cursor() as cur:
                 cur.execute('SELECT public.lab_arena_expire_leases(%s)',(recovery.prior.ROUND,))
                 assert cur.fetchone()[0]['expired']==1
-        started=threading.Event()
-        def losing_call():
-            with psycopg.connect(**dsn) as loser:
-                started.set()
-                return recovery._expire(loser) if winner=='capture' else guard._acquire(loser,generation)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future=pool.submit(losing_call)
-            assert started.wait(2)
-            with psycopg.connect(**dsn) as observer:
-                for _ in range(100):
-                    with observer.cursor() as cur:
-                        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT public.lab_arena_%'")
-                        if cur.fetchone()[0]: break
-                    threading.Event().wait(.01)
-                else: pytest.fail('capture/recovery race never reached DB lock')
-            owner.commit()
-            answer=future.result(timeout=5)
+
+        def contender(loser):
+            return recovery._expire(loser) if winner == 'capture' else guard._acquire(loser, generation)
+
+        answer = run_behind_lock(database, owner, contender)
         if winner=='capture':
             assert answer['expired']==0
             with owner.cursor() as cur:

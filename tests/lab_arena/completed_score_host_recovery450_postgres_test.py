@@ -4,10 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
-import threading
 
 import pytest
 
+from tests.postgres_migration_harness import run_behind_lock
 from tests.lab_arena import settled_execute_host_recovery442_postgres_test as prior
 
 ROOT = Path(__file__).parents[2]
@@ -273,26 +273,12 @@ def test_unpriced_recovery_fences_queued_paid_work(database, migrated, winner):
             assert prior._dispatch(owner, lease, prior.SECOND_CALL, commit=False)['status'] == 'dispatched'
         else:
             assert prior._expire(owner, commit=False)['expired'] == 1
-        started = threading.Event()
-        def losing_call():
-            with psycopg.connect(**dsn) as conn:
-                started.set()
-                return (prior._expire(conn) if winner != 'recovery'
-                        else prior._reserve(conn, lease, prior.SECOND_CALL))
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(losing_call)
-            assert started.wait(2)
-            with psycopg.connect(**dsn) as observer:
-                for _ in range(100):
-                    with observer.cursor() as cur:
-                        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT public.lab_arena_%'")
-                        if cur.fetchone()[0]:
-                            break
-                    threading.Event().wait(.01)
-                else:
-                    pytest.fail('completed-response recovery did not reach the DB lock')
-            owner.commit()
-            answer = future.result(timeout=5)
+
+        def contender(conn):
+            return (prior._expire(conn) if winner != 'recovery'
+                    else prior._reserve(conn, lease, prior.SECOND_CALL))
+
+        answer = run_behind_lock(database, owner, contender)
         if winner == 'recovery':
             assert answer['status'] == 'stale'
             assert prior._dispatch(owner, lease, prior.SECOND_CALL)['status'] == 'stale'

@@ -1,5 +1,7 @@
 """Shared disposable PostgreSQL fixture for migration contract tests."""
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import os
 import shutil
 import socket
@@ -11,6 +13,37 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 DOCKER = shutil.which("docker")
+
+
+def wait_until_blocked(observer, waiter, blocker):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        with observer.cursor() as c:
+            c.execute('SELECT %s=ANY(pg_blocking_pids(%s))', (blocker, waiter))
+            if c.fetchone()[0]:
+                return
+        time.sleep(.01)
+    pytest.fail('expected transaction lock was not observed')
+
+
+def run_behind_lock(database, owner, operation):
+    """Commit only after this exact competing backend waits on the owner."""
+    driver, dsn = database
+    with closing(driver.connect(**dsn)) as waiter, waiter:
+        waiter_pid = waiter.get_backend_pid()
+        with waiter.cursor() as cursor:
+            cursor.execute("SET LOCAL statement_timeout = '5s'")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(operation, waiter)
+            try:
+                wait_until_blocked(owner, waiter_pid, owner.get_backend_pid())
+                owner.commit()
+            except BaseException:
+                # The executor joins the waiter on exit. Release the lock first.
+                owner.rollback()
+                raise
+            return pending.result(timeout=5)
+
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:

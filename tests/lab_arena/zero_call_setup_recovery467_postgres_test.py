@@ -1,15 +1,14 @@
 """Recorded cold-image setup faults release only authenticated zero-call leases."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import threading
 import uuid
 
 import pytest
 
+from tests.postgres_migration_harness import run_behind_lock
 from tests.lab_arena import owner_overdue_lease_expiry463_postgres_test as deployed
 from tests.lab_arena import abandoned_host_recovery412_postgres_test as recovery
 
@@ -215,25 +214,11 @@ def test_setup_recovery_and_provider_reservation_keep_existing_lock_fence(databa
             with owner.cursor() as cur:
                 cur.execute('SELECT public.lab_arena_expire_leases(%s)', (recovery.prior.ROUND,))
                 assert cur.fetchone()[0]['expired'] == 1
-        started = threading.Event()
-        def contender():
-            with psycopg.connect(**dsn) as other:
-                started.set()
-                return recovery._expire(other) if winner == 'provider' else recovery._reserve(other, lease)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(contender)
-            assert started.wait(2)
-            with psycopg.connect(**dsn) as observer:
-                for _ in range(100):
-                    with observer.cursor() as cur:
-                        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT public.lab_arena_%'")
-                        if cur.fetchone()[0]:
-                            break
-                    threading.Event().wait(.01)
-                else:
-                    pytest.fail('provider/recovery race did not reach the database lock')
-            owner.commit()
-            result = future.result(timeout=5)
+
+        def contender(other):
+            return recovery._expire(other) if winner == 'provider' else recovery._reserve(other, lease)
+
+        result = run_behind_lock(database, owner, contender)
         assert result['expired'] == 0 if winner == 'provider' else result['status'] == 'stale'
     finally:
         owner.close()

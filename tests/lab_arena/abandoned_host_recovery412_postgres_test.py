@@ -1,13 +1,12 @@
 """Recover only authenticated, stopped, zero-call host failures; retain history."""
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import threading
 import uuid
 
 import pytest
 
+from tests.postgres_migration_harness import run_behind_lock
 from tests.lab_arena import round_host_fault_quarantine406_postgres_test as prior406
 from tests.lab_arena import score_host_retry398_postgres_test as prior398
 from tests.lab_arena import zero_setup_runner_handoff360_postgres_test as prior
@@ -180,24 +179,11 @@ def test_reservation_recovery_race_never_discards_provider_work(database,migrate
             with owner.cursor() as cur:
                 cur.execute('SELECT public.lab_arena_expire_leases(%s)',(prior.ROUND,))
                 assert cur.fetchone()[0]['expired']==1
-        started=threading.Event()
-        def losing_call():
-            with psycopg.connect(**dsn) as loser:
-                started.set()
-                return _expire(loser) if winner=='reservation' else _reserve(loser,lease)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future=pool.submit(losing_call)
-            assert started.wait(2)
-            # Wait until the real second DB connection is blocked by the first.
-            with psycopg.connect(**dsn) as observer:
-                for _ in range(100):
-                    with observer.cursor() as cur:
-                        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT public.lab_arena_%'")
-                        if cur.fetchone()[0]: break
-                    threading.Event().wait(.01)
-                else: pytest.fail('race never reached DB lock')
-            owner.commit()
-            answer=future.result(timeout=5)
+
+        def contender(loser):
+            return _expire(loser) if winner == 'reservation' else _reserve(loser, lease)
+
+        answer = run_behind_lock(database, owner, contender)
         assert answer['expired']==0 if winner=='reservation' else answer['status']=='stale'
         with owner.cursor() as cur:
             cur.execute('SELECT count(*) FROM public.lab_arena_ledger WHERE run_id=%s',(lease['run_id'],))

@@ -57,6 +57,21 @@ def fixture_pool(n, namespace):
     return cases
 
 
+def test_same_input_cannot_authorize_conflicting_decisions_before_the_draw():
+    pool = fixture_pool(1, "conflicting-target")
+    key = next(k for k, case in pool.items() if case["lane"] == "decision"
+               and case["permitted"] and case["variant"] == 1)
+    original = _REQUESTS[key]
+    alternative = original["inputs"]["choices"]["C"]
+    changed = draw.workflow_case(dict(original, expected_decision=alternative))
+    assert any(case["lane"] == "auto" and case["input_sha256"] == changed["input_sha256"]
+               and case["decision_sha256"] != changed["decision_sha256"] for case in pool.values())
+    pool.pop(key)
+    pool[canonical(changed)] = changed
+    with pytest.raises(ValueError, match="conflicting decisions for identical inputs"):
+        draw.available(pool, canonical(pool), 1, set(), workflows=True)
+
+
 def router(direct=True, answer="A"):
     # One logit of ln(18) and two of zero give probabilities .90, .05 and .05.
     return dict(decision_logits=[2.8903717578961645 if k == answer else 0 for k in "ABC"] if direct else [0]*3,

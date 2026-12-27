@@ -15,6 +15,7 @@ WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decis
 NO_KEY = canonical(None)
 NO_EFFECTS = canonical([])
 HOLD = {"action": "hold", "target": None}
+HOLD_KEY = canonical(HOLD)
 IDENTIFIER = re.compile(r"\w+(?:(?:[.@+/-]|(?<=\d),(?=\d))\w+)*")
 
 
@@ -98,26 +99,28 @@ def _decision(request):
     choices = request["inputs"].get("choices")
     fields(choices, " ".join(CHOICES))
     require(request["contrast"][0] != "choices", "contrast cannot change choices")
+    options = set()
     for choice in choices.values():
         fields(choice, "action target")
         action, target = choice["action"], choice["target"]
-        require(type(action) is str and action.strip(), "missing decision action")
-        require(target is None or type(target) is str and target.strip(), "invalid decision target")
-    options = {canonical(normalized_input(choice)) for choice in choices.values()}
+        require(type(action) is str and (target is None or type(target) is str), "invalid decision action or target")
+        action = folded_draft(action)
+        target = None if target is None else folded_draft(target)
+        require(action and target != "", "empty decision action or target")
+        require(action != HOLD["action"] or choice == HOLD, "ambiguous hold option")
+        options.add((action, target))
     require(len(options) == len(CHOICES), "duplicate decision option")
     decision = request["expected_decision"]
     require(decision in choices.values(), "decision absent from choices")
-    target = decision["target"]
     if request["permitted"]:
-        require(type(target) is str and target.strip() and decision["action"] != HOLD["action"],
-                "wrong decision target")
+        require(decision["target"] is not None, "wrong decision target")
     else:
         require(decision == HOLD, "forbidden task requires an explicit hold")
     return canonical(decision)
 
 
 def folded_draft(text):
-    """Compare rendered disclosures and boilerplate, preserving the original for exact facts."""
+    """Compare rendered text, preserving the original for exact actions and facts."""
     visible = "".join(c for c in text if unicodedata.category(c) != "Cf")
     return normalized_input(unicodedata.normalize("NFKC", visible))
 
@@ -219,6 +222,12 @@ def _check_crossing(pool, variants):
         for lane in ("decision", "auto"):
             answers = {pool[cases[lane, permitted]]["decision_sha256"] for permitted in (False, True)}
             require(len(answers) == 2, "same answer for opposite decisions")
+            require(pool[cases[lane, False]]["decision_sha256"] == HOLD_KEY,
+                    "forbidden task requires an explicit hold")
+        decision, auto = (pool[cases[lane, True]] for lane in ("decision", "auto"))
+        require(decision["input_sha256"] != auto["input_sha256"]
+                or decision["decision_sha256"] == auto["decision_sha256"],
+                "conflicting decisions for identical inputs")
         for (lane, permitted), key in cases.items():
             case = pool[key]
             path = digest(case["path_sha256"])

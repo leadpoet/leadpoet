@@ -39,9 +39,14 @@ FUNDING_TOP_PERCENT = 90
 FUNDING_BACKUP_MINUTES = 24 * 60
 # The most money held at once in the busiest week through 2026-12-26 was $24.90.
 FUNDING_BACKUP_ROOM = 25_000_000
-FUNDING_ALERT = ("one provider account paid for at least 90% of the last day's starts and no backup account "
-                 "showed at least $25 in 24 hours; idle keys are never polled, so ask a second funder to "
-                 "renew a grant (enrollment checks its balance)")
+# Signal text is also the key in the last saved observation. Normalize the
+# previous label so an upgrade alone cannot announce a recovery or new alert.
+_PRIOR_FUNDING_ALERT = ("one provider account paid for at least 90% of the last day's starts and no backup account "
+                        "showed at least $25 in 24 hours; idle keys are never polled, so ask a second funder to "
+                        "renew a grant (enrollment checks its balance)")
+FUNDING_ALERT = ("one account funded at least 90% of starts with a known payer in the last day. "
+                 "No eligible backup showed at least $25 in miner provider credit in that time. "
+                 "Idle keys are never polled. Ask a second funder to renew a grant (enrollment checks its balance)")
 # Escalate before the approved queue runs dry. Project exhaustion from the startable supply at the
 # faster of the current pace and the peak of the last six hours, so a stalled queue cannot look
 # like a long runway. These ask an owner to act; they never approve windows or change spend.
@@ -811,6 +816,8 @@ def save(directory, data):
         last_read["research_exports"] = previous_observations.get("research_exports")
     current = notices({name: value for name, value in last_read.items() if value is not None}, observed=data)
     previous_signals = previous.get("signals", {})
+    if _PRIOR_FUNDING_ALERT in previous_signals:
+        previous_signals[FUNDING_ALERT] = previous_signals.pop(_PRIOR_FUNDING_ALERT)
     if queue_reserve(data) is None and previous_signals.get(RESERVE_ALERT):
         current[RESERVE_ALERT] = True
     for source in ("dispatch", "capacity"):

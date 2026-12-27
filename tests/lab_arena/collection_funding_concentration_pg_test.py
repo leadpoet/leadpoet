@@ -179,3 +179,87 @@ def test_backup_reading_ages_and_ineligible_grants_do_not_count(funding):
     # With the main payer gone, the ranked claim reaches the backup this report counted.
     revoke(p, top[0])
     assert _claim(p, token, SONNET)["registration_id"] == backup[0]
+
+
+def test_one_small_recent_read_does_not_hide_another_ready_backup(funding):
+    p = funding
+    top = fund(p, 3, "top-wallet", 20_000_000)
+    starts(p, top, 100)
+    room = watch.FUNDING_BACKUP_ROOM
+    horizon = watch.FUNDING_BACKUP_MINUTES
+    good = fund(p, 4, "backup-wallet", room)
+    read(p, good[1], room, minutes_ago=10)
+    assert not watch.funding_concentrated(report(p))
+
+    small = fund(p, 5, "small-wallet", room - 1)
+    old = report(p)
+    assert old["backup_accounts"] == 2 and watch.funding_concentrated(old)
+    install(p, 1267)
+    install(p, 1267)
+    expected = dict(old, backup_room_microusd=room, backup_verified_minutes=10)
+    assert report(p) == expected
+    assert watch.FUNDING_ALERT not in watch.notices({"funding": expected})
+    for role in ("anon", "authenticated", "service_role", "arena_queue_priority"):
+        assert not p.sql("select has_function_privilege(%s,%s,'execute')", (role, FUNCTION), owner=True)
+    assert not p.sql("select has_schema_privilege('lab_arena_owner','public','create')", owner=True)
+
+    # Never combine new timestamps and old balances, even across keys of the same account.
+    read(p, good[1], room * 2, minutes_ago=horizon + 1)
+    assert report(p) == old
+    read(p, good[1], room, minutes_ago=horizon)
+    assert report(p) == dict(expected, backup_verified_minutes=horizon)
+    sibling = fund(p, 6, "backup-wallet", room - 2)
+    assert report(p) == old
+    read(p, sibling[1], room * 2)
+    assert not watch.funding_concentrated(report(p))
+    # The most recent account reading is shared across keys. Resolve ties
+    # exactly like collection_provider_rooms_v1, then check the other backup.
+    first, second = sorted([sibling[1], good[1]])
+    p.sql("""update collection_provider_credit
+                set observed_at=statement_timestamp()-interval '2 minutes 30 seconds',
+                    checked_at=statement_timestamp()-interval '2 minutes 30 seconds',
+                    account_room=case when key_id=%s then %s else %s end
+              where key_id in (%s,%s)""", (first, room - 2, room * 2, first, second), owner=True)
+    assert report(p) == old
+    read(p, first, room * 2)
+    assert not watch.funding_concentrated(report(p))
+    # If no balance is current the operator still needs the newest stale observation.
+    for key in (sibling[1], good[1]):
+        read(p, key, room * 2, minutes_ago=horizon + 60)
+    read(p, small[1], room - 1, minutes_ago=horizon + 2)
+    assert report(p) == dict(old, backup_verified_minutes=horizon + 2)
+    read(p, small[1], room - 1)
+    read(p, sibling[1], room * 2)
+    revoke(p, sibling[0])
+    revoke(p, good[0])
+    assert report(p) == dict(old, backup_accounts=1)
+    assert watch.funding_concentrated(report(p))
+    revoke(p, small[0])
+    assert report(p)["backup_accounts"] == 0
+
+
+def test_warning_names_the_actual_denominator_and_survives_the_label_update(tmp_path):
+    from scripts.collection_watch_desktop import deliver
+
+    # 90% of the attributed starts, only 45% of all starts.
+    observed = dict(IDLE, starts_24h=1000, unattributed_24h=500, top_starts_24h=450, accounts_24h=2)
+    sent = []
+    path = tmp_path / "status.json"
+    watch.save(tmp_path, {"funding": IDLE})
+    watch.save(tmp_path, {"funding": observed})
+    snapshot = json.loads(path.read_text())
+    assert snapshot["signals"][watch.FUNDING_ALERT]
+    deliver(tmp_path / "desktop", lambda: snapshot, sent.append)
+    assert len(sent) == 1 and "starts with a known payer" in sent[0]
+    # A changed description alone must not clear or resend an active warning.
+    legacy = ("one provider account paid for at least 90% of the last day's starts and no backup account "
+              "showed at least $25 in 24 hours; idle keys are never polled, so ask a second funder to "
+              "renew a grant (enrollment checks its balance)")
+    snapshot["signals"][legacy] = snapshot["signals"].pop(watch.FUNDING_ALERT)
+    path.write_text(json.dumps(snapshot))
+    watch.save(tmp_path, {"funding": observed})
+    same = json.loads(path.read_text())
+    assert legacy not in same["signals"] and same["signals"][watch.FUNDING_ALERT]
+    assert same["event"] == snapshot["event"]
+    deliver(tmp_path / "desktop", lambda: same, sent.append)
+    assert len(sent) == 1

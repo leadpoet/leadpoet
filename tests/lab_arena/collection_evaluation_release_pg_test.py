@@ -114,6 +114,50 @@ def test_ranked_original_canary_and_release_windows(ranked_pool):
     assert resumed["measured"] == 11 and resumed["eligible_slots"] == list(range(28, 40, 2))
 
 
+def test_capacity_reports_both_failed_probes_and_unsettled_charges(ranked_pool):
+    p = ranked_pool
+    for version in (865, 866, 907, 980, 1134):
+        install(p, version)
+    token = "sha256:" + "9" * 64
+    for model, label in ((SONNET, "first"), (OPUS, "second")):
+        _settle_original(p, _claim(p, token, model), token, label)
+
+    def fail(job):
+        assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    for _ in range(3):
+        fail(_claim(p, token, SONNET))
+    elapse_cooldown(p, BATCH, SONNET)
+    fail(_claim(p, token, SONNET))
+    assert state(p, BATCH, SONNET)["reason"] == "probe_failed_review"
+    sibling = _claim(p, token, OPUS)
+    assert p.reserve(sibling, token, "eval-0", 80) == "reserved"
+    fail(sibling)
+    assert state(p, BATCH, OPUS)["reason"] == "unsettled_charge"
+
+    def observed():
+        return p.sql("SELECT public.collection_capacity_v1()")
+
+    before = observed()
+    assert [r["model"] for r in before["held_failures"] if r["batch_id"] == BATCH] == [SONNET]
+    quote = p.rpc("reward_quotes", 206)
+    install(p, 1266)
+    install(p, 1266)
+    after = observed()
+    assert after["inventory"] == before["inventory"]
+    assert after["hour"] == before["hour"]
+    assert p.rpc("reward_quotes", 206) == quote
+    for role in ("anon", "authenticated", "service_role"):
+        assert not p.sql("SELECT has_function_privilege(%s,'public.collection_capacity_v1()','execute')", (role,))
+    held = {r["model"]: r for r in after["held_failures"] if r["batch_id"] == BATCH}
+    assert set(held) == {SONNET, OPUS}
+    assert held[SONNET] in before["held_failures"]
+    assert held[SONNET]["failed_attempts"] == 4 and held[SONNET]["unresolved_calls"] == 0
+    assert held[OPUS] == dict(batch_id=BATCH, model=OPUS, failed_attempts=1, dispatched_calls=0,
+                             unresolved_calls=1, reserved_microusd=80, billed_microusd=0)
+    assert _claim(p, token, SONNET) is None and _claim(p, token, OPUS) is None
+
+
 def test_icp_isolated_errors_cooldown_one_funded_probe_and_sibling(ranked_pool):
     p = ranked_pool
     install(p, 865)

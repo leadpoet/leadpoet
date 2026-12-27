@@ -715,8 +715,8 @@ def test_capacity_reconciles_overlaps_holds_and_worker_filters_without_retries(t
                                pending("billing", 69, 0, 0, "unsettled_charge"),
                                pending(live, 50, 20, 4)],
                     hour=[dict(batch_id=live, accepted=5, failed=1)],
-                    held_failures=[dict(batch_id=b, model="x", unresolved_calls=int(b == "sonnet"))
-                                   for b in ("kimi", "small", "sonnet")])
+                    held_failures=[dict(batch_id=b, model="x", unresolved_calls=count)
+                                   for b, count in (("kimi", 0), ("small", 0), ("sonnet", 1), ("billing", 5))])
 
     reserve = dict(starts_30m=50, draws=1, windows=1, unissued=5000)
     db = SimpleNamespace(rpc=rpc)
@@ -738,7 +738,8 @@ def test_capacity_reconciles_overlaps_holds_and_worker_filters_without_retries(t
     assert detail["observed_at"] == saved["observed_at"]
     assert detail["capacity"]["inventory"] == observed["inventory"]
     assert "inventory" not in saved["capacity"]
-    assert saved["capacity"]["held_unresolved_calls"] == 1
+    assert saved["capacity"]["held_unresolved_calls"] == 6
+    assert "held_failures" not in saved["capacity"]
     assert saved["signals"][watch.RESERVE_ALERT]
 
 

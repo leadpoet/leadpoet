@@ -22,7 +22,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol
 
-from lab_arena import signing
+from lab_arena import operations, signing
 from lab_arena.store import ArenaStoreError
 from lab_arena.contracts import canonical_json
 from lab_arena.lead_orders import keys as lead_keys
@@ -426,8 +426,15 @@ class LeadOrderService:
             raise LeadOrderServiceError(422, "finish_invalid")
         if delivered > int(view["leads_requested"]):
             raise LeadOrderServiceError(422, "leads_delivered_invalid")
-        if status == "delivered" and (not isinstance(url, str) or not url.startswith("https://") or len(url) > 2048):
-            raise LeadOrderServiceError(422, "delivery_url_invalid")
+        if status == "delivered":
+            # Finishing settles the order. Check the destination before the
+            # write, preserving the private link (including signed queries).
+            try:
+                operations.validate_https_url(url, max_length=2048)
+            except operations.OperationRequestError:
+                raise LeadOrderServiceError(422, "delivery_url_invalid") from None
+            if not url.startswith("https://"):  # The database requires the literal scheme.
+                raise LeadOrderServiceError(422, "delivery_url_invalid")
         if status == "failed" and reason is not None and (not isinstance(reason, str) or len(reason) > 200):
             raise LeadOrderServiceError(422, "failure_reason_invalid")
         result = self._store.finish(

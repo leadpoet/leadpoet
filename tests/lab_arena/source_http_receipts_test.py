@@ -50,6 +50,8 @@ def test_source_html_response_keeps_exact_delivery_receipt(monkeypatch, version,
     finally:
         server.stop()
         shutil.rmtree(directory)
+    # As in the runner, closing ingress can precede the last receipt write.
+    assert server.wait_for_handlers()
     payload = state.worker_observations.document()
     assert payload["complete"] and payload["failures"] == []
     assert payload["observations"] == []  # The retained ledger body is not duplicated.

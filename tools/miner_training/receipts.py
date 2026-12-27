@@ -2,10 +2,11 @@
 
 from hashlib import sha256
 import os
+import re
 import stat
 import time
 
-from . import access, custody, draw, funding, sponsor
+from . import access, custody, draw, funding, results, sponsor
 from .adapter import read_regular_file
 from .intake import _json
 from .screen import canonical, digest, fields, require
@@ -15,6 +16,8 @@ RUN_HASH = "glimmer_confirmation_run_hash"
 RESERVE_HASH = "glimmer_confirmation_reservation_hash"
 BILL_HASH = "glimmer_confirmation_invoice_hash"
 RELEASE_HASH = "glimmer_workflow_release_hash"
+REFUND_HASH = "glimmer_workflow_refund_hash"
+ABORT_HASH = "glimmer_workflow_abort_hash"
 
 
 QUOTE_HASH = "glimmer_workflow_quote_hash"
@@ -34,7 +37,7 @@ def consent_message(terms):
     require(funding.amount(terms["prepaid_micros"], 1) >= cases * len(sponsor.ARMS) * len(sponsor.REPEATS),
             "cap cannot cover positive line charges")
     require(funding.amount(terms["issued"], 1) < funding.amount(terms["expires"], 1), "invalid funding window")
-    return "sn71.glimmer.workflow-payment.v2/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
+    return "sn71.glimmer.workflow-payment.v3/" + canonical([terms, sponsor.ARMS, sponsor.REPEATS])
 
 
 def check_offer(terms, offer):
@@ -95,7 +98,7 @@ def admit(db, folder, trust, offer, head, protocol, stage, cases):
             and doc["cases"] == cases, "wrong funding scope")
     require(active(doc), "inactive funding")
     funding.consume(db, doc[RESERVE_HASH], [doc[k] for k in ("deposit", "claim", "hard_cap")])
-    return {k: doc[k] for k in (RESERVE_HASH, "payer_id", "deposit", "claim", "prepaid_micros")}
+    return {k: doc[k] for k in (RESERVE_HASH, "payer_id", "deposit", "claim", "prepaid_micros", "issued", "expires")}
 
 
 def signed(folder, name, kind, issuer, trust):
@@ -104,48 +107,132 @@ def signed(folder, name, kind, issuer, trust):
     return doc
 
 
-def attempts(path, expected, models, charges, seen, grades, cases):
-    """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
-    rows, stream_hash = {}, sha256()
+def invocation_cost(trace, seen):
+    """Read original billable events from the custody-signed capture."""
+    events = trace["events"]
+    require(type(events) is list and events, "missing original trace")
+    total, models = 0, 0
+    for event in events:
+        require(type(event) is dict and type(event.get("kind")) is str, "invalid trace event")
+        kind = event["kind"]
+        if kind == "log":
+            fields(event, "kind data")
+            continue
+        require(kind in ("model_invocation", "judge_invocation", "tool_invocation"), "unknown trace event")
+        keys = "kind provider request_id cost_micros"
+        if kind == "model_invocation":
+            fields(event, keys + " route input_tokens tokens")
+            require(event["route"] in ("decision", "chat"), "unknown model route")
+            for name in ("input_tokens", "tokens"):
+                require(funding.amount(event[name]) <= 10**12, "invalid model usage")
+        else:
+            fields(event, keys)
+        provider, request_id = event["provider"], event["request_id"]
+        require(type(provider) is str and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", provider)
+                and type(request_id) is str and re.fullmatch(r"[!-~]{1,256}", request_id),
+                "invalid invocation identity")
+        identity = canonical(["sn71.glimmer.invocation.v1", provider, request_id])
+        require(identity not in seen, "repeated invocation")
+        seen.add(identity)
+        total += funding.amount(event["cost_micros"])
+        models += kind == "model_invocation"
+    require(models > 0 and total <= 10**12, "invalid invocation cost")
+    return total
+
+
+def check_meter(trace, lane, observed, manifest):
+    """Reconcile every model call with the end-to-end meter, including Auto and retries."""
+    calls = [event for event in trace["events"] if event["kind"] == "model_invocation"]
+    routes = [call["route"] for call in calls]
+    if lane == "auto":
+        require(routes[0] == "decision", "missing Auto routing decision")
+    else:
+        require(all(route == lane for route in routes), "wrong model route")
+    for field in ("input_tokens", "tokens"):
+        require(sum(call[field] for call in calls) == observed[field], "model token totals disagree")
+    first, last = funding.amount(trace["started_ms"]), funding.amount(trace["finished_ms"])
+    require(manifest["started"] * 1000 <= first < last < (manifest["finished"] + 1) * 1000
+            and last - first == observed["wall_ms"], "invalid job wall time")
+
+
+def _archive_lines(path, expected, *, interrupted=False):
+    """Stream originals. A torn tail counts only as signed interruption evidence."""
+    checksum = sha256()
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         require(stat.S_ISREG(os.fstat(fd).st_mode), "invalid run archive")
         while line := stream.readline(16 * 1024 * 1024):
-            require(line.endswith(b"\n"), "torn or oversized exchange")
-            stream_hash.update(line)
-            item = _json(line)
-            fields(item, "case arm model attempt raw result input_tokens tokens wall_ms")
-            arm = item["arm"]
-            row = rows.setdefault(digest(item["case"]), {})
-            require(arm in models and item["model"] == models[arm] and arm not in row, "unexpected arm")
-            require(type(item["raw"]) is str and item["raw"].strip(), "missing full exchange")
-            exchange = _json(item["raw"])
-            require(type(exchange) is dict and type(exchange.get("request")) is dict
-                    and type(exchange.get("response")) is dict and exchange["response"], "wrong raw exchange")
-            metadata = draw.workflow_case(exchange["request"])
-            require(canonical(metadata) == item["case"], "wrong raw exchange")
-            metadata.pop("input_sha256")
-            require(metadata == cases.get(item["case"]), "wrong case metadata")
-            observed = {key: item[key] for key in ("arm", "model", "attempt", "input_tokens", "tokens", "wall_ms")}
-            trace = exchange.get("trace")
-            require(type(trace) is dict and trace.get("events"), "missing original trace")
-            require(canonical(trace.get("meter")) == canonical(observed), "raw metering mismatch")
-            require(canonical(trace.get("model_input")) == canonical(exchange["request"]["inputs"]),
-                    "wrong model input")
-            require(canonical(trace.get("final_response")) == canonical(exchange["response"]),
-                    "wrong final response")
-            # Blind grading excludes model identity, timings, and submission order.
-            verdict = canonical([item["case"], exchange["response"]])
-            require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
-            attempt = digest(item["attempt"])
-            require(attempt not in seen, "repeated attempt")
-            seen.add(attempt)
-            key = sha256(line).hexdigest()
-            require(key in charges, "unbilled attempt")
-            row[arm] = dict(result=item["result"], input_tokens=item["input_tokens"], tokens=item["tokens"],
-                            wall_ms=item["wall_ms"], receipt=attempt, cost_micros=charges.pop(key))
-    require(stream_hash.hexdigest() == digest(expected), "changed capture")
-    return rows
+            checksum.update(line)
+            if not line.endswith(b"\n"):
+                require(interrupted and not stream.read(1), "torn or oversized exchange")
+                break
+            yield line, _json(line)
+    require(checksum.hexdigest() == digest(expected), "changed capture")
+
+
+def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0):
+    """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
+    rows = {}
+    positions = {key: i for i, key in enumerate(sorted(cases))}
+    for line, item in _archive_lines(path, manifest["archive"]):
+        fields(item, "case arm model attempt raw result input_tokens tokens wall_ms")
+        arm = item["arm"]
+        row = rows.setdefault(digest(item["case"]), {})
+        require(arm in models and item["model"] == models[arm] and arm not in row, "unexpected arm")
+        require(type(item["raw"]) is str and item["raw"].strip(), "missing full exchange")
+        exchange = _json(item["raw"])
+        require(type(exchange) is dict and type(exchange.get("request")) is dict
+                and type(exchange.get("response")) is dict and exchange["response"], "wrong raw exchange")
+        metadata = draw.workflow_case(exchange["request"])
+        require(canonical(metadata) == item["case"], "wrong raw exchange")
+        metadata.pop("input_sha256")
+        metadata.pop("normalized_input_sha256")
+        require(metadata == cases.get(item["case"]), "wrong case metadata")
+        observed = {key: item[key] for key in ("arm", "model", "attempt", "input_tokens", "tokens", "wall_ms")}
+        trace = exchange.get("trace")
+        require(type(trace) is dict and trace.get("events"), "missing original trace")
+        require(canonical(trace.get("meter")) == canonical(observed), "raw metering mismatch")
+        require(canonical(trace.get("model_input")) == canonical(exchange["request"]["inputs"]),
+                "wrong model input")
+        require(canonical(trace.get("final_response")) == canonical(exchange["response"]),
+                "wrong final response")
+        # Blind grading excludes model identity, timings, and submission order.
+        verdict = canonical([item["case"], exchange["response"]])
+        require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
+        attempt = digest(item["attempt"])
+        require(attempt not in seen, "repeated attempt")
+        seen.add(attempt)
+        cost = invocation_cost(trace, seen)
+        check_meter(trace, metadata["lane"], observed, manifest)
+        case = item["case"]
+        order = sponsor.arm_order(positions[case], manifest["repeat"])
+        require(positions[case] == len(rows) - 1 and arm == order[len(row)], "invalid case or arm order")
+        require(trace["started_ms"] >= last_finished, "overlapping work")
+        last_finished = trace["finished_ms"]
+        overhead = funding.amount(trace["overhead_micros"])
+        require(accounting.setdefault("overhead", overhead) == overhead, "inconsistent overhead")
+        key = sha256(line).hexdigest()
+        require(key in charges, "unbilled attempt")
+        row[arm] = dict(result=item["result"], input_tokens=item["input_tokens"], tokens=item["tokens"],
+                        wall_ms=item["wall_ms"], receipt=attempt, cost_micros=cost)
+        accounting[attempt] = (row[arm], charges.pop(key))
+    return rows, last_finished
+
+
+def reconcile_costs(accounting):
+    """Verify the full invoice, using equal overhead in every ranked observation.
+
+    Integer invoice remainders go to the first sorted attempt IDs. Ranking
+    excludes that remainder so its assignment cannot affect a comparison.
+    """
+    overhead = accounting.pop("overhead")
+    share, remainder = divmod(overhead, len(accounting))
+    for index, attempt in enumerate(sorted(accounting)):
+        row, billed = accounting[attempt]
+        cost = row["cost_micros"]
+        require(billed == cost + share + int(index < remainder), "invoice allocation mismatch")
+        row["cost_micros"] = cost + share
+        require(0 < row["cost_micros"] <= 10**12, "invalid ranked cost")
 
 
 def settlement(folder, trust, reserve, assigned, *, cancelled=False):
@@ -155,9 +242,9 @@ def settlement(folder, trust, reserve, assigned, *, cancelled=False):
     fields(release, "reservation teardown launch acknowledgement " + RELEASE_HASH + " signature")
     require(release["reservation"] == key, "wrong teardown")
     if not cancelled or release["launch"] is not None:
-        access.verify_launch(release["launch"], assigned)
+        access.verify_launch(release["launch"], assigned, registered=True)
     bill = signed(folder, "invoice.json", BILL_HASH, funding.FUND_HASH, trust)
-    fields(bill, "reservation invoice billed_micros charges refunded_micros reconciliation "
+    fields(bill, "reservation invoice billed_micros charges refunded_micros reconciliation refund "
            + BILL_HASH + " signature")
     require(bill["reservation"] == key, "wrong reservation")
     refs = dict(invoice=bill["invoice"], reconciliation=bill["reconciliation"], teardown=release["teardown"])
@@ -170,7 +257,140 @@ def settlement(folder, trust, reserve, assigned, *, cancelled=False):
     require(sum(funding.amount(v, 1) for v in charges.values()) == billed
             and billed + funding.amount(bill["refunded_micros"]) == reserve["prepaid_micros"],
             "uncovered or inconsistent bill")
+    # The billing verifier attests the actual return to the original payer.
+    # Offline verification authenticates its evidence and binding only.
+    funding.evidence(folder / "evidence", bill["refund"])
+    refund = _json(read_regular_file(folder / "evidence" / bill["refund"]))
+    sponsor.authority(refund, REFUND_HASH, {**trust, REFUND_HASH: trust[funding.FUND_HASH]})
+    fields(refund, "reservation payer_id deposit refunded_micros transfer " + REFUND_HASH + " signature")
+    require(refund["reservation"] == key and refund["payer_id"] == reserve["payer_id"]
+            and refund["deposit"] == reserve["deposit"]
+            and funding.amount(refund["refunded_micros"]) == bill["refunded_micros"],
+            "wrong refund")
+    refs["refund"] = canonical(refund[REFUND_HASH])
+    if bill["refunded_micros"]:
+        funding.evidence(folder / "evidence", refund["transfer"])
+        refs["transfer"] = refund["transfer"]
+    else:
+        require(refund["transfer"] is None, "unexpected refund transfer")
+    require(len(set(refs.values())) == len(refs), "duplicate settlement evidence")
     return bill, refs, release
+
+
+def _check_aborted_probe(folder, trust, probe, launch, abort):
+    """An issued job stays bound to its custodian, even if export was interrupted."""
+    require(abort["probe"] == probe["issued"], "wrong aborted probe")
+    if probe["issued"] is None:
+        return
+    proof = _json(read_regular_file(folder / "proof.json"))
+    custody.verify_proof(proof, trust)
+    require(proof[custody.PROOF_HASH] == probe["issued"]
+            and proof["probe_launch"] == access.probe_launch(launch), "wrong aborted probe")
+    custody.check_evidence(folder, proof)
+
+
+def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
+    """Reconcile a stopped job against custody-signed partial work."""
+    plan = state["plan"]
+    require(state["reservation"] == reserve[RESERVE_HASH] and reserve["cases"] == len(plan["cases"])
+            and reserve["hotkey"] == plan["entries"][0]["hotkey"] and reserve["protocol"] == plan["protocol"],
+            "wrong cancellation scope")
+    launch = release["launch"]
+    run_files = list(folder.glob("run-*.json")) + list(folder.glob("run-*.jsonl"))
+    if probe is not None:
+        require(not os.path.lexists(folder / "probe" / "return.json"), "conflicting completed probe")
+        require(not run_files and (launch is not None or probe["issued"] is None), "wrong probe scope")
+    if launch is None:
+        require(release["acknowledgement"] is None and not bill["charges"] and not run_files
+                and not any(os.path.lexists(folder / name) for name in
+                            ("abort.json", "abort.jsonl", "launch.json", "capture.json", "return.json")),
+                "unlaunched cancellation has work or charges")
+        return {}
+
+    require(all(path.name in {f"run-{i}.{ext}" for i in sponsor.REPEATS for ext in ("json", "jsonl")}
+                for path in run_files), "unexpected prior capture")
+    require(not any(os.path.lexists(folder / name) for name in ("capture.json", "return.json")),
+            "unsupported prior capture")
+    abort = signed(folder, "abort.json", ABORT_HASH, custody.PROOF_HASH, trust)
+    extra = "probe " if probe is not None else ""
+    fields(abort, "head reservation launch started finished archive partial " + extra + ABORT_HASH + " signature")
+    if probe is not None:
+        _check_aborted_probe(folder / "probe", trust, probe, launch, abort)
+    require(abort["head"] == canonical(state) and abort["reservation"] == reserve[RESERVE_HASH],
+            "wrong aborted work")
+    require(reserve["issued"] <= funding.amount(abort["started"]) < reserve["expires"]
+            and abort["started"] <= funding.amount(abort["finished"]) <= time.time(),
+            "invalid abort window")
+    access.check_start(launch, abort["started"], abort["launch"])
+    models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
+    charges, jobs, seen, overhead = bill["charges"].copy(), {}, set(), 0
+    planned = set()
+    for line, item in _archive_lines(folder / "abort.jsonl", abort["archive"]):
+        require(type(item) is dict and item.get("kind") in ("job", "overhead"), "invalid abort record")
+        if item["kind"] == "overhead":
+            fields(item, "kind cost_micros evidence")
+            require(not overhead, "repeated abort overhead")
+            funding.evidence(folder / "evidence", item["evidence"])
+            require(item["evidence"] not in seen, "duplicate overhead evidence")
+            seen.add(item["evidence"])
+            overhead = cost = funding.amount(item["cost_micros"], 1)
+        else:
+            require(probe is None or probe["issued"] is not None, "unissued probe has work")
+            fields(item, "kind repeat case arm model attempt events")
+            require(type(item["repeat"]) is int and item["repeat"] in sponsor.REPEATS
+                    and digest(item["case"]) in plan["cases"] and item["arm"] in models
+                    and item["model"] == models[item["arm"]], "wrong aborted job scope")
+            slot = item["repeat"], item["case"], item["arm"]
+            require(slot not in planned, "repeated aborted job")
+            planned.add(slot)
+            attempt = digest(item["attempt"])
+            require(attempt not in seen, "repeated attempt")
+            seen.add(attempt)
+            cost = invocation_cost(item, seen)
+            jobs[attempt] = canonical(item)
+        key = sha256(line).hexdigest()
+        if cost:
+            require(charges.pop(key, None) == cost, "abort allocation mismatch")
+        else:
+            require(key not in charges, "unexpected abort charge")
+    require(not charges, "unmatched abort charge")
+
+    # A signed stop must account for all completed captures and any partial original.
+    partial = abort["partial"]
+    require(type(partial) is dict and set(partial) == {
+        path.name for path in run_files if path.suffix == ".jsonl" and not path.with_suffix(".json").exists()
+    }, "unbound partial capture")
+    for repeat in sponsor.REPEATS:
+        archive_path = folder / f"run-{repeat}.jsonl"
+        manifest_path = archive_path.with_suffix(".json")
+        interrupted = archive_path.name in partial
+        if interrupted:
+            pin = digest(partial[archive_path.name])
+        elif manifest_path.exists():
+            manifest = signed(folder, manifest_path.name, RUN_HASH, custody.PROOF_HASH, trust)
+            require(manifest["head"] == canonical(state) and manifest["reservation"] == reserve[RESERVE_HASH]
+                    and manifest["launch"] == canonical(launch) and manifest["repeat"] == repeat
+                    and manifest["validator"] == state["assignment"]["validator"]
+                    and manifest["assignment"] == state["assignment"]["receipt"]
+                    and abort["started"] <= funding.amount(manifest["started"]) <= funding.amount(manifest["finished"])
+                    <= abort["finished"], "wrong prior capture")
+            pin = digest(manifest["archive"])
+            session = digest(manifest["session"])
+            require(session not in seen and pin not in seen and session != pin, "reused prior capture")
+            seen.update((session, pin))
+        else:
+            continue
+        for _, row in _archive_lines(archive_path, pin, interrupted=interrupted):
+            trace = _json(row["raw"])["trace"]
+            require(funding.amount(trace["overhead_micros"]) == overhead, "prior overhead changed")
+            job = {k: row[k] for k in ("case", "arm", "model", "attempt")}
+            job.update(kind="job", repeat=repeat, events=trace["events"])
+            require(jobs.pop(digest(row["attempt"]), None) == canonical(job), "prior work missing from abort")
+    # The signed manifest binds the archive and reservation. Empty archives for
+    # separate reservations legitimately have the same bytes.
+    refs = dict(abort=canonical(abort[ABORT_HASH]))
+    refs.update({f"work_{index}": key for index, key in enumerate(sorted(seen))})
+    return refs
 
 
 def balance(reserve, bill):
@@ -180,15 +400,47 @@ def balance(reserve, bill):
                 refunded_micros=bill["refunded_micros"])
 
 
-def checked_settlement(folder, trust, key, assigned, *, handoff=None, cancelled=False):
+def _completed_probe(folder, trust, reserve, state):
+    root = folder / "probe"
+    require(root.is_dir() and not root.is_symlink(), "missing completed probe")
+    work, ticket, returned = results.read_probe(root, trust)
+    sponsor.check_admission(work, reserve)
+    require(work["models"]["adapter"] == state["finalist"] and work["protocol"] == reserve["protocol"]
+            and work["lease"]["lease"] == reserve["lease"], "wrong completed probe")
+    results.check_settlement(work, returned["settlement"])
+    return results.handoff(ticket, returned)
+
+
+def checked_settlement(folder, trust, key, assigned, *, registered_launch, handoff=None,
+                       cancelled=False, state=None, probe=None):
     reserve = reservation(folder, trust)
     require(reserve[RESERVE_HASH] == key, "wrong settlement reservation")
     bill, refs, release = settlement(folder, trust, reserve, assigned, cancelled=cancelled)
-    if not cancelled:
-        require(handoff is not None and reserve["issued"] <= handoff["verified"] < reserve["expires"],
-                "invalid handoff window")
+    actual = canonical(release["launch"]) if release["launch"] is not None else None
+    require(actual == registered_launch, "release disagrees with registered launch")
+    if cancelled and release["acknowledgement"] is None:
+        refs.update(abort_costs(folder, trust, reserve, state, bill, release, probe=probe))
+    else:
+        # Another entrant may stop after this one has already settled. Keep
+        # the original invoice and signed completion without ranking the work.
+        require(not any(os.path.lexists(folder / name) for name in ("abort.json", "abort.jsonl")),
+                "conflicting closed and aborted work")
+        if cancelled and probe is None:
+            _, proof, originals, attempts_used = reconstruct(state, folder, trust)
+            require(proof["launch"] == registered_launch and proof["bill"] == bill[BILL_HASH],
+                    "changed completed work")
+            return proof["balance"], dict(enumerate([*originals, *attempts_used]))
+        if cancelled:
+            handoff = _completed_probe(folder, trust, reserve, state)
+        require(probe is not None and probe["plan"] == trust["plan"]
+                and probe["issued"] == handoff["proof"], "unregistered probe issuance")
+        require(reserve["issued"] <= handoff["verified"] < reserve["expires"], "invalid handoff window")
         require(handoff["launch"] == access.probe_launch(release["launch"]), "wrong launch commitment")
         access.verify_completion(release, [handoff["receipt"]])
+        returned = handoff["settlement"]
+        require(returned["invoice"] == refs["invoice"] and returned["teardown"] == refs["teardown"] and
+                returned["billed_micros"] == bill["billed_micros"], "unreconciled action probe")
+    require(len(set(refs.values())) == len(refs), "duplicate settlement evidence")
     return balance(reserve, bill), refs
 
 
@@ -206,8 +458,9 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
     refs = list(originals.values())
     charges = bill["charges"].copy()
     require(len(charges) == len(plan["cases"]) * 6, "incomplete invoice")
-    passes, captures, seen, grades = [], [], set(), {}
+    passes, captures, seen, grades, accounting = [], [], set(), {}, {}
     completed = reserve["issued"]
+    last_finished = 0
     for repeat in sponsor.REPEATS:
         manifest = signed(folder, f"run-{repeat}.json", RUN_HASH, custody.PROOF_HASH, trust)
         fields(manifest, "head reservation validator assignment launch repeat hardware session archive started finished "
@@ -222,14 +475,15 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
             access.check_start(launch, manifest["started"], manifest["launch"])
         else:
             require(manifest["launch"] == captures[0]["launch"], "changed launch")
+        require(manifest["finished"] <= time.time(), "future capture")
         completed = manifest["finished"]
         refs.extend([digest(manifest["session"]), digest(manifest["archive"])])
         digest(manifest["hardware"])
         if captures:
             require(captures[0]["hardware"] == manifest["hardware"], "hardware changed")
         captures.append(manifest)
-        rows = attempts(folder / f"run-{repeat}.jsonl", manifest["archive"], models, charges, seen, grades,
-                        plan["cases"])
+        rows, last_finished = attempts(folder / f"run-{repeat}.jsonl", manifest, models, charges, seen,
+                                       grades, plan["cases"], accounting, last_finished)
         passes.append(dict(plan=pin, adapter=models["candidate"], rows=rows))
     review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
     fields(review, "head grades evidence " + GRADES_HASH + " signature")
@@ -242,7 +496,8 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
         for key, grade in grades.items():
             require(cohort_grades.setdefault(key, grade) == grade, "inconsistent cohort grades")
     require(not charges and len(set(refs)) == len(refs), "unmatched charge or reused evidence")
-    proof = dict(hardware=captures[0]["hardware"], captures=[x[RUN_HASH] for x in captures],
+    reconcile_costs(accounting)
+    proof = dict(launch=canonical(launch), hardware=captures[0]["hardware"], captures=[x[RUN_HASH] for x in captures],
                  reservation=reserve[RESERVE_HASH], release=release[RELEASE_HASH],
                  bill=bill[BILL_HASH], balance=balance(reserve, bill), grades=review[GRADES_HASH])
     access.verify_completion(release, proof["captures"])

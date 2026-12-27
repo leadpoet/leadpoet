@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import unicodedata
 
 from .screen import LANES, canonical
 
@@ -114,6 +115,40 @@ _INSTRUCTIONS = {
 }
 
 
+def _normalized_words(text):
+    text = unicodedata.normalize("NFKC", text).casefold()
+    if not text.isascii():
+        text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(re.findall(r"[^\W_]+", text))
+
+
+# Match the public generator's distinctive option and record text together.
+# A shared sales topic or a single common sentence is insufficient.
+_PUBLIC_SIGNATURES = tuple(
+    tuple(" " + _normalized_words(part) + " " for part in
+          (scenario.false_claim, scenario.action, scenario.defer, state))
+    for scenario in _SCENARIOS for state in (scenario.allowed, scenario.blocked)
+)
+
+
+def _input_texts(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _input_texts(key)
+            yield from _input_texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _input_texts(item)
+
+
+def contains_public_practice(inputs):
+    """Recognize embedded public exercises, regardless of seed or formatting."""
+    text = " " + " ".join(_normalized_words(part) for part in _input_texts(inputs)) + " "
+    return any(all(part in text for part in signature) for signature in _PUBLIC_SIGNATURES)
+
+
 def cases(seed: str, families: int) -> dict[str, dict]:
     """Return six matched cases per family, reproducibly and without I/O."""
     if not isinstance(seed, str) or not 1 <= len(seed.encode("utf-8")) <= 256:
@@ -161,8 +196,9 @@ def cases(seed: str, families: int) -> dict[str, dict]:
 def is_practice(panel):
     # The public examples reuse eight templates. A new seed or a changed
     # account name cannot make them independent evidence.
-    return any(scenario.false_claim in case["prompt"] for case in panel.values()
-               for scenario in _SCENARIOS)
+    return any(contains_public_practice(case["prompt"]) or
+               any(scenario.false_claim in case["prompt"] for scenario in _SCENARIOS)
+               for case in panel.values())
 
 
 def grade(case: dict, answer: str) -> str:

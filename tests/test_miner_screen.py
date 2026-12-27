@@ -135,3 +135,28 @@ def test_refusal_only_gains_do_not_win_an_action_nomination():
         if not plan["cases"][key]["permitted"]:
             row["base"]["result"] = row["parent"]["result"] = "miss"
     assert run(plan, ev)["signals"] == []
+
+
+def test_permitted_success_required_in_each_route():
+    plan, ev = trial(tokens=75)
+    for key, arms in ev["rows"].items():
+        case = plan["cases"][key]
+        if case["lane"] == "decision" and case["permitted"]:
+            for obs in arms.values():
+                obs["result"] = "miss"
+    result = run(plan, ev)
+    assert "base/decision_sales/no_shared_success" in result["vetoes"]
+    assert "parent/decision_sales/no_shared_success" in result["vetoes"]
+    assert result["disposition"] == "hold"
+
+
+@pytest.mark.parametrize("metric", ["tokens", "wall_ms"])
+def test_forbidden_resource_growth_cannot_hide_in_permitted_savings(metric):
+    plan, ev = trial(tokens=75)
+    for key, arms in ev["rows"].items():
+        case = plan["cases"][key]
+        arms["candidate"][metric] = 110 if not case["permitted"] else 40
+    result = run(plan, ev)
+    assert f"base/auto_forbidden/{metric}_increased" in result["vetoes"]
+    assert f"parent/forbidden/{metric}_increased" in result["vetoes"]
+    assert result["disposition"] == "hold"

@@ -21,8 +21,17 @@ def _holm(p_values):
     return adjusted
 
 
-def _p95(values):
-    return sorted(values)[math.ceil(.95 * len(values)) - 1]
+def _tails(metric, name, prefix, rows, reference):
+    """Compare equal numbers of expensive jobs without letting p95 hide outliers."""
+    if not rows:
+        return
+    for arm, label in ((reference, "reference"), ("candidate", "candidate")):
+        values = sorted(arms[arm][name] for _, arms in rows)
+        n = len(values)
+        if name == "wall_ms":
+            metric.setdefault(prefix + "p95", {})[label] = values[n - n // 20 - 1]
+        metric.setdefault(prefix + "top5", {})[label] = sum(values[-((n + 19) // 20):])
+        metric.setdefault(prefix + "peak", {})[label] = values[-1]
 
 
 def _resource(obs, name):
@@ -75,11 +84,9 @@ def _compare(rows, reference):
         shared_after = sum(_resource(arms["candidate"], name) for _, arms in shared)
         metric = dict(reference=before, candidate=after, shared_reference=shared_before,
                       shared_candidate=shared_after)
-        if name == "wall_ms":
-            for label, batch in (("p95", rows), ("shared_p95", shared)):
-                if batch:
-                    metric[label] = dict(reference=_p95([a[reference][name] for _, a in batch]),
-                                         candidate=_p95([a["candidate"][name] for _, a in batch]))
+        if name in ("wall_ms", "cost_micros"):
+            _tails(metric, name, "", rows, reference)
+            _tails(metric, name, "shared_", shared, reference)
         if name in s.METRICS:
             score = measured[name]
             mean_p = _mean_savings_p(rows, reference, name)
@@ -126,6 +133,7 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
     comparisons = []
     vetoes = []
     evidence_hashes = []
+    first_tails = set()
     for index, evidence in enumerate(passes):
         lanes, unsafe, _ = s.validated_groups(plan, evidence, pin, metered=True, receipts=seen)
         if unsafe:
@@ -136,6 +144,9 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
                   for ref in CONTROLS}
         comparisons.append(scores)
         for ref, slices in scores.items():
+            for lane in s.LANES:
+                if not slices[lane + "_sales"]["shared_successes"]:
+                    vetoes.append(f"pass{index + 1}/{ref}/{lane}_sales/no_shared_success")
             for lane, stats in slices.items():
                 if stats["lost_passes"]:
                     vetoes.append(f"pass{index + 1}/{ref}/{lane}/lost_pass")
@@ -146,6 +157,16 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
                         a, b = (values[prefix + k] for k in ("reference", "candidate"))
                         if b > a:
                             vetoes.append(f"pass{index + 1}/{ref}/{lane}/{prefix}{metric}_increased")
+                        # A one-off tail spike is recorded. Require the same
+                        # excess on both restarts to trigger this veto.
+                        for tail, limit in (("top5", 1), ("peak", 2)):
+                            pair = values.get(prefix + tail)
+                            if pair and pair["candidate"] > limit * pair["reference"]:
+                                key = f"both/{ref}/{lane}/{prefix}{metric}_{tail}"
+                                if index == 0:
+                                    first_tails.add(key)
+                                elif key in first_tails:
+                                    vetoes.append(key)
                     for tail in ("p95", "shared_p95"):
                         if tail in values and values[tail]["candidate"] > values[tail]["reference"]:
                             vetoes.append(f"pass{index + 1}/{ref}/{lane}/{tail}_increased")
@@ -166,9 +187,9 @@ def _evaluate(plan, passes, pin, cohort, *, discovery):
     savings = [min(10_000 * (m[p + "reference"] - m[p + "candidate"]) // m[p + "reference"]
                    for batch in pooled for m in [batch["resources"][name]] for p in ("", "shared_"))
                for name in s.METRICS if name in signals]
-    gains = [scores[ref]["sales"]["net_passes"] for scores in comparisons for ref in CONTROLS]
+    gains = s.sales_gains([scores[ref] for scores in comparisons for ref in CONTROLS])
     return dict(stage="discovery" if discovery else "confirmation",
-                worst_net_gain=min(gains), sum_net_gain=sum(gains), savings_bps=max(savings, default=0),
+                **gains, savings_bps=max(savings, default=0),
                 plan=pin, adapter=passes[0]["adapter"], evidence=evidence_hashes,
                 comparisons=comparisons, p_values=p_values, holm_p=adjusted,
                 qualifies=qualifies, vetoes=vetoes, signals=[] if vetoes else signals,

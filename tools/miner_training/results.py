@@ -4,11 +4,14 @@ import math
 from pathlib import Path
 
 from . import custody, replay
+from .adapter import read_regular_file
 from .benchmark import schedule
+from .intake import _json
 from .runtime import CHOICES, CONFIDENCE, CURRENT_DATE, EFFORT, MAX_INPUT_TOKENS, MAX_NEW_TOKENS
 from .sales import grade, is_practice
-from .screen import canonical, digest, fields, read, require, screen
-from .sponsor import ARMS, REPEATS, RETURN_HASH, ZERO, authority, job, make_plan, task_id, unsigned, verify_ticket
+from .screen import canonical, digest, fields, read, require, sales_gains, screen
+from .sponsor import (ARMS, REPEATS, RETURN_HASH, ZERO, authority, check_admission, job, make_plan,
+                      task_id, unsigned, verify_ticket)
 
 
 def _observation(raw, arm, lane, prompt):
@@ -50,8 +53,7 @@ def _observation(raw, arm, lane, prompt):
     return raw["answer"], len(out)
 
 
-def closing(work, folder, settlement, ticket, verifier):
-    """Unsigned receipt for the independent custodian after teardown and verification."""
+def check_settlement(work, settlement):
     lease = work["lease"]
     fields(settlement, "lease credit billed_micros invoice teardown terms outcome adjudication")
     require(settlement["lease"] == lease["lease"] and settlement["credit"] == lease["credit"]
@@ -61,6 +63,12 @@ def closing(work, folder, settlement, ticket, verifier):
     digest(settlement["adjudication"])
     digest(settlement["invoice"])
     digest(settlement["teardown"])
+    require(settlement["outcome"] in ("complete", "invalid_candidate"), "unresolved execution")
+
+
+def closing(work, folder, settlement, ticket, verifier):
+    """Unsigned receipt for the independent custodian after teardown and verification."""
+    check_settlement(work, settlement)
     capture = custody.verify_capture(folder, ticket)
     require(not list(folder.glob("[01]/interruption.json")), "interrupted worker requires adjudication")
     outcome = settlement["outcome"]
@@ -69,7 +77,6 @@ def closing(work, folder, settlement, ticket, verifier):
     else:
         # An independently adjudicated candidate failure remains in the slate
         # and multiplicity count. Never interpret a provider error as a result.
-        require(outcome == "invalid_candidate", "unresolved execution")
         failures = list(folder.glob("[01]/failure.json"))
         require(len(failures) == 1, "missing candidate failure")
         failure = read(failures[0])
@@ -157,11 +164,28 @@ def _metrics(rows, latency, prefill, billed_micros):
     return stats
 
 
-def _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier):
-    require(work == job(plan, panel, item, work["lease"]), "work substituted")
+def read_probe(root, trust):
+    """Authenticate the issuer's records for either ranking or cancellation."""
+    work, ticket, returned = (_json(read_regular_file(root / f"{name}.json"))
+                              for name in ("work", "ticket", "return"))
     verify_ticket(work, ticket, trust)
-    folder = Path(spool) / work["lease"]["lease"]
+    custody.check_evidence(root, ticket["proof"])
     authority(returned, RETURN_HASH, trust)
+    fields(returned, "work roots capture settlement " + RETURN_HASH + " signature")
+    require(returned["work"] == canonical(work), "wrong returned work")
+    return work, ticket, returned
+
+
+def handoff(ticket, returned):
+    proof = ticket["proof"]
+    return dict(proof=proof[custody.PROOF_HASH], verified=proof["verified"],
+                launch=proof.get("probe_launch"), receipt=returned[RETURN_HASH],
+                settlement=returned["settlement"])
+
+
+def _candidate(plan, panel, item, work, ticket, returned, spool, verifier):
+    require(work == job(plan, panel, item, work["lease"]), "work substituted")
+    folder = Path(spool) / work["lease"]["lease"]
     expected = closing(work, folder, returned["settlement"], ticket, verifier)
     require({k: v for k, v in returned.items() if k != "signature"} == expected, "custody mismatch")
     if returned["settlement"]["outcome"] == "invalid_candidate":
@@ -185,7 +209,6 @@ def _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier
                     disposition="practice_only", passes=passes)
     signals = set.intersection(*(set(p["signals"]) for p in passes))
     comparisons = [scores for p in passes for scores in p["comparisons"].values()]
-    gains = [scores["sales"]["net_passes"] for scores in comparisons]
     if any(50 * stats["net_passes"] < stats["jobs"]
            for scores in comparisons for stats in (scores["all"], scores["sales"])):
         signals.discard("quality")
@@ -209,11 +232,11 @@ def _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier
         p["disposition"] = "hold" if p["vetoes"] else p["disposition"]
     eligible = bool(signals) and all(not p["vetoes"] for p in passes)
     return dict(hotkey=item["sealed"]["hotkey"], adapter=work["models"]["adapter"],
-                worst_net_gain=min(gains), signals=sorted(signals), passes=passes,
+                **sales_gains(comparisons), signals=sorted(signals), passes=passes,
                 disposition="independent_review" if eligible else "hold")
 
 
-def standings(bundle, directory, spool, trust, assets, *, consumed=None, admissions=None):
+def standings(bundle, directory, spool, trust, assets, *, admissions=None):
     """Require the complete, independently frozen slate. Never turn an error into a loss."""
     plan, panel, offers = bundle["plan"], bundle["panel"], bundle["offers"]
     require(plan == make_plan(plan["protocol"], plan["reference"], plan["parent"],
@@ -224,41 +247,29 @@ def standings(bundle, directory, spool, trust, assets, *, consumed=None, admissi
     evidence = {field: set() for field in ("credit", "custody", "payer_id", "claim", "invoice", "teardown")}
     for item in offers:
         root = Path(directory) / item["lease"]
-        work, ticket, returned = (read(root / f"{name}.json") for name in ("work", "ticket", "return"))
+        work, ticket, returned = read_probe(root, trust)
         if admissions is not None:
-            grant = admissions[work["models"]["adapter"]]
-            for key, term in (("credit", "deposit"), ("claim", "claim"), ("payer_id", "payer_id"),
-                              ("prepaid_micros", "prepaid_micros")):
-                require(work["lease"][key] == grant[term], "wrong admission")
+            check_admission(work, admissions[work["models"]["adapter"]])
         devices.add(work["lease"]["gpu"]["name"])
         for key, known in evidence.items():
             source = returned["settlement"] if key in ("invoice", "teardown") else work["lease"]
             require(source[key] not in known, f"reused {key}")
             known.add(source[key])
-        custody.check_evidence(root, ticket["proof"])
-        candidate = _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier)
+        candidate = _candidate(plan, panel, item, work, ticket, returned, spool, verifier)
         if admissions is not None:
-            candidate["settlement"] = returned["settlement"]
-            proof = ticket["proof"]
-            candidate["handoff"] = dict(verified=proof["verified"], launch=proof.get("probe_launch"),
-                                        receipt=returned[RETURN_HASH])
+            candidate["handoff"] = handoff(ticket, returned)
         reports.append(candidate)
         sessions.add(ticket["proof"]["session"]["hash"])
         recipients.add(ticket["proof"]["recipient"])
     require(len(sessions) == len(recipients) == len(offers), "reused supervisor")
     require(len(devices) == 1, "hardware mismatch")
-    if consumed is not None:
-        # A payer can compete again. The funding and capture evidence is single-use.
-        for key in ("custody", "invoice", "teardown"):
-            consumed.extend(evidence[key])
-        consumed.extend(canonical(value) for value in sessions | recipients)
     return shortlist(canonical(plan), reports)
 
 
 def shortlist(plan_hash, reports):
     # Never break ties by registration order. A tied slate needs a new independent review.
     def rank(r):
-        sales = r["worst_net_gain"], len(r["signals"]), r.get("sum_net_gain", 0)
+        sales = r["worst_net_gain"], r["sum_net_gain"], r["worst_route_gain"], len(r["signals"])
         savings = r.get("savings_bps", 0)
         # A sub-threshold fluctuation in sales must not overwhelm a large efficiency gain.
         if "quality" in r["signals"]:

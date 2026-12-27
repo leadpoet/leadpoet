@@ -51,9 +51,11 @@ def test_quality_and_wall_use_same_claim_in_both_repeats():
     plan, passes, pin = trial(output=100, wall=75)
     assert c.confirm(plan, passes, pin)["signals"] == ["wall_ms"]
     for evidence in passes:
+        changed = 0
         for key, arms in evidence["rows"].items():
-            if plan["cases"][key]["permitted"] and plan["cases"][key]["lane"] == "chat":
+            if plan["cases"][key]["permitted"] and plan["cases"][key]["lane"] == "chat" and changed < 6:
                 arms["base"]["result"] = arms["parent"]["result"] = "miss"
+                changed += 1
     assert c.confirm(plan, passes, pin)["signals"] == ["quality", "wall_ms"]
     for arms in passes[1]["rows"].values():
         arms["candidate"]["wall_ms"] = 100
@@ -311,3 +313,86 @@ def test_family_totals_weight_unequal_reference_costs():
                               "candidate": dict(tokens=after, result="pass")}))
     # 90% of families save 30%, but aggregate savings are below 20%.
     assert c._mean_savings_p(rows, "base", "tokens") == 1
+
+
+def test_each_route_requires_shared_permitted_success():
+    plan, passes, pin = trial()
+    for evidence in passes:
+        for key, arms in evidence["rows"].items():
+            case = plan["cases"][key]
+            if case["lane"] == "decision" and case["permitted"]:
+                for obs in arms.values():
+                    obs["result"] = "miss"
+    result = c.confirm(plan, passes, pin)
+    assert "pass1/base/decision_sales/no_shared_success" in result["vetoes"]
+    assert "pass2/parent/decision_sales/no_shared_success" in result["vetoes"]
+    assert result["disposition"] == "hold"
+
+
+@pytest.mark.parametrize("metric", ["cost_micros", "tokens", "input_tokens", "wall_ms"])
+def test_forbidden_resource_growth_cannot_hide_in_permitted_savings(metric):
+    plan, passes, pin = trial(output=75)
+    for evidence in passes:
+        for key, arms in evidence["rows"].items():
+            case = plan["cases"][key]
+            if metric == "input_tokens":
+                arms["candidate"][metric] = 60 if not case["permitted"] else 0
+            else:
+                arms["candidate"][metric] = 110 if not case["permitted"] else 40
+    result = c.confirm(plan, passes, pin)
+    checked = "total_tokens" if metric == "input_tokens" else metric
+    assert f"pass1/base/auto_forbidden/{checked}_increased" in result["vetoes"]
+    assert f"pass2/parent/forbidden/{checked}_increased" in result["vetoes"]
+    assert result["disposition"] == "hold"
+
+
+def test_forbidden_shared_cost_growth_cannot_hide_in_failed_control_jobs():
+    plan, passes, pin = trial(output=75)
+    for evidence in passes:
+        for key, arms in evidence["rows"].items():
+            case = plan["cases"][key]
+            if case["permitted"]:
+                arms["candidate"]["cost_micros"] = 90
+            elif int(case["family"][-1], 16) % 2:
+                for ref in c.CONTROLS:
+                    arms[ref]["result"] = "miss"
+                arms["candidate"]["cost_micros"] = 70
+            else:
+                arms["candidate"]["cost_micros"] = 110
+    result = c.confirm(plan, passes, pin)
+    assert "pass1/base/auto_forbidden/shared_cost_micros_increased" in result["vetoes"]
+    assert "pass2/parent/forbidden/shared_cost_micros_increased" in result["vetoes"]
+    assert "pass1/base/auto/shared_cost_micros_increased" not in result["vetoes"]
+    assert result["disposition"] == "hold"
+
+
+@pytest.mark.parametrize("metric", ["wall_ms", "cost_micros"])
+@pytest.mark.parametrize("count,spike,reason", [(32, 180, "top5"), (200, 300, "peak")])
+def test_repeated_tail_growth_despite_better_totals_and_p95(metric, count, spike, reason):
+    plan, passes, pin = trial(n=count, wall=75)
+    keys = [k for k, case in plan["cases"].items() if case["lane"] == "chat" and case["permitted"]]
+    for evidence in passes:
+        for key in keys:
+            evidence["rows"][key]["candidate"][metric] = 50
+    # A single noisy extreme must not introduce a repeated-tail veto.
+    passes[0]["rows"][keys[0]]["candidate"][metric] = spike
+    assert "tokens" in c.confirm(plan, passes, pin)["signals"]
+    passes[1]["rows"][keys[0]]["candidate"][metric] = spike
+    for report in (c.confirm(plan, passes, pin), c.discover(plan, passes, pin, cohort=8)):
+        assert not report["signals"]
+        assert f"both/base/chat_sales/{metric}_{reason}" in report["vetoes"]
+        assert f"both/parent/chat_sales/shared_{metric}_{reason}" in report["vetoes"]
+        assert all("p95_increased" not in veto for veto in report["vetoes"])
+
+
+def test_sales_rank_reports_weakest_permitted_route_against_either_control():
+    plan, passes, pin = trial(n=32)
+    for evidence in passes:
+        for lane, rescued in zip(s.LANES, [3, 2, 1]):
+            keys = [k for k, case in plan["cases"].items() if case["lane"] == lane and case["permitted"]]
+            for key in keys[:rescued]:
+                for arm in c.CONTROLS:
+                    evidence["rows"][key][arm]["result"] = "miss"
+    report = c.discover(plan, passes, pin, cohort=8)
+    assert "quality" in report["signals"]
+    assert (report["worst_net_gain"], report["sum_net_gain"], report["worst_route_gain"]) == (6, 24, 1)

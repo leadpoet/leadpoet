@@ -9,17 +9,19 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import secrets
+import time
 
 from . import access, confirmation, custody, draw, funding, receipts, results, shadow, sponsor
 from .adapter import read_regular_file
 from .benchmark import write
-from .intake import _json
+from .intake import _json, check_assets
 from .screen import BASE, canonical, digest, fields, read, require, reveal, validate_plan
 
-RULES = "sn71.glimmer.single-champion.v2"
+RULES = "sn71.glimmer.single-champion.v3"
 ROUND_HASH = "glimmer_champion_round_hash"
 REVIEW_HASH = "glimmer_champion_review_hash"
 STOP_HASH = "glimmer_champion_stop_hash"
+LAUNCH_HASH = "glimmer_champion_launch_hash"
 MIN_FAMILIES = 5120
 HOLD = dict(scope=RULES, emission_bps=0, authorized=False, production=False, training=False)
 
@@ -43,6 +45,8 @@ def ledger(trust):
         db.execute("""CREATE TABLE IF NOT EXISTS champion_events (
             previous TEXT PRIMARY KEY, digest TEXT UNIQUE, record TEXT NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS retired (id TEXT PRIMARY KEY)")
+        db.execute("""CREATE TABLE IF NOT EXISTS champion_launches (
+            reservation TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, record TEXT NOT NULL)""")
         row = db.execute("SELECT digest,record FROM champion_events ORDER BY rowid DESC LIMIT 1").fetchone()
         state = json.loads(row[1]) if row else initial
         require(state["policy"] == initial["policy"] and (not row or canonical(state) == row[0]),
@@ -98,6 +102,7 @@ def identifiers(pool, selected):
         ids.add(pool[key]["family"])
         if "input_sha256" in pool[key]:
             ids.add(pool[key]["input_sha256"])
+            ids.add(pool[key]["normalized_input_sha256"])
     return ids
 
 
@@ -172,18 +177,18 @@ def nominate(trust, bundle, directory, spool, assets, records):
     slate = {key: plan[key] for key in ("protocol", "reference", "parent", "entries")}
     require(canonical(dict(slate, offers=bundle["offers"])) == lock["slate"], "wrong roster")
     consumed = []
-    report = results.standings(bundle, directory, spool, trust, assets, consumed=consumed,
-                               admissions=state["admissions"])
+    report = results.standings(bundle, directory, spool, trust, assets, admissions=state["admissions"])
     for candidate in report["results"]:
         adapter = candidate["adapter"]
         key = state["admissions"][adapter][receipts.RESERVE_HASH]
+        with ledger(trust) as (db, _):
+            registered = registered_launch(db, trust, key)
+            probe = _probe_record(db, state, key)
+        require(registered is not None, "missing registered launch")
         balance, refs = receipts.checked_settlement(
-            records / adapter, trust, key, state["assignment"], handoff=candidate.pop("handoff"))
-        returned = candidate.pop("settlement")
-        require(returned["invoice"] == refs["invoice"] and returned["teardown"] == refs["teardown"] and
-                returned["billed_micros"] == balance["billed_micros"], "unreconciled action probe")
-        # The shadow replay already retires the invoice and teardown.
-        consumed.append(refs["reconciliation"])
+            records / adapter, trust, key, state["assignment"], handoff=candidate.pop("handoff"),
+            registered_launch=registered, probe=probe)
+        consumed.extend(refs.values())
         candidate["proof"] = dict(balance=balance)
     return advance(trust, state, report, consumed)
 
@@ -195,6 +200,135 @@ def entrant(state, index):
     single = dict(plan, entries=[entry], sealed=[plan["sealed"][index]])
     return dict(cohort=canonical(state), plan=single, finalist=entry["adapter"], assignment=state["assignment"],
                 reservation=state["admissions"][entry["adapter"]][receipts.RESERVE_HASH])
+
+
+def _launch_record(db, trust, reservation):
+    """Recheck the signed observation on every use, including after cancellation."""
+    require(type(reservation) is str and reservation.startswith("sha256:"), "invalid reservation")
+    digest(reservation[7:])
+    row = db.execute("SELECT digest,record FROM champion_launches WHERE reservation=?",
+                     (reservation,)).fetchone()
+    if row is None:
+        return None
+    record = _json(row[1])
+    doc = record["certificate"]
+    verify(doc, LAUNCH_HASH, custody.PROOF_HASH, trust)
+    require(canonical(record) == row[0] and doc["reservation"] == reservation
+            and all(record["launch"][k] == v for k, v in doc["launch"].items()), "damaged launch record")
+    return record
+
+
+def registered_launch(db, trust, reservation):
+    record = _launch_record(db, trust, reservation)
+    return canonical(record["launch"]) if record is not None else None
+
+
+def launch_status(trust, reservation):
+    with ledger(trust) as (db, _):
+        record = _launch_record(db, trust, reservation)
+        require(record is not None, "no registered launch")
+        return record
+
+
+def launch_scope(state, reservation):
+    if state["stage"] == "discovery":
+        indexes = [i for i, entry in enumerate(state["plan"]["entries"])
+                   if state["admissions"][entry["adapter"]][receipts.RESERVE_HASH] == reservation]
+        require(len(indexes) == 1, "reservation not in active discovery")
+        return entrant(state, indexes[0])
+    require(state["stage"] == "confirmation" and state["reservation"] == reservation,
+            "reservation not in active confirmation")
+    return state
+
+
+def launch_body(state, reserve, launch):
+    key = reserve[receipts.RESERVE_HASH]
+    scope = launch_scope(state, key)
+    require(reserve["protocol"] == scope["plan"]["protocol"] and
+            reserve["cases"] == len(scope["plan"]["cases"]) and
+            reserve["hotkey"] == scope["plan"]["entries"][0]["hotkey"], "wrong launch funding scope")
+    require(receipts.active(reserve), "inactive funding")
+    access.verify_launch(launch, state["assignment"])
+    require(reserve["issued"] <= launch["issued"] < reserve["expires"], "launch outside funding window")
+    access.fresh_launch(launch, time.time())
+    return dict(head=canonical(scope), reservation=key, launch=launch)
+
+
+def launch_request(trust, folder, observation):
+    """Prepare a custody observation for independent signing before registration."""
+    with ledger(trust) as (db, state):
+        reserve = receipts.reservation(folder, trust)
+        require(registered_launch(db, trust, reserve[receipts.RESERVE_HASH]) is None, "launch already registered")
+        return sponsor.unsigned(launch_body(state, reserve, observation), LAUNCH_HASH)
+
+
+def launch(trust, folder, observation):
+    """Register exactly one custody-signed launch before handing work to a worker."""
+    fields(observation, "head reservation launch " + LAUNCH_HASH + " signature")
+    verify(observation, LAUNCH_HASH, custody.PROOF_HASH, trust)
+    with ledger(trust) as (db, state):
+        reserve = receipts.reservation(folder, trust)
+        key = reserve[receipts.RESERVE_HASH]
+        require(registered_launch(db, trust, key) is None, "launch already registered")
+        body = launch_body(state, reserve, observation["launch"])
+        require(all(observation[k] == v for k, v in body.items()), "wrong launch scope")
+        # A pre-signed capture cannot know this reservation's registration nonce.
+        bound = dict(observation["launch"], registration=secrets.token_hex(32), registered=int(time.time()))
+        record = dict(certificate=observation, launch=bound)
+        db.execute("INSERT INTO champion_launches VALUES (?,?,?)",
+                   (key, canonical(record), json.dumps(record)))
+        return record
+
+
+def _active_launch(db, trust, grant):
+    record = _launch_record(db, trust, grant[receipts.RESERVE_HASH])
+    require(record is not None, "missing registered launch")
+    access.fresh_launch(record["launch"], time.time())
+    require(receipts.active(grant), "inactive funding")
+    return record["launch"]
+
+
+def _probe_key(reservation):
+    return canonical(["glimmer-registered-probe-v1", reservation])
+
+
+def _probe_record(db, state, key):
+    if state["stage"] != "discovery" or state["lock"]["mode"] != "action_probe":
+        return None
+    row = db.execute("SELECT owner FROM used WHERE ref=?", (_probe_key(key),)).fetchone()
+    return dict(plan=canonical(state["plan"]), issued=row[0] if row else None)
+
+
+@contextmanager
+def probe_issuance(trust, work, proof):
+    """Serialize each private handoff against cancellation and other issuers."""
+    require("champion" in trust, "missing champion ledger for probe launch")
+    with ledger(trust) as (db, state):
+        require(state["stage"] == "discovery" and state["lock"]["mode"] == "action_probe"
+                and state["lock"]["build"] == sponsor.build_digest()
+                and canonical(state["plan"]) == trust["plan"], "wrong action probe round")
+        index = state["offers"].index(work["offer"])
+        adapter = state["plan"]["entries"][index]["adapter"]
+        require(adapter == work["models"]["adapter"], "wrong probe adapter")
+        grant = state["admissions"][adapter]
+        sponsor.check_admission(work, grant)
+        launch = _active_launch(db, trust, grant)
+        require(proof.get("probe_launch") == access.probe_launch(launch)
+                and proof["verified"] >= launch["registered"], "wrong registered launch")
+        key = grant[receipts.RESERVE_HASH]
+        funding.consume(db, proof[custody.PROOF_HASH], [
+            _probe_key(key), work["lease"]["custody"], canonical(proof["session"]["hash"]),
+            canonical(proof["recipient"])])
+    # Commit before exposing a signable file. Reacquire the same writer lock
+    # to exclude a concurrent cancellation throughout export. Never retry an
+    # interrupted export as a new issue, even if no file survived.
+    with ledger(trust) as (db, current):
+        require(canonical(current) == canonical(state)
+                and _probe_record(db, current, key)["issued"] == proof[custody.PROOF_HASH],
+                "probe cancelled or issuance changed")
+        _active_launch(db, trust, grant)
+        custody.fresh(proof, time.time())
+        yield
 
 
 def compare(trust, directory):
@@ -209,6 +343,9 @@ def compare(trust, directory):
         single = entrant(state, index)
         folder = directory / entry["adapter"]
         passes, proof, refs, attempts = receipts.reconstruct(single, folder, trust, cohort_grades=grades)
+        with ledger(trust) as (db, _):
+            registered = registered_launch(db, trust, single["reservation"])
+        require(registered is not None and proof["launch"] == registered, "wrong registered launch")
         result = confirmation.discover(single["plan"], passes, canonical(single["plan"]),
                                        cohort=len(plan["entries"]))
         hardware.add(proof["hardware"])
@@ -222,7 +359,7 @@ def compare(trust, directory):
 
 def advance(trust, state, report, consumed):
     plan, lock = state["plan"], state["lock"]
-    keys = ("adapter", "disposition", "signals", "worst_net_gain", "sum_net_gain",
+    keys = ("adapter", "disposition", "signals", "worst_net_gain", "sum_net_gain", "worst_route_gain",
             "savings_bps", "vetoes", "proof", "holm_p")
     standings = [{k: r[k] for k in keys if k in r} for r in report["results"]]
     with ledger(trust) as (db, live):
@@ -270,6 +407,9 @@ def review_request(state, folder, trust):
     require(state["stage"] == "confirmation", "no open confirmation")
     require(state["build"] == sponsor.build_digest(), "different confirmation build")
     passes, proof, refs, attempts = receipts.reconstruct(state, folder, trust)
+    with ledger(trust) as (db, _):
+        registered = registered_launch(db, trust, state["reservation"])
+    require(registered is not None and proof["launch"] == registered, "wrong registered launch")
     result = confirmation.confirm(state["plan"], passes, canonical(state["plan"]))
     claims = sorted(set(state["signals"]).intersection(result["signals"]))
     review = sponsor.unsigned(dict(scope=RULES, previous=canonical(state), proof=proof,
@@ -313,8 +453,10 @@ def cancel(trust, stop, records=None):
         bills = {}
         for adapter, key in outstanding.items():
             folder = records / adapter if state["stage"] == "discovery" else records
+            scope = launch_scope(state, key)
             bills[adapter], refs = receipts.checked_settlement(
-                folder, trust, key, state["assignment"], cancelled=True)
+                folder, trust, key, state["assignment"], cancelled=True, state=scope, probe=_probe_record(db, state, key),
+                registered_launch=registered_launch(db, trust, key))
             funding.consume(db, stop[STOP_HASH], refs.values())
         return append(db, state, "cancelled", stop=stop, settlements=bills)
 
@@ -403,7 +545,7 @@ def main(argv=None):
     def command(name, *paths):
         parser = commands.add_parser(name)
         for key in (*paths, "out"):
-            parser.add_argument(key, type=str if key == "adapter" else Path)
+            parser.add_argument(key, type=str if key in ("adapter", "reservation") else Path)
         return parser
 
     command("status")
@@ -414,6 +556,9 @@ def main(argv=None):
     command("confirmation-quote", "offer", "funds")
     command("draw", "slate", "pool", "holdout", "lock", "records")
     command("entrant", "adapter")
+    command("launch-request", "folder", "observation")
+    command("launch", "folder", "signed")
+    command("launch-status", "reservation")
     command("compare", "directory")
     command("confirm-draw", "pool", "folder")
     command("nominate", "bundle", "directory", "spool", "assets", "records")
@@ -426,24 +571,36 @@ def main(argv=None):
     def load(path):
         return _json(read_regular_file(path))
 
+    def load_slate():
+        slate = load(args.slate)
+        check_assets(args.slate.parent, slate)
+        return slate
+
     if args.command == "status":
         result = status(trust)
     elif args.command == "statement":
         result = statement(trust, load(args.offer), canonical(load(args.closed)))
     elif args.command == "lock":
         with ledger(trust) as (db, state):
-            result = request(db, state, trust, load(args.slate), load(args.pool), load(args.holdout), args.mode)
+            result = request(db, state, trust, load_slate(), load(args.pool), load(args.holdout), args.mode)
     elif args.command in ("discovery-quote", "confirmation-quote"):
         context = dict(slate=load(args.slate), lock=load(args.lock)) if args.command == "discovery-quote" else {}
         result = quote(trust, load(args.offer), load(args.funds), **context)
     elif args.command == "draw":
-        result = begin(trust, load(args.slate), load(args.pool), load(args.holdout), load(args.lock), args.records)
+        result = begin(trust, load_slate(), load(args.pool), load(args.holdout), load(args.lock), args.records)
     elif args.command == "entrant":
-        state = status(trust)
-        require(state["stage"] == "discovery" and state["lock"]["mode"] == "workflows",
-                "no workflow discovery")
-        index = [e["adapter"] for e in state["plan"]["entries"]].index(digest(args.adapter))
-        result = entrant(state, index)
+        with ledger(trust) as (db, state):
+            require(state["stage"] == "discovery" and state["lock"]["mode"] == "workflows",
+                    "no workflow discovery")
+            index = [e["adapter"] for e in state["plan"]["entries"]].index(digest(args.adapter))
+            result = entrant(state, index)
+            _active_launch(db, trust, state["admissions"][args.adapter])
+    elif args.command == "launch-request":
+        result = launch_request(trust, args.folder, load(args.observation))
+    elif args.command == "launch":
+        result = launch(trust, args.folder, load(args.signed))
+    elif args.command == "launch-status":
+        result = launch_status(trust, args.reservation)
     elif args.command == "compare":
         result = compare(trust, args.directory)
     elif args.command == "confirm-draw":

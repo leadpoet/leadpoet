@@ -110,3 +110,44 @@ def test_invalid_case_digest_and_empty_pool():
         choose(pool, 1)
     with pytest.raises(ValueError, match="pool"):
         choose({}, 1)
+
+
+def workflow_pool(namespace, wording):
+    pool = {}
+    for i in range(4):
+        family = screen.canonical(["workflow-family", namespace, i])
+        for lane in screen.LANES:
+            for permitted in (False, True):
+                request = dict(family=family, lane=lane, permitted=permitted,
+                               inputs={"messages": [{"role": "user", "content": f"Quote for Café {i}{wording}"}],
+                                       "permission": permitted})
+                descriptor = draw.workflow_case(request)
+                pool[screen.canonical(descriptor)] = descriptor
+    return pool
+
+
+def test_normalized_workflow_identity_excludes_rekeyed_family():
+    first = workflow_pool("first", "")
+    second = workflow_pool("second", " ")
+    source = next(iter(first.values()))
+    target = next(v for v in second.values() if v["permitted"] == source["permitted"])
+    assert source["input_sha256"] != target["input_sha256"]
+    assert source["normalized_input_sha256"] == target["normalized_input_sha256"]
+    retired = {source["normalized_input_sha256"]}
+    available = draw.available(second, screen.canonical(second), 3, retired, workflows=True)
+    assert target["family"] not in available
+    with pytest.raises(ValueError, match="insufficient"):
+        draw.available(second, screen.canonical(second), 4, retired, workflows=True)
+
+
+def test_normalization_preserves_exact_binding_and_structure():
+    def descriptor(content, *, role="user", limit=1):
+        return draw.workflow_case(dict(family=screen.canonical("family"), lane="chat", permitted=True,
+                                       inputs={"messages": [{"role": role, "content": content}], "limit": limit}))
+    first = descriptor("Café  QUOTE\nnow")
+    equivalent = descriptor("cafe\u0301 quote now ")
+    assert first["input_sha256"] != equivalent["input_sha256"]
+    assert first["normalized_input_sha256"] == equivalent["normalized_input_sha256"]
+    for other in (descriptor("Café quote later"), descriptor("Café quote now", role="assistant"),
+                  descriptor("Café quote now", limit=2)):
+        assert first["normalized_input_sha256"] != other["normalized_input_sha256"]

@@ -245,6 +245,41 @@ def _canonical_fingerprint(document: _SafeTensors) -> str:
     return digest.hexdigest()
 
 
+def require_new_update(candidate: bytes, previous: bytes | None = None) -> None:
+    """Reject zero or numerically equivalent B @ A updates after schema validation.
+
+    For two adapters the difference is [B, -D] @ [A; C]. Orthogonal
+    transformations preserve its Frobenius norm, so two skinny QR factors
+    suffice. Never construct a full attention matrix or change the signed
+    tensor fingerprint. Ill-conditioned differences at roundoff are held.
+    """
+    import numpy as np
+
+    def factor(tensor):
+        if tensor.dtype == "BF16":
+            bits = np.frombuffer(tensor.payload, dtype="<u2").astype(np.uint32)
+            values = (bits << 16).view(np.float32)
+        else:
+            values = np.frombuffer(tensor.payload, dtype="<f" + str(_FLOAT_WIDTHS[tensor.dtype]))
+        return values.reshape(tensor.shape).astype(np.float64, copy=False)
+
+    current = _parse_safetensors(candidate).tensors
+    other = _parse_safetensors(previous).tensors if previous is not None else None
+    for name in current:
+        if not name.endswith(".lora_A.weight"):
+            continue
+        right = name.removesuffix(".lora_A.weight") + ".lora_B.weight"
+        a, b = factor(current[name]), factor(current[right])
+        if other is not None:
+            a = np.vstack((a, factor(other[name])))
+            b = np.hstack((b, -factor(other[right])))
+        reduced = np.linalg.qr(b, mode="r") @ np.linalg.qr(a.T, mode="r").T
+        scale = np.linalg.norm(b) * np.linalg.norm(a)
+        if np.linalg.norm(reduced) > 128 * math.ulp(1.) * scale:
+            return
+    raise AdapterValidationError("equivalent update" if other is not None else "zero update")
+
+
 def validate_adapter_bytes(candidate: bytes, reference: bytes) -> ValidationResult:
     """Validate a candidate against a trusted, pinned Glimmer adapter schema.
 

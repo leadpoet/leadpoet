@@ -35,6 +35,7 @@ def pack(candidate, reference, reference_sha256, parent, protocol, hotkey, recip
     data = adapter.read_regular_file(adapter._candidate_file_path(candidate))
     checked = adapter.validate_adapter_bytes(data, ref)
     screen.require(checked.sha256 != screen.digest(parent), "incumbent replay")
+    adapter.require_new_update(data)
     raw = adapter.read_regular_file(recipe, intake.JSON_LIMIT)
     intake.check_recipe(raw, parent)
     reveal, sealed = entry.seal(protocol, hotkey, checked.sha256, sha256(raw).hexdigest())

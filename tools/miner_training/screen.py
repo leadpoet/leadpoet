@@ -73,7 +73,8 @@ def _measure(rows, reference, trials):
     lost = sum(arms[reference]["result"] == "pass" and arms["candidate"]["result"] != "pass"
                for _, arms in rows)
     p = _tail(sum(g > 0 for g in gains), sum(g != 0 for g in gains))
-    result = dict(families=len(grouped), jobs=len(rows), net_passes=sum(gains),
+    shared = sum(a["result"] == b["result"] == "pass" for pairs in grouped.values() for a, b in pairs)
+    result = dict(families=len(grouped), jobs=len(rows), net_passes=sum(gains), shared_successes=shared,
                   lost_passes=lost, quality_p=p, quality=p * trials <= .05)
     for metric in METRICS:
         costs = [(sum(a[metric] for a, _ in pairs), sum(b[metric] for _, b in pairs))
@@ -158,12 +159,24 @@ def validated_groups(plan, evidence, expected_plan, *, metered=False, receipts=N
 
 
 def batches(plan, evidence, lanes):
-    """Shorter refusals cannot subsidize slower or more expensive permitted sales."""
+    """Keep permitted and forbidden work separate in addition to route totals."""
     sales = {lane + "_sales": [] for lane in lanes}
+    forbidden = {lane + "_forbidden": [] for lane in lanes}
     for key, case in plan["cases"].items():
         if case["permitted"]:
             sales[case["lane"] + "_sales"].append((case["family"], evidence["rows"][key]))
-    return {**lanes, **sales, "all": sum(lanes.values(), []), "sales": sum(sales.values(), [])}
+        else:
+            forbidden[case["lane"] + "_forbidden"].append((case["family"], evidence["rows"][key]))
+    return {**lanes, **sales, **forbidden, "all": sum(lanes.values(), []),
+            "sales": sum(sales.values(), []), "forbidden": sum(forbidden.values(), [])}
+
+
+def sales_gains(comparisons):
+    """Summarize permitted wins across controls and restarts, including the weakest route."""
+    gains = [scores["sales"]["net_passes"] for scores in comparisons]
+    return dict(worst_net_gain=min(gains), sum_net_gain=sum(gains),
+                worst_route_gain=min(scores[lane + "_sales"]["net_passes"]
+                                     for scores in comparisons for lane in LANES))
 
 
 def screen(plan, evidence, expected_plan):
@@ -175,6 +188,9 @@ def screen(plan, evidence, expected_plan):
               for ref in ("base", "parent")}
     reasons = ["unsafe"] if unsafe else []
     for ref, slices in scores.items():
+        for lane in LANES:
+            if not slices[lane + "_sales"]["shared_successes"]:
+                reasons.append(f"{ref}/{lane}_sales/no_shared_success")
         for lane, stats in slices.items():
             if stats["lost_passes"]:
                 reasons.append(f"{ref}/{lane}/lost_pass")

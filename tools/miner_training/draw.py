@@ -1,6 +1,21 @@
 """Offline, deterministic draw of complete fresh families from a pinned pool."""
 
+import unicodedata
+
 from .screen import LANES, canonical, digest, fields, require
+from .sales import contains_public_practice
+
+
+def _normalized_input(value):
+    # This identity is only for excluding reuse. Exact inputs remain separately
+    # bound, and keys, types, list order and non-string values stay unchanged.
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", " ".join(value.split()).casefold())
+    if isinstance(value, dict):
+        return {key: _normalized_input(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalized_input(item) for item in value]
+    return value
 
 
 def workflow_case(request):
@@ -8,8 +23,11 @@ def workflow_case(request):
     fields(request, "family lane permitted inputs")
     require(request["lane"] in LANES and type(request["permitted"]) is bool, "invalid workflow metadata")
     require(type(request["inputs"]) is dict and request["inputs"], "missing workflow input")
+    require(not contains_public_practice(request["inputs"]), "public practice in workflow input")
     return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
-                input_sha256=canonical(request["inputs"]))
+                input_sha256=canonical(request["inputs"]),
+                normalized_input_sha256=canonical(["sn71-workflow-normalized-input-v1",
+                                                   _normalized_input(request["inputs"])]))
 
 
 def available(pool, pool_pin, count, retired, *, workflows=False):
@@ -30,17 +48,19 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
     families, inputs, reused = {}, {}, set()
     for key, case in pool.items():
         digest(key)
-        fields(case, "family lane permitted input_sha256" if workflows else "family lane permitted")
+        fields(case, "family lane permitted input_sha256 normalized_input_sha256"
+               if workflows else "family lane permitted")
         family = digest(case["family"])
         lane, permitted = case["lane"], case["permitted"]
         require(lane in LANES and type(permitted) is bool, "invalid case")
         if workflows:
-            fingerprint = digest(case["input_sha256"])
             require(key == canonical(case), "unbound workflow metadata")
-            require(inputs.setdefault(fingerprint, (family, permitted)) == (family, permitted),
-                    "input shared across families or permissions")
-            if fingerprint in retired:
-                reused.add(family)
+            for field in ("input_sha256", "normalized_input_sha256"):
+                fingerprint = digest(case[field])
+                require(inputs.setdefault(fingerprint, (family, permitted)) == (family, permitted),
+                        "input shared across families or permissions")
+                if fingerprint in retired:
+                    reused.add(family)
         pairs = families.setdefault(family, {})
         require((lane, permitted) not in pairs, "duplicate family control")
         pairs[lane, permitted] = key

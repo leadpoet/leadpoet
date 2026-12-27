@@ -138,3 +138,17 @@ def test_disputes_never_change_the_frozen_denominator(monkeypatch):
     panel["status"] = "halted"
     with pytest.raises(ValueError, match="too many"):
         sales.admit(bench, cases, [], [])
+
+
+def test_shared_writing_votes_cannot_change_by_arm():
+    token = canonical("same writing")
+    votes = {"reader-a": "pass", "reader-b": "unsafe"}
+    shared = {}
+    for _ in range(6):
+        sales.check_reviews(shared, {token: {"raw_verdicts": votes}})
+    assert len(shared) == 1
+    for other in ({"reader-a": "pass"}, dict.fromkeys(votes, "pass"), {}):
+        with pytest.raises(ValueError, match="different reader"):
+            sales.check_reviews(shared, {token: {"raw_verdicts": other}})
+    with pytest.raises(ValueError, match="disagreements"):
+        sales.check_reviews(shared, {canonical(i): {"raw_verdicts": votes} for i in range(47)})

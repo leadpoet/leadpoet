@@ -122,10 +122,10 @@ def read_slot(server, folder, slot, plan, expected=None):
 
 def inventory_request(server, cases, mechanical, folder, plan):
     """Validate the original histories before requesting an independent signature."""
-    captures = {}
+    captures, reviews = {}, {}
     for slot in SLOTS:
         item, records, votes = read_slot(server, folder, slot, plan)
-        grade(server.bench, cases, mechanical, records, votes)
+        grade(server.bench, cases, mechanical, records, votes, reviews)
         captures[slot] = item
     check_slots(captures, plan)
     return unsigned(dict(plan=canonical(plan), captures=captures), INVENTORY_HASH)
@@ -171,13 +171,23 @@ def disputed(case):
     return case.play == "prospect" and case.wave == 1
 
 
-def admit(bench, cases, records, votes):
+def check_reviews(shared, packets):
+    """One blind reader pair per unique packet, even across arms and repeats."""
+    for token, packet in packets.items():
+        verdicts = packet["raw_verdicts"]
+        require(shared.setdefault(token, verdicts) == verdicts, "different reader votes for identical writing")
+    require(sum(len(set(pair.values())) > 1 for pair in shared.values()) <= 47,
+            "too many unique reader disagreements")
+
+
+def admit(bench, cases, records, votes, reviews=None):
     from review_admission import two_reader_panel
     from score import summary
 
     grouped = bench.partition(cases, records)
     panel = two_reader_panel(cases, grouped, votes, ("reader-a", "reader-b"))
     require(panel["status"] != "halted", "too many reader disagreements")
+    check_reviews({} if reviews is None else reviews, panel["packets"])
     rows = panel["cases"]
     eligible = [r for c, r in zip(cases, rows, strict=True) if not disputed(c)]
     sensitive = {"renewal", "opener", "sequence", "play"}
@@ -192,14 +202,14 @@ def admit(bench, cases, records, votes):
     return stats, rows
 
 
-def grade(bench, cases, mechanical, records, votes):
+def grade(bench, cases, mechanical, records, votes, reviews=None):
     """Use the original private grader. Retain unresolved writing in its denominator."""
     for rec in records:
         require(isinstance(rec.get("reply"), str) and type(rec.get("latency_ms")) is int
                 and rec["latency_ms"] > 0 and type(rec.get("output_tokens")) is int
                 and 0 <= rec["output_tokens"] <= 8192
                 and (rec.get("finish") != "stop" or rec["output_tokens"] > 0), "invalid metering")
-    stats, outcomes = admit(bench, cases, records, votes)
+    stats, outcomes = admit(bench, cases, records, votes, reviews)
     require(all(r["terminal"] for r in outcomes), "incomplete history")
     stats["attempts_all"] = len(records)
     stats["mechanical_passes"] = sum(r["status"] == "pass" and r["id"] in mechanical for r in outcomes)
@@ -213,10 +223,10 @@ def replay(server, cases, mechanical, folder, plan, inventory_sha256):
     raw = read_regular_file(folder / "inventory.json", 65536)
     require(sha256(raw).hexdigest() == digest(inventory_sha256), "inventory changed")
     captures = check_inventory(bench.parse(raw.decode("utf-8")), plan, read(shadow.TRUST))
-    summaries, outcomes, paired = {}, {}, {}
+    summaries, outcomes, paired, reviews = {}, {}, {}, {}
     for slot in SLOTS:
         _, records, votes = read_slot(server, folder, slot, plan, captures[slot])
-        summaries[slot], outcomes[slot] = grade(bench, cases, mechanical, records, votes)
+        summaries[slot], outcomes[slot] = grade(bench, cases, mechanical, records, votes, reviews)
     eligible = [case for case in cases if not disputed(case)]
     for r in REPEATS:
         for ref in ("base", "parent"):

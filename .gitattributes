@@ -1,5 +1,8 @@
 leadpoet_verifier/identity/public_suffix_list.dat -text
+AGENTS.md text eol=lf
+CLAUDE.md text eol=lf
 # Miner signatures cover the exact published terms bytes.
+docs/gamma-lead-orders-miner-terms.md -text
 docs/tool-market-terms.md -text
 # Migration checks compare working files with the exact committed bytes.
 scripts/*.sql text eol=lf

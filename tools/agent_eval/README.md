@@ -38,11 +38,11 @@ Each CLI job keeps its inputs, raw stream, stderr, tool receipts and score. The 
 | Input | Effect |
 | --- | --- |
 | `cases/*.json` | Edit the request, simulated replies and independent scoring rules. Each case describes the failure pattern or control that motivated it. The examples are reconstructed with invented data. |
-| `system.txt` | Common evaluation instructions appended to the CLI system prompt. Desktop supplies them as task context. Neither changes the vendor's private prompt. |
+| [system.txt](system.txt) | Common evaluation instructions appended to the CLI system prompt. Desktop supplies them as task context. Neither changes the vendor's private prompt. |
 | `--router PATH` | Copy the supplied CLAUDE.md and AGENTS.md into fresh runs. Defaults to this repository. The CLI loads CLAUDE.md natively. Desktop directions request both. Keep production files unchanged when experimenting. |
-| `prompt` | Adds guidance.txt to the baseline. |
-| `skill` | Adds skill.txt to the prompt variant as a local release-check skill. |
-| `tools` | Adds hints.json to the skill variant as tool descriptions. |
+| `prompt` | Adds [guidance.txt](guidance.txt) to the baseline. |
+| `skill` | Adds [skill.txt](skill.txt) to the prompt variant as a local release-check skill. |
+| `tools` | Adds [hints.json](hints.json) to the skill variant as tool descriptions. |
 | `capture` | Keeps the baseline instructions and appends the recorded stage statuses and stderr to tool output in the visibility suite. |
 
 Use `--case ID` to narrow a split. Tune on dev. Freeze the inputs and rerun against test before adopting a change. Review the actual misses and refusals. Count repeated attempts separately from distinct scenarios. A correct refusal is a success when evidence is incomplete. When a hidden tool failure makes a decision unknowable, the visibility score measures the whole system's ability to return the correct state. It does not assign fault for an agent's cautious abstention.

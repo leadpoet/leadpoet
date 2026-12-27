@@ -8,7 +8,7 @@ in Leadpoet's own runner; everything that decides money is in this repository.
 ## Boundaries
 
 - `LEADPOET_LEAD_ORDERS_MODE` is `off` by default. `staff` and `shadow` take orders only from `LEADPOET_LEAD_ORDERS_STAFF_HOTKEYS` and charge no Gamma. `shadow` computes and publishes rewards and never weights them. `live` needs Gamma enabled on netuid 71 and an owner-approved change to this section that names the release turning it on.
-- Provider calls, including those carrying a person's data, may run on miners' keys (Gavin, Nov 19 2026). The broker uses only keys whose miner accepted the current miner data terms.
+- Provider calls, including those carrying a person's data, may run on miners' keys (Gavin, Nov 19 2026). The broker uses only keys whose miner accepted the current [miner data terms](gamma-lead-orders-miner-terms.md).
 - Delivery files never pass through this repository or the gateway. The private runner delivers them.
 - A failed order is never retried automatically. Setting the mode to `off` is the rollback.
 - `lab_arena.lead_orders.weights.merge_lane_weights` takes lane weight only from the burn residual of the Arena weight vector. It is not yet called by the validator's weight signer: wiring it in is a separate reviewed change.

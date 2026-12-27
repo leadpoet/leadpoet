@@ -49,5 +49,6 @@ The activation variable is unset by default. Removing it stops new quality
 rounds; already-created quality rounds must finish with their frozen rules.
 Never downgrade an active round or rewrite historical accepted judgments.
 
+See [emitted-claim controls](../tests/fixtures/admission_emitted_claims/README.md).
 Automated cases use controlled provider responses. They verify contract and
 flow behavior; they do not estimate a real-world false-negative rate.

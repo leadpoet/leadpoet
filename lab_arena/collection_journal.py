@@ -321,14 +321,30 @@ class WorkflowJournal:
 
     def read_decision_exchange(self, request_id, request_sha256):
         """Recover a single-turn evaluation against its reservation, before settlement."""
-        doc = self._read_saved("decision-exchange")
+        return self._read_exchange("decision-exchange", request_id, request_sha256, "response")
+
+    def read_campaign_exchange(self, request_id, request_sha256):
+        """Recover a private turn by reservation. This cannot authorize payment or a grade."""
+        if (not isinstance(request_id, str) or len(f"wire-{request_id}") > 128
+                or not re.fullmatch(r"eval-(?:0|[1-9][0-9]*)", request_id)):
+            raise ValueError("invalid campaign request ID")
+        doc = self._read_exchange(f"wire-{request_id}", request_id, request_sha256, "body_utf8")
+        cost = doc["miner_cost_microusd"]
+        generation = doc["provider_generation_id"]
+        if (not isinstance(generation, str) or not generation
+                or (cost is not None and (type(cost) is not int or cost < 0))):
+            raise ValueError("invalid campaign receipt fields")
+        return doc
+
+    def _read_exchange(self, kind, request_id, request_sha256, response_field):
+        doc = self._read_saved(kind)
         if (
             doc["run_id"] != self.run_id or doc["request_id"] != request_id
             or doc["request_sha256"] != request_sha256 or doc["http_status"] != 200
             or hashlib.sha256(doc["request_utf8"].encode()).hexdigest() != request_sha256
-            or hashlib.sha256(doc["response"].encode()).hexdigest() != doc["response_sha256"]
+            or hashlib.sha256(doc[response_field].encode()).hexdigest() != doc["response_sha256"]
         ):
-            raise ValueError("decision exchange differs from reservation or recorded hashes")
+            raise ValueError("provider exchange differs from reservation or recorded hashes")
         return doc
 
     def read_interrupted_call(self, request_id, request_sha256):
@@ -572,6 +588,37 @@ class CampaignExchanges:
     def __init__(self):
         self.turns = []
         self._receipts = {}
+
+    def record(self, journal, req, req_hash, resp_hash, status, cost, generation, wire, response, *, vault_receipt=None):
+        """Checkpoint a bound evaluation reply before receipt I/O, grading or another turn."""
+        if (req != f"eval-{len(self.turns)}" or status != 200
+                or (cost is not None and (type(cost) is not int or cost < 0))
+                or not isinstance(generation, str) or not generation or hashlib.sha256(wire).hexdigest() != req_hash
+                or hashlib.sha256(response).hexdigest() != resp_hash):
+            raise ValueError("invalid original campaign exchange")
+        if cost is None:
+            from lab_arena.collection_checkpoint import require_private_evidence
+
+            # Unpriced turns are never replay inputs. Preserve the private
+            # evidence checks on the existing unpriced wire format.
+            require_private_evidence({"operation_id": "openrouter.chat", "effective_parameters": json.loads(wire)})
+            require_private_evidence(json.loads(response))
+        journal.save(f"wire-{req}", {
+            "run_id": journal.run_id, "request_id": req, "request_sha256": req_hash,
+            "response_sha256": resp_hash, "http_status": status, "miner_cost_microusd": cost,
+            "provider_generation_id": generation, "request_utf8": wire.decode(), "body_utf8": response.decode(),
+            "vault_receipt": vault_receipt,
+        })
+        if cost is not None:
+            self.append(req, req_hash, resp_hash, cost, generation, response, vault_receipt)
+
+    def evaluation_interruption(self, journal, adapter, slot, grade):
+        """Keep verified objects with failed pointers separate from replayable exchanges."""
+        usage = interrupted_usage(adapter)
+        recovery = journal.recovery_fields() if journal else {}
+        if self.turns or usage or recovery:
+            return dict(slot=slot, grade=grade, exchanges=self.interrupted(), usage=usage, **recovery)
+        return None
 
     def append(self, request_id, req_hash, resp_hash, cost, generation, response, vault_receipt):
         self.turns.append({

@@ -108,7 +108,9 @@ The ICP and GTM workers save verified HTTP 200 exchanges privately before writin
 
 For a standing vault call, the private decision exchange or generator response (`saved/wire-<request_id>.json`) also preserves the original signed POST receipt in `vault_receipt` when available. The pointer identifies the immutable response object. Verify the signature against the original vault identity and check the job, request, and both byte hashes before using it as evidence. This record can survive a failed ledger write. It never authorizes a payment, a replay, or training use.
 
-For a failed P-panel or ranked campaign, follow the job’s artifact hash to its private interruption record. Each priced turn in `exchanges` keeps its own `vault_receipt` when available. Successful campaign results and replay inputs omit the signature. A missing signature on older evidence remains unknown.
+For a P-panel or ranked job that stopped before a final artifact was saved, start with the original reservation. Use `WorkflowJournal(objects, batch_id, job_id).read_campaign_exchange(request_id, request_sha256)` for the exact turn, such as `eval-0`. The private `saved/wire-eval-0.json` pointer leads to the bound request, reply, observed cost if known, and any vault receipt. The reader checks the request and reply hashes. Verify any signature against the original trusted identity separately. A checkpoint alone never authorizes payment, a grade or a retry.
+
+For a failed campaign with an artifact hash, follow it to the private interruption record. Each priced turn in `exchanges` keeps its own `vault_receipt` when available. Successful campaign results and replay inputs omit the signature. A missing checkpoint or signature on older evidence remains unknown.
 
 ### Recovering interrupted model calls
 

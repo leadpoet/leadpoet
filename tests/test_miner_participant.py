@@ -110,7 +110,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     import bittensor_wallet
     from lab_arena.signing import sign_document, signing_key_document
     from test_miner_champion import arena
-    from test_miner_champion_records import archive, assignment, deposit_data, fixture_chain, fixture_pool, funding_info
+    from test_miner_champion_records import archive, assignment, baseline, deposit_data, fixture_chain, fixture_pool, funding_info
     from tools.miner_training import access, champion as c, receipts, shadow
     from tools.miner_training.benchmark import write
 
@@ -159,7 +159,9 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     write(discovery, fixture_pool(32, "early"))
     write(holdout, fixture_pool(12, "fresh"))
     lock = tmp_path / "lock"
-    operator("lock", slate, discovery, holdout, tmp_path / "request")
+    records = tmp_path / "records"
+    baseline(records, x.reviewer, screen.read(slate))
+    operator("lock", slate, discovery, holdout, records, tmp_path / "request")
     signed(tmp_path / "request", lock, x.issuer, c.ROUND_HASH)
 
     approved_quotes = []
@@ -182,7 +184,6 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
         record_root = folder.parent if stage == "discovery" else folder
         write(record_root / "assignment.json", assignment(x.issuer, stage, screen.canonical(screen.read(head))))
 
-    records = tmp_path / "records"
     authorize(records / digest, lock, 192, "discovery", slate, lock)
     drawn = operator("draw", slate, discovery, holdout, lock, records, tmp_path / "draw")
     observation = launch(records / digest, drawn)

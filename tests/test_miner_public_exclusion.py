@@ -8,7 +8,7 @@ from tools.miner_training import draw, sales, screen
 
 def request(inputs):
     return dict(family=screen.canonical("new-private-family"), lane="chat",
-                permitted=True, inputs=inputs, contrast=["messages", 0, "content"])
+                permitted=True, inputs=inputs, expected_effects=[], contrast=["messages", 0, "content"])
 
 
 @pytest.mark.parametrize("seed", ["sn71-public-v1", "a different seed"])
@@ -59,7 +59,7 @@ def test_replay_rejects_public_input_even_with_valid_hashes(tmp_path):
     path.write_bytes(line)
     with pytest.raises(ValueError, match="public practice"):
         receipts.attempts(path, {"archive": hashlib.sha256(line).hexdigest()}, {"candidate": "synthetic"},
-                          {}, set(), {}, {}, {})
+                          {}, set(), {}, {}, {}, settings={})
 
 
 def test_replay_keeps_exact_binding_when_normalized_inputs_match(tmp_path):
@@ -81,4 +81,4 @@ def test_replay_keeps_exact_binding_when_normalized_inputs_match(tmp_path):
     path.write_bytes(line)
     with pytest.raises(ValueError, match="wrong raw exchange"):
         receipts.attempts(path, {"archive": hashlib.sha256(line).hexdigest()}, {"candidate": "synthetic"},
-                          {}, set(), {}, {}, {})
+                          {}, set(), {}, {}, {}, settings={})

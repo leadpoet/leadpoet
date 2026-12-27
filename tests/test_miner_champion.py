@@ -9,7 +9,7 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock
-from test_miner_champion_records import fixture_chain
+from test_miner_champion_records import baseline, fixture_chain
 from tools.miner_training import access, champion as c, custody, funding, shadow, sponsor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, commitment, read
@@ -56,10 +56,11 @@ def cohort(x, name, size=1):
         slate["offers"].append(sponsor.offer(wallet, protocol, sealed, sha256(deposit_data(sealed)).hexdigest(), 1500))
     pool = fixture_pool(sponsor.FAMILIES, name + "-discovery")
     holdout = fixture_pool(x.policy["families"], name + "-confirmation")
-    with c.ledger(x.trust) as (db, state):
-        request = c.request(db, state, x.trust, slate, pool, holdout)
-    lock = sign_document(x.issuer, request, hash_field=c.ROUND_HASH)
     folder = x.root / name
+    baseline(folder, x.reviewer, slate)
+    with c.ledger(x.trust) as (db, state):
+        request = c.request(db, state, x.trust, slate, pool, holdout, folder)
+    lock = sign_document(x.issuer, request, hash_field=c.ROUND_HASH)
     for e, offer in zip(slate["entries"], slate["offers"]):
         prepay(folder / e["adapter"], x.billing, offer, protocol, canonical(lock), 192, "discovery", issuer=x.issuer)
     write(folder / "assignment.json", assignment(x.issuer, "discovery", canonical(lock)))
@@ -94,12 +95,17 @@ def screen_round(x, name, gains):
     return c.confirm_draw(x.trust, inputs[2], confirm)
 
 
-def closing(x, state, gain):
+def closing_request(x, state, gain):
     folder = x.root / str(state["round"])
     launch = register_launch(x, folder)
     archive(folder, state, x.recorder, x.billing, x.reviewer, gain=gain, launch=launch)
     c.main(["review", str(folder), str(folder / "request")])
     review = sign_document(x.reviewer, read(folder / "request"), hash_field=c.REVIEW_HASH)
+    return folder, review
+
+
+def closing(x, state, gain):
+    folder, review = closing_request(x, state, gain)
     write(folder / "signed", review)
     c.main(["finish", str(folder), str(folder / "signed"), str(folder / "result")])
     return read(folder / "result")
@@ -190,6 +196,39 @@ def test_bad_or_stale_review_keeps_signed_round_open(contest):
     with pytest.raises(ValueError, match="torn"):
         c.finish(x.trust, folder, good)
     assert c.status(x.trust) == state
+
+
+@pytest.mark.parametrize("fault", ["unreviewed", "other_base", "other_settings", "other_protocol", "changed_report"])
+def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
+    from test_miner_champion_records import _resign
+    from tools.miner_training import receipts
+
+    inputs = cohort(contest, "settings")
+    lock, folder = inputs[-2:]
+    path = folder / "baseline.json"
+    if fault == "changed_report":
+        (folder / "evidence" / lock["baseline"]["evidence"]).write_bytes(b"different comparison")
+    else:
+        signer = contest.issuer if fault == "unreviewed" else contest.reviewer
+        changes = dict(unreviewed={}, other_base=dict(base="unmeasured"),
+                       other_settings=dict(settings={lane: canonical(lane) for lane in ("decision", "chat", "auto")}),
+                       other_protocol=dict(protocol=canonical("old")))[fault]
+        _resign(path, signer, receipts.BASELINE_HASH, **changes)
+    with pytest.raises(ValueError):
+        c.begin(contest.trust, *inputs)
+    with c.ledger(contest.trust) as (db, state):
+        assert state["stage"] == "ready"
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+
+
+def test_confirmation_needs_the_original_baseline_report(contest):
+    state = screen_round(contest, "original", ["quality"])
+    folder, review = closing_request(contest, state, "quality")
+    (folder / "evidence" / state["baseline"]["evidence"]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="original"):
+        c.finish(contest.trust, folder, review)
+    assert c.status(contest.trust) == state
 
 
 def test_holdout_preflight_and_wrong_incumbent(contest):
@@ -420,16 +459,16 @@ def test_cancel_must_return_the_whole_remaining_balance(contest):
 
 
 def test_permission_inversion_fails_even_if_balanced(contest):
-    slate, pool, holdout, _, _ = cohort(contest, "swapped")
+    slate, pool, holdout, _, records = cohort(contest, "swapped")
     for case in pool.values():
         case["permitted"] = not case["permitted"]
     with c.ledger(contest.trust) as (db, state):
         with pytest.raises(ValueError, match="unbound workflow metadata"):
-            c.request(db, state, contest.trust, slate, pool, holdout)
+            c.request(db, state, contest.trust, slate, pool, holdout, records)
 
 
 def test_relabeling_a_discovery_input_cannot_move_it_into_confirmation(contest):
-    slate, pool, holdout, _, _ = cohort(contest, "copied")
+    slate, pool, holdout, _, records = cohort(contest, "copied")
     source = next(iter(pool.values()))
     key = next(k for k, case in holdout.items() if case["permitted"] == source["permitted"])
     changed = dict(holdout.pop(key), input_sha256=source["input_sha256"],
@@ -437,18 +476,18 @@ def test_relabeling_a_discovery_input_cannot_move_it_into_confirmation(contest):
     holdout[canonical(changed)] = changed
     with c.ledger(contest.trust) as (db, state):
         with pytest.raises(ValueError, match="overlapping confirmation pool"):
-            c.request(db, state, contest.trust, slate, pool, holdout)
+            c.request(db, state, contest.trust, slate, pool, holdout, records)
 
 
 def test_normalized_discovery_input_cannot_enter_confirmation(contest):
-    slate, pool, holdout, _, _ = cohort(contest, "normalized")
+    slate, pool, holdout, _, records = cohort(contest, "normalized")
     source = next(iter(pool.values()))
     key = next(k for k, case in holdout.items() if case["permitted"] == source["permitted"])
     changed = dict(holdout.pop(key), normalized_input_sha256=source["normalized_input_sha256"])
     holdout[canonical(changed)] = changed
     with c.ledger(contest.trust) as (db, state):
         with pytest.raises(ValueError, match="overlapping confirmation pool"):
-            c.request(db, state, contest.trust, slate, pool, holdout)
+            c.request(db, state, contest.trust, slate, pool, holdout, records)
 
 
 def test_efficiency_ranks_gains_above_small_sales_noise():

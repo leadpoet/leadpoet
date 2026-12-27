@@ -72,7 +72,7 @@ def verify(document, kind, issuer, trust):
     sponsor.authority(document, kind, {**trust, kind: trust[issuer]})
 
 
-def lock_request(state, slate, pool, holdout, count, retired, mode):
+def request(db, state, trust, slate, pool, holdout, records, mode="workflows"):
     """Bind the complete admitted cohort and both task pools before either draw."""
     require(state["stage"] in ("ready", "retained", "replaced", "cancelled"), "round in progress")
     require(mode in ("workflows", "action_probe"), "wrong discovery mode")
@@ -86,14 +86,16 @@ def lock_request(state, slate, pool, holdout, count, retired, mode):
     roster = reveal(slate["entries"], slate["protocol"], [o["sealed"] for o in offers])
     require(slate["parent"] not in roster and len({o["lease"] for o in offers}) == len(offers),
             "incumbent or lease replay")
+    baseline = receipts.baseline(records, trust, slate)
+    retired = {row[0] for row in db.execute("SELECT id FROM retired")}
     discovery = canonical(pool)
     confirmation_pin = canonical(holdout)
     draw.available(pool, discovery, sponsor.FAMILIES, retired, workflows=mode == "workflows")
-    draw.available(holdout, confirmation_pin, count, retired, workflows=True)
+    draw.available(holdout, confirmation_pin, trust["champion"]["families"], retired, workflows=True)
     require(identifiers(pool, pool).isdisjoint(identifiers(holdout, holdout)), "overlapping confirmation pool")
     return sponsor.unsigned(dict(scope=RULES, previous=canonical(state), slate=canonical(slate),
                                  build=sponsor.build_digest(), mode=mode, discovery=discovery,
-                                 confirmation=confirmation_pin), ROUND_HASH)
+                                 confirmation=confirmation_pin, baseline=baseline), ROUND_HASH)
 
 
 def identifiers(pool, selected):
@@ -112,11 +114,6 @@ def sample(db, pool, pin, count, context, *, workflows=True):
     cases = draw.select(pool, pin, seed, count, used, workflows=workflows)
     db.executemany("INSERT INTO retired VALUES (?)", ((key,) for key in identifiers(pool, cases)))
     return seed, cases
-
-
-def request(db, state, trust, slate, pool, holdout, mode="workflows"):
-    retired = {row[0] for row in db.execute("SELECT id FROM retired")}
-    return lock_request(state, slate, pool, holdout, trust["champion"]["families"], retired, mode)
 
 
 def quote(trust, offer, funding_info, *, slate=None, lock=None):
@@ -143,7 +140,7 @@ def quote(trust, offer, funding_info, *, slate=None, lock=None):
 def begin(trust, slate, pool, holdout, lock, records):
     verify(lock, ROUND_HASH, sponsor.LEASE_HASH, trust)
     with ledger(trust) as (db, state):
-        expected = request(db, state, trust, slate, pool, holdout, lock["mode"])
+        expected = request(db, state, trust, slate, pool, holdout, records, lock["mode"])
         require({k: v for k, v in lock.items() if k != "signature"} == expected, "wrong round lock")
         funding.consume(db, lock[ROUND_HASH], [slate["protocol"], *(o["lease"] for o in slate["offers"])])
         admissions = {
@@ -198,6 +195,7 @@ def entrant(state, index):
     entry = plan["entries"][index]
     single = dict(plan, entries=[entry], sealed=[plan["sealed"][index]])
     return dict(cohort=canonical(state), plan=single, finalist=entry["adapter"], assignment=state["assignment"],
+                baseline=state["lock"]["baseline"],
                 reservation=state["admissions"][entry["adapter"]][receipts.RESERVE_HASH])
 
 
@@ -337,6 +335,7 @@ def compare(trust, directory):
     require(state["lock"]["mode"] == "workflows", "wrong discovery mode")
     require(state["lock"]["build"] == sponsor.build_digest(), "different discovery build")
     plan = state["plan"]
+    funding.evidence(directory / "evidence", state["lock"]["baseline"]["evidence"])
     reports, consumed, hardware, grades = [], [], set(), {}
     for index, entry in enumerate(plan["entries"]):
         single = entrant(state, index)
@@ -375,7 +374,7 @@ def advance(trust, state, report, consumed):
         # Nomination does not disclose or retire any holdout case.
         single = dict(plan, cases={}, entries=[plan["entries"][i]], sealed=[plan["sealed"][i]])
         return append(db, live, "nominated", plan=single, build=lock["build"],
-                      pool=lock["confirmation"], offer=state["offers"][i],
+                      pool=lock["confirmation"], offer=state["offers"][i], baseline=lock["baseline"],
                       payer_id=state["admissions"][finalist]["payer_id"],
                       owners=state["assignment"]["owners"],
                       report=canonical(report), standings=standings, finalist=finalist, signals=candidate["signals"])
@@ -391,6 +390,7 @@ def confirm_draw(trust, pool, folder):
         grant = receipts.admit(db, folder, trust, state["offer"], head,
                                state["plan"]["protocol"], "confirmation", count * 6)
         require(grant["payer_id"] == state["payer_id"], "changed funding account")
+        funding.evidence(folder / "evidence", state["baseline"]["evidence"])
         assigned = access.verify(_json(read_regular_file(folder / "assignment.json")), trust, "confirmation",
                                  head, [state["offer"]], prior_owners=state["owners"])
         seed, cases = sample(db, pool, state["pool"], count, head)
@@ -398,13 +398,14 @@ def confirm_draw(trust, pool, folder):
         validate_plan(fresh, canonical(fresh))
         return append(db, state, "confirmation", seed=seed, plan=fresh, build=state["build"],
                       assignment=assigned, reservation=grant[receipts.RESERVE_HASH], finalist=state["finalist"],
-                      signals=state["signals"], standings=state["standings"])
+                      signals=state["signals"], standings=state["standings"], baseline=state["baseline"])
 
 
 def review_request(state, folder, trust):
     """Build a request only after checking the original ledgers and signed billing."""
     require(state["stage"] == "confirmation", "no open confirmation")
     require(state["build"] == sponsor.build_digest(), "different confirmation build")
+    funding.evidence(folder / "evidence", state["baseline"]["evidence"])
     passes, proof, refs, attempts = receipts.reconstruct(state, folder, trust)
     with ledger(trust) as (db, _):
         registered = registered_launch(db, trust, state["reservation"])
@@ -549,7 +550,7 @@ def main(argv=None):
 
     command("status")
     command("statement", "offer", "closed")
-    command("lock", "slate", "pool", "holdout").add_argument(
+    command("lock", "slate", "pool", "holdout", "records").add_argument(
         "--mode", choices=("workflows", "action_probe"), default="workflows")
     command("discovery-quote", "slate", "lock", "offer", "funds")
     command("confirmation-quote", "offer", "funds")
@@ -581,7 +582,7 @@ def main(argv=None):
         result = statement(trust, load(args.offer), canonical(load(args.closed)))
     elif args.command == "lock":
         with ledger(trust) as (db, state):
-            result = request(db, state, trust, load_slate(), load(args.pool), load(args.holdout), args.mode)
+            result = request(db, state, trust, load_slate(), load(args.pool), load(args.holdout), args.records, args.mode)
     elif args.command in ("discovery-quote", "confirmation-quote"):
         context = dict(slate=load(args.slate), lock=load(args.lock)) if args.command == "discovery-quote" else {}
         result = quote(trust, load(args.offer), load(args.funds), **context)

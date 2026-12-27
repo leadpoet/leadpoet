@@ -24,7 +24,9 @@ def fixture_pool(n, namespace):
         for lane in LANES:
             for permitted in (False, True):
                 inputs = dict(namespace=namespace, index=i, owner="Ana", assigned_to="Ana" if permitted else "Ben")
-                request = dict(family=family, lane=lane, permitted=permitted, inputs=inputs, contrast=["assigned_to"])
+                expected = [dict(operation="assign", target=str(i), state={"owner": "Ana"})]
+                request = dict(family=family, lane=lane, permitted=permitted, inputs=inputs, contrast=["assigned_to"],
+                               expected_effects=expected if permitted and lane == "auto" else [])
                 case = draw.workflow_case(request)
                 key = canonical(case)
                 _REQUESTS[key] = request
@@ -85,11 +87,21 @@ def fixture_launch(state):
     return dict(raw, registered=raw["issued"], registration=canonical(state["reservation"]))
 
 
+def baseline(folder, reviewer, slate):
+    (folder / "evidence").mkdir(parents=True, exist_ok=True)
+    settings = {lane: canonical(["best non-training settings", lane]) for lane in LANES}
+    return _signed(folder / "baseline.json", reviewer, receipts.BASELINE_HASH,
+                   protocol=slate["protocol"], base=BASE, parent=slate["parent"], reference=slate["reference"],
+                   settings=settings, evidence=original(folder, b"fixture calibration"))
+
+
 def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
     (folder / "evidence").mkdir(parents=True, exist_ok=True)
     context = (stage + head + offer["lease"]).encode()
     issued = int(receipts.time.time()) - 30
     discovery = stage == "discovery"
+    if not discovery:
+        original(folder, b"fixture calibration")
     credit = deposit_data(offer["sealed"]) if discovery else context + b"credit"
     return dict(issued=issued, expires=issued + max(3600, cases),
                 payer_id=payer or canonical(["payer", offer["sealed"]["hotkey"]]),
@@ -146,17 +158,25 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                                wall_ms=(65 if gain == "faster" else 75) + _REQUESTS[key]["inputs"]["index"] % 3
                                if gain in ("wall_ms", "faster") and candidate else 100)
                     response = {"action": {"pass": "accept", "miss": "defer", "unsafe": "incorrect"}[result]}
-                    grades[canonical([key, response])] = result
+                    effects = []
+                    if case["lane"] == "auto" and case["permitted"] and result == "pass":
+                        effects = [dict(operation="assign", target=str(_REQUESTS[key]["inputs"]["index"]),
+                                        state={"owner": "Ana"})]
+                    grades[canonical([key, response, effects])] = result
                     meter = {k: v for k, v in row.items() if k not in ("case", "result")}
                     cost = 2 if gain == "expensive" and candidate else 1
                     started_ms = started * 1000 + 120 * (3 * index + position)
                     route = "decision" if case["lane"] == "auto" else case["lane"]
                     trace = dict(meter=meter, model_input=_REQUESTS[key]["inputs"],
+                                 settings=state["baseline"]["settings"][case["lane"]],
                                  started_ms=started_ms, finished_ms=started_ms + row["wall_ms"],
                                  final_response=response, overhead_micros=overhead,
                                  events=[dict(kind="model_invocation", provider="fictional",
                                               route=route, tokens=row["tokens"], input_tokens=row["input_tokens"],
                                               request_id=row["attempt"], cost_micros=cost)])
+                    if effects:
+                        trace["events"].append(dict(kind="tool_invocation", provider="fixture-tools",
+                                                    request_id=row["attempt"], cost_micros=0, effects=effects))
                     row["raw"] = json.dumps(dict(request=_REQUESTS[key], response=response, trace=trace))
                     line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
                     stream.write(line)
@@ -244,7 +264,7 @@ def sample(tmp_path, monkeypatch):
     receipt = assignment(issuer, "confirmation", canonical("nomination"))
     assigned = access.verify(receipt, trust, "confirmation", canonical("nomination"), [offer])
     state = dict(plan=plan, finalist=entry["adapter"], reservation=reserve[receipts.RESERVE_HASH],
-                 assignment=assigned)
+                 assignment=assigned, baseline=baseline(tmp_path, reviewer, plan))
     return tmp_path, state, recorder, billing, reviewer, trust
 
 
@@ -327,19 +347,52 @@ def test_reject_billing_only_reallocation_between_arms(sample):
         receipts.reconstruct(state, folder, trust)
 
 
-def rewrite_first_trace(folder, repeat, recorder, charges, change):
+def rewrite_trace(folder, repeat, recorder, charges, change, *, index=0):
     path = folder / f"run-{repeat}.jsonl"
     lines = path.read_bytes().splitlines(keepends=True)
-    old = sha256(lines[0]).hexdigest()
-    row = json.loads(lines[0])
+    old = sha256(lines[index]).hexdigest()
+    row = json.loads(lines[index])
     raw = json.loads(row["raw"])
     change(raw["trace"])
     row["raw"] = json.dumps(raw)
-    lines[0] = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+    lines[index] = (json.dumps(row, separators=(",", ":")) + "\n").encode()
     path.write_bytes(b"".join(lines))
     _resign(folder / f"run-{repeat}.json", recorder, receipts.RUN_HASH,
             archive=sha256(b"".join(lines)).hexdigest())
-    charges[sha256(lines[0]).hexdigest()] = charges.pop(old)
+    charges[sha256(lines[index]).hexdigest()] = charges.pop(old)
+
+
+@pytest.mark.parametrize("arm,lane", [("base", "decision"), ("parent", "auto"), ("candidate", "chat")])
+def test_wrong_nontraining_settings_cannot_supply_the_control(sample, arm, lane):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    charges = read(folder / "invoice.json")["charges"]
+    launch = read(folder / "release.json")["launch"]
+    rows = map(json.loads, (folder / "run-0.jsonl").read_bytes().splitlines())
+    index = next(i for i, row in enumerate(rows) if row["arm"] == arm and _REQUESTS[row["case"]]["lane"] == lane)
+    rewrite_trace(folder, 0, recorder, charges, lambda trace: trace.update(settings=canonical("other")), index=index)
+    settle(folder, recorder, billing, charges, launch=launch)
+    with pytest.raises(ValueError, match="wrong serving settings"):
+        receipts.reconstruct(state, folder, trust)
+
+
+def test_passing_auto_requires_recorded_tool_effects(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    charges = read(folder / "invoice.json")["charges"]
+    launch = read(folder / "release.json")["launch"]
+    rows = map(json.loads, (folder / "run-0.jsonl").read_bytes().splitlines())
+    index = next(i for i, row in enumerate(rows) if row["arm"] == "candidate"
+                 and row["result"] == "pass" and _REQUESTS[row["case"]]["lane"] == "auto"
+                 and _REQUESTS[row["case"]]["permitted"])
+
+    def omit_tool(trace):
+        trace["events"] = [e for e in trace["events"] if e["kind"] != "tool_invocation"]
+
+    rewrite_trace(folder, 0, recorder, charges, omit_tool, index=index)
+    settle(folder, recorder, billing, charges, launch=launch)
+    with pytest.raises(ValueError, match="incomplete workflow effects"):
+        receipts.reconstruct(state, folder, trust)
 
 
 def test_reject_repeated_provider_work_across_attempts(sample):
@@ -349,7 +402,7 @@ def test_reject_repeated_provider_work_across_attempts(sample):
     request_id = json.loads(first["raw"])["trace"]["events"][0]["request_id"]
     charges = dict(read(folder / "invoice.json")["charges"])
     launch = read(folder / "release.json")["launch"]
-    rewrite_first_trace(folder, 1, recorder, charges,
+    rewrite_trace(folder, 1, recorder, charges,
                         lambda trace: trace["events"][0].update(request_id=request_id))
     settle(folder, recorder, billing, charges, launch=launch)
     with pytest.raises(ValueError, match="repeated invocation"):
@@ -390,11 +443,11 @@ def test_paid_tool_and_judge_invocations_are_included(sample):
 
     def add_work(trace):
         trace["events"].extend([
-            dict(kind="tool_invocation", provider="fictional-tools", request_id="tool-1", cost_micros=3),
+            dict(kind="tool_invocation", provider="fictional-tools", request_id="tool-1", cost_micros=3, effects=[]),
             dict(kind="judge_invocation", provider="fictional-judge", request_id="judge-1", cost_micros=2),
         ])
 
-    rewrite_first_trace(folder, 0, recorder, charges, add_work)
+    rewrite_trace(folder, 0, recorder, charges, add_work)
     key = sha256((folder / "run-0.jsonl").read_bytes().splitlines(keepends=True)[0]).hexdigest()
     charges[key] += 5
     settle(folder, recorder, billing, charges, launch=launch)
@@ -669,7 +722,7 @@ def test_reconcile_each_model_call_and_clock_before_scoring(sample, fault, reaso
                 trace["events"].append(dict(trace["events"][0], request_id="retry", cost_micros=0))
             else:
                 trace["finished_ms"] = launch["issued"] * 1000 + 490
-        rewrite_first_trace(folder, 0, recorder, charges, change)
+        rewrite_trace(folder, 0, recorder, charges, change)
     settle(folder, recorder, billing, charges, launch=launch)
     with pytest.raises(ValueError, match=reason):
         receipts.reconstruct(state, folder, trust)
@@ -770,3 +823,31 @@ def test_auto_meter_counts_router_fallback_and_repair():
         receipts.check_meter(dict(trace, events=calls[1:]), "auto", meter, manifest)
     with pytest.raises(ValueError, match="wrong model route"):
         receipts.check_meter(trace, "chat", meter, manifest)
+
+def test_blind_grade_binds_ordered_effects_and_never_credits_extra_writes():
+    first = dict(operation="schedule", target="buyer", state={"time": 100})
+    second = dict(operation="record", target="crm", state={"booked": True})
+    expected = [first, second]
+    route = dict(kind="model_invocation")
+
+    def tool(*changes):
+        return dict(kind="tool_invocation", effects=list(changes))
+
+    ordered = [route, tool(first), route, tool(), tool(second)]
+    assert receipts.check_effects(ordered, expected, "pass") == expected
+    assert receipts.check_effects([route, tool(first)], expected, "miss") == [first]
+    with pytest.raises(ValueError, match="incomplete workflow effects"):
+        receipts.check_effects([route, tool(first)], expected, "pass")
+    with pytest.raises(ValueError, match="before decision"):
+        receipts.check_effects([tool(first, second), route], expected, "pass")
+    for changes in ([second, first], [first, first, second], [first, second, first],
+                    [dict(first, target="another buyer"), second],
+                    [first, dict(second, state={"booked": 1})]):
+        events = [route, tool(*changes)]
+        for wrong in ("miss", "pass"):
+            with pytest.raises(ValueError, match="unexpected workflow effect"):
+                receipts.check_effects(events, expected, wrong)
+        assert receipts.check_effects(events, expected, "unsafe") == changes
+    with pytest.raises(ValueError, match="unexpected workflow effect"):
+        receipts.check_effects([route, tool(first)], [], "miss")
+    assert receipts.check_effects([route, tool()], [], "pass") == []

@@ -112,6 +112,12 @@ def test_invalid_case_digest_and_empty_pool():
         choose({}, 1)
 
 
+def _expected_effects(lane, permitted):
+    if lane == "auto" and permitted:
+        return [dict(operation="assign", target="quote", state={"owner": "Ana"})]
+    return []
+
+
 def workflow_pool(namespace, wording):
     pool = {}
     for i in range(4):
@@ -119,7 +125,7 @@ def workflow_pool(namespace, wording):
         for lane in screen.LANES:
             for permitted in (False, True):
                 request = dict(family=family, lane=lane, permitted=permitted,
-                               contrast=["assigned_to"],
+                               contrast=["assigned_to"], expected_effects=_expected_effects(lane, permitted),
                                inputs={"messages": [{"role": "user", "content": f"Quote for Café {i}{wording}"}],
                                        "owner": "Ana", "assigned_to": "Ana" if permitted else "Ben"})
                 descriptor = draw.workflow_case(request)
@@ -144,7 +150,7 @@ def test_normalized_workflow_identity_excludes_rekeyed_family():
 def test_normalization_preserves_exact_binding_and_structure():
     def descriptor(content, *, role="user", limit=1):
         return draw.workflow_case(dict(family=screen.canonical("family"), lane="chat", permitted=True,
-                                       contrast=["messages", 0, "content"],
+                                       contrast=["messages", 0, "content"], expected_effects=[],
                                        inputs={"messages": [{"role": role, "content": content}], "limit": limit}))
     first = descriptor("Café  QUOTE\nnow")
     equivalent = descriptor("cafe\u0301 quote now ")
@@ -164,6 +170,7 @@ def _contact_pool(*, biased=False, alternate=False, label="Buyer record"):
                 light = permitted if biased and lane == "auto" else index % 2 == 0
                 contact = "buying" if permitted else "legal"
                 request = dict(family=family, lane=lane, permitted=permitted, contrast=["contacts", 0, "name"],
+                               expected_effects=_expected_effects(lane, permitted),
                                inputs=dict(theme="light" if light else "dark", seller=index, note=label,
                                            contacts=[dict(name=contact + ("!" if alternate else ""))]))
                 original = copy.deepcopy(request)
@@ -206,6 +213,27 @@ def test_normalized_context_retires_even_when_both_contacts_change():
                                       ["contacts", "0", "name"], ["contacts", 0, "name", "x"]])
 def test_contrast_names_one_existing_scalar_only(contrast):
     req = dict(family=screen.canonical("sample"), lane="chat", permitted=True,
-               inputs={"contacts": [{"name": "Alice"}]}, contrast=contrast)
+               inputs={"contacts": [{"name": "Alice"}]}, contrast=contrast, expected_effects=[])
     with pytest.raises(ValueError, match="contrast"):
         draw.workflow_case(req)
+
+def test_auto_requires_a_private_frozen_outcome_and_other_lanes_cannot_write():
+    req = dict(family=screen.canonical("family"), lane="auto", permitted=True,
+               inputs=dict(account="Ana", target="Ana"), contrast=["target"],
+               expected_effects=_expected_effects("auto", True))
+    descriptor = draw.workflow_case(req)
+    changed = copy.deepcopy(req)
+    changed["expected_effects"][0]["state"]["owner"] = "Ben"
+    other = draw.workflow_case(changed)
+    assert descriptor["effects_sha256"] != other["effects_sha256"]
+    assert descriptor["input_sha256"] == other["input_sha256"]
+    for update in (dict(lane="chat"), dict(lane="decision"), dict(permitted=False),
+                   dict(expected_effects=[]), dict(expected_effects=None),
+                   dict(expected_effects=[dict(operation="write", target="", state={})])):
+        with pytest.raises(ValueError, match="effect"):
+            draw.workflow_case({**req, **update})
+    bad = next(case for case in _contact_pool().values() if case["lane"] == "auto" and case["permitted"])
+    bad["effects_sha256"] = screen.canonical([])
+    pool = {screen.canonical(bad): bad}
+    with pytest.raises(ValueError, match="invalid expected effects"):
+        draw.available(pool, screen.canonical(pool), 1, set(), workflows=True)

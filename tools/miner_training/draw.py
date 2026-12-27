@@ -8,7 +8,8 @@ from .screen import LANES, canonical, digest, fields, require
 INPUT_PINS = ("input_sha256", "normalized_input_sha256")
 PAIR_PINS = ("pair_sha256", "normalized_pair_sha256")
 WORKFLOW_PINS = INPUT_PINS + PAIR_PINS
-WORKFLOW_FIELDS = "family lane permitted " + " ".join(WORKFLOW_PINS)
+WORKFLOW_FIELDS = "family lane permitted effects_sha256 " + " ".join(WORKFLOW_PINS)
+NO_EFFECTS = canonical([])
 
 
 def _normalized_input(value):
@@ -37,16 +38,34 @@ def _pair_context(value, path):
     return masked
 
 
+def effects(items):
+    """Ordered state changes recorded by the independent synthetic tool sandbox."""
+    require(type(items) is list, "missing workflow effects")
+    for item in items:
+        fields(item, "operation target state")
+        require(all(type(item[k]) is str and item[k].strip() for k in ("operation", "target"))
+                and type(item["state"]) is dict and item["state"], "invalid workflow effect")
+    return items
+
+
+def _check_effects(lane, permitted, pin):
+    require((digest(pin) != NO_EFFECTS) == (lane == "auto" and permitted),
+            "invalid expected effects for workflow")
+
+
 def workflow_case(request):
     """Commit the private case metadata and exact input. Only inputs go to the model."""
-    fields(request, "family lane permitted inputs contrast")
+    fields(request, "family lane permitted inputs contrast expected_effects")
     require(request["lane"] in LANES and type(request["permitted"]) is bool, "invalid workflow metadata")
     require(type(request["inputs"]) is dict and request["inputs"], "missing workflow input")
     require(not contains_public_practice(request["inputs"]), "public practice in workflow input")
     path = request["contrast"]
     require(type(path) is list and path, "missing contrast path")
     context = _pair_context(request["inputs"], path)
+    expected = canonical(effects(request["expected_effects"]))
+    _check_effects(request["lane"], request["permitted"], expected)
     return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
+                effects_sha256=expected,
                 pair_sha256=canonical(["sn71-paired-context-v1", path, context]),
                 normalized_pair_sha256=canonical(["sn71-normalized-paired-context-v1",
                                                   path, _normalized_input(context)]),
@@ -80,6 +99,7 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
         require(lane in LANES and type(permitted) is bool, "invalid case")
         if workflows:
             require(key == canonical(case), "unbound workflow metadata")
+            _check_effects(lane, permitted, case["effects_sha256"])
             context = tuple(digest(case[field]) for field in PAIR_PINS)
             require(pairs_by_lane.setdefault((family, lane), context) == context, "unmatched workflow context")
             for pin in context:

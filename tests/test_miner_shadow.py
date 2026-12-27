@@ -16,7 +16,7 @@ from tools.miner_training import access, champion, custody, funding, replay, sup
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
-from test_miner_champion_records import abort, assignment, deposit_data, fixture_chain, fixture_pool, prepay, settle
+from test_miner_champion_records import abort, assignment, baseline, deposit_data, fixture_chain, fixture_pool, prepay, settle
 
 
 class FixtureTokenizer:
@@ -215,9 +215,10 @@ def _prepare_champion_discovery(f, monkeypatch):
         drawn = f.tmp_path / "champion-draw"
         nominated = f.tmp_path / "champion-nomination"
         write(f.assets / "slate", f.slate)
-        call("lock", f.assets / "slate", pool, confirmation_pool, unsigned, "--mode", "action_probe")
-        write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
         records = f.tmp_path / "billing"
+        baseline(records, f.custodian, f.slate)
+        call("lock", f.assets / "slate", pool, confirmation_pool, records, unsigned, "--mode", "action_probe")
+        write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
         prepay(records / f.reveal["adapter"], verifier, f.item, f.protocol, canonical(read(signed)),
                192, "discovery", issuer=f.sponsor, payer=f.lease["payer_id"], claim=f.evidence["native_claim"])
         write(records / "assignment.json", assignment(f.sponsor, "discovery", canonical(read(signed))))

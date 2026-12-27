@@ -77,6 +77,7 @@ _ERROR_GUIDANCE = {
     "collection_cap_increase_unavailable": "This submission was signed under earlier terms, so its limit can't be raised. Stop it, then submit the key again.",
     "collection_cap_increase_owner_changed": "This hotkey's owner changed, so the limit can't be raised. Stop the submission, then submit the key again.",
     "collection_cap_increase_unconfirmed": "The increase could not be confirmed. Check your submissions before trying again.",
+    "collection_cap_unavailable": "Cap unavailable. Check your statement before increasing it. You can still stop this submission.",
     "collection_cap_increase_invalid": "Enter a dollar amount, like $50.",
     "collection_statement_unavailable": "Couldn't load your submissions. Try again in a moment.",
     "collection_cap_increase_cancelled": "Cancelled. Nothing changed.",
@@ -368,19 +369,39 @@ def read_statement(base, keypair, mode, session):
 
 
 def standing_submissions(statement):
-    """Active standing grants in the miner's statement, newest first."""
+    """Keep every identifiable active grant revocable even without a reliable balance."""
     rows = statement.get("enrollments") if isinstance(statement, dict) else None
     if not isinstance(rows, list):
-        raise ValueError("invalid statement enrollments")
+        raise MinerSubmissionError("collection_statement_unavailable")
     active = []
     for row in rows:
-        if (isinstance(row, dict) and row.get("revoked_at") is None and row.get("task_scope") in STANDING_POOL_SCOPES
-                and type(row.get("spend_limit_microusd")) is int and type(row.get("available_microusd")) is int):
-            rid = row.get("registration_id")
+        if not isinstance(row, dict) or not isinstance(row.get("task_scope"), str):
+            raise MinerSubmissionError("collection_statement_unavailable")
+        if row.get("revoked_at") is not None or row["task_scope"] not in STANDING_POOL_SCOPES:
+            continue
+        rid = row.get("registration_id")
+        try:
             if not isinstance(rid, str) or str(uuid.UUID(rid)) != rid:
-                raise ValueError("invalid statement registration ID")
-            active.append(row)
+                raise ValueError
+        except ValueError:
+            raise MinerSubmissionError("collection_statement_unavailable") from None
+        active.append(row)
     return active
+
+
+def submission_cap(entry):
+    """Read the lifetime limit and remaining permission as a single observation."""
+    limit, left = entry.get("spend_limit_microusd"), entry.get("available_microusd")
+    if type(limit) is int and type(left) is int and 0 < limit <= MAX_LIMIT_MICROUSD and 0 <= left <= limit:
+        return limit, left
+    return None, None
+
+
+def confirmed_limit(entry):
+    limit, _ = submission_cap(entry)
+    if limit is None:
+        raise MinerSubmissionError("collection_cap_unavailable")
+    return limit
 
 
 def send_increase(base, keypair, entry, added, session, *, attempts=3):
@@ -389,7 +410,7 @@ def send_increase(base, keypair, entry, added, session, *, attempts=3):
     The gateway applies a signed raise only while the limit is still the one shown, and
     acknowledges the same signature again without applying it twice.
     """
-    current = entry["spend_limit_microusd"]
+    current = confirmed_limit(entry)
     body = {
         "registration_id": entry["registration_id"],
         "spend_limit_microusd": current,
@@ -447,10 +468,11 @@ def _increase(args, wallet, base, session):
                   if row["registration_id"] == args.registration_id), None)
     if entry is None:
         raise MinerSubmissionError("registration_unknown")
-    new_limit = entry["spend_limit_microusd"] + added
+    current = confirmed_limit(entry)
+    new_limit = current + added
     if new_limit > MAX_LIMIT_MICROUSD:
         raise MinerSubmissionError("collection_cap_maximum")
-    print(f"Spending limit: {dollars(entry['spend_limit_microusd'])} -> {dollars(new_limit)}", file=sys.stderr)
+    print(f"Spending limit: {dollars(current)} -> {dollars(new_limit)}", file=sys.stderr)
     if not args.yes:
         if not sys.stdin.isatty():
             raise MinerSubmissionError("collection_cap_increase_cancelled")

@@ -1859,13 +1859,20 @@ def readable_trace(example: Mapping[str, Any], *, worker_proofs=None) -> dict:
 
 def readable_trace_markdown(report: Mapping[str, Any], *, raw_export_name: str | None = None) -> str:
     """Render every indexed visible value, with paths back to the private export."""
+    return "\n".join(readable_trace_lines(report, raw_export_name=raw_export_name)) + "\n"
+
+
+def readable_trace_lines(report: Mapping[str, Any], *, raw_export_name: str | None = None):
+    """Yield Markdown lines so private exports can release each rendered block."""
     if report.get("schema_version") != "leadpoet.lab_arena.readable_trace.v1":
         raise ValueError("readable_trace_schema_invalid")
 
     def block(value):
         rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
-        longest = max((len(match[0]) for match in re.finditer(r"`+", rendered)), default=0)
-        fence = "`" * max(3, longest + 1)
+        fence = "```"
+        if fence in rendered:
+            longest = max(match.end() - match.start() for match in re.finditer(r"`{3,}", rendered))
+            fence = "`" * (longest + 1)
         return f"{fence}\n{rendered}\n{fence}"
 
     def event_lines(event):
@@ -1884,48 +1891,47 @@ def readable_trace_markdown(report: Mapping[str, Any], *, raw_export_name: str |
                 f"Value hash: `{event['value_sha256']}`",
                 block(event["value"]), ""]
 
-    lines = ["# Arena readable trace", "",
-             f"Run: `{report.get('run_id')}`  ",
-             f"Raw export hash: `{report.get('example_hash')}`  ",
-             "Projection truncation: none. Capture gaps and size limits appear below.", ""]
+    yield from ["# Arena readable trace", "",
+                f"Run: `{report.get('run_id')}`  ",
+                f"Raw export hash: `{report.get('example_hash')}`  ",
+                "Projection truncation: none. Capture gaps and size limits appear below.", ""]
     if raw_export_name is not None:
         if (not raw_export_name or any(character in raw_export_name for character in "<>\n\r")
                 or raw_export_name.startswith("/") or ".." in raw_export_name.split("/")):
             raise ValueError("raw_export_name_invalid")
-        lines.extend([f"[Open the raw private export](<{raw_export_name}>)", ""])
+        yield from [f"[Open the raw private export](<{raw_export_name}>)", ""]
     for key in ("runtime", "capture_limits", "capture_gaps"):
-        lines.extend([f"## {key.replace('_', ' ').title()}", "", block(report.get(key)), ""])
-    lines.extend(["## Document context", "",
-                  "Each present value is copied from the hash-verified private export. Absent means the field was not saved.", ""])
+        yield from [f"## {key.replace('_', ' ').title()}", "", block(report.get(key)), ""]
+    yield from ["## Document context", "",
+                "Each present value is copied from the hash-verified private export. Absent means the field was not saved.", ""]
     for entry in report.get("document_context") or []:
-        lines.extend([f"### {entry['field']}", "", f"Status: `{entry['status']}`  ",
-                      f"Raw path: `{contracts.canonical_json(entry['source_path'])}`  "])
+        yield from [f"### {entry['field']}", "", f"Status: `{entry['status']}`  ",
+                    f"Raw path: `{contracts.canonical_json(entry['source_path'])}`  "]
         if entry["status"] == "present":
-            lines.extend([f"Value hash: `{entry['value_sha256']}`", block(entry["value"]), ""])
+            yield from [f"Value hash: `{entry['value_sha256']}`", block(entry["value"]), ""]
         else:
-            lines.append("")
+            yield ""
     for index, call in enumerate(report.get("calls") or []):
-        lines.extend([f"## Call {index + 1}: {call.get('operation_id')}", "",
-                      f"Identity: `{call.get('call_identity')}`  ",
-                      f"Request path: `{contracts.canonical_json(call.get('request_path'))}`  ",
-                      f"Request hash: `{call.get('request_sha256')}`  ",
-                      f"Response path: `{contracts.canonical_json(call.get('response_path'))}`  ",
-                      f"Response hash: `{call.get('response_sha256')}`  ",
-                      f"HTTP status: `{call.get('response_status')}`  ",
-                      f"Actual cost (micro USD): `{call.get('actual_microusd')}`", ""])
+        yield from [f"## Call {index + 1}: {call.get('operation_id')}", "",
+                    f"Identity: `{call.get('call_identity')}`  ",
+                    f"Request path: `{contracts.canonical_json(call.get('request_path'))}`  ",
+                    f"Request hash: `{call.get('request_sha256')}`  ",
+                    f"Response path: `{contracts.canonical_json(call.get('response_path'))}`  ",
+                    f"Response hash: `{call.get('response_sha256')}`  ",
+                    f"HTTP status: `{call.get('response_status')}`  ",
+                    f"Actual cost (micro USD): `{call.get('actual_microusd')}`", ""]
         for label, key in (("Reasoning classification", "reasoning_coverage"),
                            ("Provider cost", "provider_cost"), ("Lifecycle timing", "lifecycle"),
                            ("Terminal receipts", "response_receipts"),
                            ("Upstream receipts", "upstream_response_receipts"),
                            ("Delivery proof", "response_provenance"), ("Evidence gaps", "evidence_gaps")):
-            lines.extend([f"### {label}", "", block(call.get(key)), ""])
-        lines.extend(["### Visible events", ""])
+            yield from [f"### {label}", "", block(call.get(key)), ""]
+        yield from ["### Visible events", ""]
         for event in call.get("events") or []:
-            lines.extend(event_lines(event))
-    lines.extend(["## Worker observations and receipt events", ""])
+            yield from event_lines(event)
+    yield from ["## Worker observations and receipt events", ""]
     for event in report.get("observations") or []:
-        lines.extend(event_lines(event))
-    return "\n".join(lines) + "\n"
+        yield from event_lines(event)
 
 
 def _prior_observations(example: Mapping[str, Any], call: Mapping[str, Any], *, worker_proofs=None) -> list[dict]:

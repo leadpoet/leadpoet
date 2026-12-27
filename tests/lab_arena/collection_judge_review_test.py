@@ -1,6 +1,7 @@
 from copy import deepcopy
 from dataclasses import asdict, replace
 import json
+from unittest.mock import patch
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -71,6 +72,17 @@ def complete_marks(bundle):
         "sample_sha256": j.digest(jobs),
         "marks": {alias: dict.fromkeys(j.PARTS, 3) for alias in aliases},
     }
+
+
+def test_bundle_hashes_one_policy_and_checks_every_run(batch):
+    with patch.object(review, "asdict", wraps=review.asdict) as convert:
+        review._read_bundle(batch)
+        convert.assert_called_once_with(j.BatchPolicy(**batch["policy"]))
+
+    altered = deepcopy(batch)
+    altered["runs"][-1]["assessment"]["policy_sha256"] = "0" * 64
+    with pytest.raises(j.InvalidVerdict, match="assessment policy"):
+        review._read_bundle(altered)
 
 
 def test_signed_marks_are_bound_to_exact_run_receipts_and_review_authority(batch):

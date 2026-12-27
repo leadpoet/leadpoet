@@ -211,7 +211,7 @@ def _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier
                 disposition="independent_review" if eligible else "hold")
 
 
-def standings(bundle, directory, spool, trust, assets):
+def standings(bundle, directory, spool, trust, assets, *, consumed=None):
     """Require the complete, independently frozen slate. Never turn an error into a loss."""
     plan, panel, offers = bundle["plan"], bundle["panel"], bundle["offers"]
     require(plan == make_plan(plan["protocol"], plan["reference"], plan["parent"],
@@ -234,6 +234,15 @@ def standings(bundle, directory, spool, trust, assets):
         recipients.add(ticket["proof"]["recipient"])
     require(len(sessions) == len(recipients) == len(offers), "reused supervisor")
     require(len(devices) == 1, "hardware mismatch")
+    if consumed is not None:
+        # A payer can compete again. The funding and capture evidence is single-use.
+        for key in ("credit", "claim", "custody", "invoice", "teardown"):
+            consumed.extend(evidence[key])
+        consumed.extend(canonical(value) for value in sessions | recipients)
+    return shortlist(canonical(plan), reports)
+
+
+def shortlist(plan_hash, reports):
     # Never break ties by registration order. A tied slate needs a new independent review.
     def rank(r):
         return ("quality" in r["signals"], r["worst_net_gain"],
@@ -242,5 +251,5 @@ def standings(bundle, directory, spool, trust, assets):
     eligible = sorted((r for r in reports if r["disposition"] == "independent_review"),
                       key=rank, reverse=True)
     best = [r["adapter"] for r in eligible if rank(r) == rank(eligible[0])]
-    return dict(plan=canonical(plan), emission_bps=0, results=reports, scope="shadow_only",
+    return dict(plan=plan_hash, emission_bps=0, results=reports, scope="shadow_only",
                 review=best[0] if len(best) == 1 else None, tied=len(best) > 1)

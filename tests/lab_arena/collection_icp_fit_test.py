@@ -187,6 +187,22 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
             measure.report([dict(job,status=status,artifact_sha256=artifact)],objects)
 
 
+def test_frontier_hashes_build_one_bank_per_pass(monkeypatch):
+    bank = study.cases()
+    cases = Mock(return_value=bank)
+    monkeypatch.setattr(study, "cases", cases)
+    initial = measure.frontier_initial_hashes.__wrapped__()
+    assert cases.call_count == 1
+    requests = measure.frontier_request_hashes.__wrapped__()
+    assert cases.call_count == 2
+
+    assert initial == {study.digest(measure.frontier_messages(cid)): cid for cid in bank}
+    assert requests == {
+        (model, cid): study.digest(measure.frontier_request(model, cid))
+        for cid in bank for model in measure.all_frontier_routes()
+    }
+
+
 def test_frontier_icp_vault_gateway_worker_and_report(tmp_path, monkeypatch, capsys):
     from lab_arena import collection_broker, ranked_campaign
     from scripts.collection_icp_fit import cli

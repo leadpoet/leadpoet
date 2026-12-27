@@ -74,7 +74,10 @@ def all_frontier_routes():
 
 
 def frontier_messages(case_id):
-    state = icp.cases()[case_id][0]
+    return _frontier_messages(icp.cases()[case_id][0])
+
+
+def _frontier_messages(state):
     return [
         {"role": "system",
          "content": icp.INSTRUCTION + ' Return JSON {"action":"<choice>"} using ' + icp.encoded(icp.CHOICES).decode()},
@@ -85,9 +88,13 @@ def frontier_messages(case_id):
 def frontier_request(model, case_id):
     if model not in all_frontier_routes() or case_id not in icp.cases():
         raise ValueError("unregistered frontier ICP model or case")
+    return _frontier_request(model, frontier_messages(case_id))
+
+
+def _frontier_request(model, messages):
     return {
         "model": model,
-        "messages": frontier_messages(case_id),
+        "messages": messages,
         "response_format": FRONTIER_ACTION_SCHEMA,
         "max_tokens": ranked_campaign.icp_frontier_max_tokens(model),
         "provider": ranked_campaign.provider_policy(model),
@@ -97,13 +104,17 @@ def frontier_request(model, case_id):
 
 @lru_cache(maxsize=1)
 def frontier_initial_hashes():
-    return {icp.digest(frontier_messages(cid)): cid for cid in icp.cases()}
+    return {icp.digest(_frontier_messages(case[0])): cid for cid, case in icp.cases().items()}
 
 
 @lru_cache(maxsize=1)
 def frontier_request_hashes():
-    return {(model, cid): icp.digest(frontier_request(model, cid))
-            for cid in icp.cases() for model in all_frontier_routes()}
+    hashes = {}
+    for cid, case in icp.cases().items():
+        messages = _frontier_messages(case[0])
+        for model in all_frontier_routes():
+            hashes[model, cid] = icp.digest(_frontier_request(model, messages))
+    return hashes
 
 
 def frontier_manifest(roster="frontier"):

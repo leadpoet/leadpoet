@@ -1,0 +1,112 @@
+"""Invented offline cases for the pinned family draw."""
+
+import copy
+import hashlib
+import json
+
+import pytest
+
+from tools.miner_training import draw, screen
+
+
+def pool_of(n):
+    return {screen.canonical([i, lane, permitted]):
+            dict(family=screen.canonical(["family", i]), lane=lane, permitted=permitted)
+            for i in range(n) for lane in screen.LANES for permitted in (False, True)}
+
+
+def choose(pool, count, retired=frozenset(), seed=None):
+    return draw.select(pool, screen.canonical(pool), seed or screen.canonical("seed"), count, retired)
+
+
+def test_draw_is_order_independent_and_matches_hash_ranking():
+    pool = pool_of(12)
+    seed = screen.canonical("seed")
+    families = {row["family"] for row in pool.values()}
+
+    def rank(family):
+        raw = json.dumps(["sn71-family-draw-v1", seed, family], sort_keys=True,
+                         separators=(",", ":"), allow_nan=False).encode()
+        return hashlib.sha256(raw).hexdigest(), family
+
+    expected = set(sorted(families, key=rank)[:4])
+    selected = choose(pool, 4)
+    assert {row["family"] for row in selected.values()} == expected
+    assert len(selected) == 24
+    assert list(choose(dict(reversed(list(pool.items()))), 4).items()) == list(selected.items())
+    for family in expected:
+        assert {(r["lane"], r["permitted"]) for r in selected.values() if r["family"] == family} == {
+            (lane, flag) for lane in screen.LANES for flag in (False, True)}
+    assert choose(pool, 4, seed=screen.canonical("another seed")) != selected
+    selected[next(iter(selected))]["permitted"] = None
+    assert all(row["permitted"] is not None for row in pool.values())
+
+
+def test_retirement_excludes_whole_families_and_requires_supply():
+    pool = pool_of(4)
+    rows = list(pool.items())
+    family_a = rows[0][1]["family"]
+    family_b = rows[6][1]["family"]
+    retired = {family_a, rows[7][0], screen.canonical("unrelated")}
+    selected = choose(pool, 2, retired)
+    assert len(selected) == 12
+    assert not {family_a, family_b} & {r["family"] for r in selected.values()}
+    with pytest.raises(ValueError, match="insufficient"):
+        choose(pool, 3, retired)
+
+
+def test_pool_pin_and_seed_are_required():
+    pool = pool_of(2)
+    pin = screen.canonical(pool)
+    seed = screen.canonical("seed")
+    next(iter(pool.values()))["permitted"] = True
+    with pytest.raises(ValueError, match="pool changed"):
+        draw.select(pool, pin, seed, 1, set())
+    with pytest.raises(ValueError, match="sha256"):
+        draw.select(pool, screen.canonical(pool), "bad", 1, set())
+
+
+@pytest.mark.parametrize("count", [0, -1, True, 1.0, "1"])
+def test_invalid_count(count):
+    with pytest.raises(ValueError, match="count"):
+        choose(pool_of(1), count)
+
+
+@pytest.mark.parametrize("retired", [[], {"bad"}, {1}])
+def test_invalid_retirement(retired):
+    with pytest.raises(ValueError):
+        choose(pool_of(1), 1, retired)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("family", "bad"), ("lane", "unknown"), ("lane", []),
+    ("permitted", 1), ("permitted", None), ("extra", False),
+])
+def test_invalid_case_even_when_family_is_retired(field, value):
+    pool = pool_of(2)
+    first = next(iter(pool))
+    family = pool[first]["family"]
+    pool[first][field] = value
+    with pytest.raises(ValueError):
+        choose(pool, 1, {family})
+
+
+def test_incomplete_and_duplicate_controls_are_rejected():
+    pool = pool_of(2)
+    first = next(iter(pool))
+    incomplete = copy.deepcopy(pool)
+    del incomplete[first]
+    with pytest.raises(ValueError, match="incomplete"):
+        choose(incomplete, 1)
+    pool[screen.canonical("duplicate")] = dict(pool[first])
+    with pytest.raises(ValueError, match="duplicate"):
+        choose(pool, 1)
+
+
+def test_invalid_case_digest_and_empty_pool():
+    pool = pool_of(1)
+    pool["bad"] = dict(next(iter(pool.values())))
+    with pytest.raises(ValueError, match="sha256"):
+        choose(pool, 1)
+    with pytest.raises(ValueError, match="pool"):
+        choose({}, 1)

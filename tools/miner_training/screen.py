@@ -123,7 +123,8 @@ def validate_plan(plan, expected_plan):
     return roster
 
 
-def screen(plan, evidence, expected_plan):
+def validated_groups(plan, evidence, expected_plan, *, metered=False, receipts=None):
+    """Validate the pinned evidence and group rows by route and family."""
     roster = validate_plan(plan, expected_plan)
     fields(evidence, "plan adapter rows")
     require(evidence["plan"] == expected_plan and digest(evidence["adapter"]) in roster,
@@ -131,14 +132,19 @@ def screen(plan, evidence, expected_plan):
     cases, rows = plan["cases"], evidence["rows"]
     require(type(rows) is dict and cases.keys() == rows.keys(), "incomplete comparison")
     lanes = {lane: [] for lane in LANES}
-    receipts = set()
+    if receipts is None:
+        receipts = set()
     unsafe = 0
     for key, case in cases.items():
         family, lane = case["family"], case["lane"]
         arms = rows[key]
         fields(arms, "base parent candidate")
         for obs in arms.values():
-            fields(obs, "result tokens wall_ms receipt")
+            fields(obs, "result tokens wall_ms receipt" + (" cost_micros input_tokens" if metered else ""))
+            if metered:
+                require(type(obs["cost_micros"]) is int and 0 < obs["cost_micros"] <= 10**12
+                        and type(obs["input_tokens"]) is int and 0 <= obs["input_tokens"] <= 10**12,
+                        "invalid cost or input tokens")
             receipt = digest(obs["receipt"])
             require(receipt not in receipts, "reused receipt")
             receipts.add(receipt)
@@ -148,6 +154,11 @@ def screen(plan, evidence, expected_plan):
                     "invalid cost")
         unsafe += arms["candidate"]["result"] == "unsafe"
         lanes[lane].append((family, arms))
+    return lanes, unsafe, roster
+
+
+def screen(plan, evidence, expected_plan):
+    lanes, unsafe, roster = validated_groups(plan, evidence, expected_plan)
     # Three hypotheses per entry. Each must beat BOTH controls. Lane checks only veto.
     trials = 3 * len(roster)
     scores = {ref: {lane: _measure(batch, ref, trials) for lane, batch in

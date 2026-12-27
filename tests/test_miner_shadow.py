@@ -11,7 +11,7 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from tools.miner_training import adapter, benchmark, entry, results, runtime, sales, shadow, sponsor as s
-from tools.miner_training import custody, replay, supervisor
+from tools.miner_training import champion, custody, funding, replay, supervisor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
@@ -158,6 +158,58 @@ class Synthetic:
         return dict(answer=answer, tokens=len(out), trace=trace, elapsed_ns=9000)
 
 
+def _check_champion_discovery(f, expected, monkeypatch, capsys):
+    # Draw the exact existing fixture panel, so the original signed work remains valid.
+    pool = f.tmp_path / "discovery-pool"
+    confirmation_pool = f.tmp_path / "confirmation-pool"
+    write(pool, read(f.bundle)["plan"]["cases"])
+    other = sales.cases("separate confirmation", s.FAMILIES)
+    write(confirmation_pool, {k: {field: v[field] for field in ("family", "lane", "permitted")}
+                              for k, v in other.items()})
+    ledger = f.tmp_path / "champion-ledger"
+    ledger.mkdir(mode=0o700)
+    (ledger / "sales.sqlite").touch(mode=0o600)
+    trust = dict(f.trust, champion=dict(genesis=f.parent_id, reference=f.slate["reference"], families=s.FAMILIES))
+    trust[funding.FUND_HASH] = pin(LocalSigner.generate())
+    trust_file = f.tmp_path / "champion-trust"
+    write(trust_file, dict(trust, plan=canonical("previous plan")))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(champion, "MIN_FAMILIES", 1)
+        patch.setattr(shadow, "TRUST", trust_file)
+        patch.setattr(shadow, "SPOOL", ledger)
+
+        def call(*args):
+            champion.main([str(arg) for arg in args])
+            capsys.readouterr()
+
+        unsigned = f.tmp_path / "champion-unsigned"
+        signed = f.tmp_path / "champion-lock"
+        drawn = f.tmp_path / "champion-draw"
+        nominated = f.tmp_path / "champion-nomination"
+        call("lock", f.tmp_path / "slate", pool, confirmation_pool, unsigned, "--mode", "action_probe")
+        write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
+        call("draw", f.tmp_path / "slate", pool, confirmation_pool, signed, drawn)
+        assert read(drawn)["plan"] == read(f.bundle)["plan"]
+        with pytest.raises(ValueError, match="untrusted plan"):
+            call("nominate", f.bundle, f.directory, f.spool, f.assets, confirmation_pool, nominated)
+        # The release authority pins the sampled plan after each draw, before handoff.
+        patch.setattr(shadow, "TRUST", f.tmp_path / "approved")
+        write(shadow.TRUST, dict(trust, plan=canonical(read(drawn)["plan"])))
+        call("nominate", f.bundle, f.directory, f.spool, f.assets, confirmation_pool, nominated)
+        state = read(nominated)
+        with funding.journal() as db:
+            for receipt in (f.lease["credit"], f.lease["claim"], f.settlement["invoice"]):
+                with pytest.raises(ValueError, match="reused evidence"):
+                    funding.consume(db, canonical("other round"), [receipt])
+        if expected == "independent_review":
+            assert state["stage"] == "confirmation" and state["finalist"] == f.reveal["adapter"]
+        else:
+            assert state["stage"] == "retained" and state["reason"] == "no_qualifier"
+            with pytest.raises(ValueError, match="no open confirmation"):
+                champion.review_request(state, None, trust)
+
+
 @pytest.mark.parametrize("setup,weak_controls,expected", [
     ("demo", True, "practice_only"),
     ("test_scoring", False, "hold"),
@@ -204,6 +256,7 @@ def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_control
         assert result["metrics"]["candidate"]["input_tokens"] == 192
         assert result["metrics"]["candidate"]["output_tokens"] == 128
         assert result["metrics"]["candidate"]["miner_micros_per_correct"] == pytest.approx(150 / 192)
+    _check_champion_discovery(f, expected, monkeypatch, capsys)
     changed = f.spool / f.lease_id / "0" / "6.response"
     response = read(changed)
     response["elapsed_ns"] += 1000

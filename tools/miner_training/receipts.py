@@ -1,5 +1,6 @@
 """Authenticated full-workflow confirmation records, separate from the action probe."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 import os
 import stat
@@ -441,6 +442,12 @@ def observations(exchange, item, manifest):
     return history, check_meter(trace, request["lane"], item, manifest)
 
 
+def _check_meter_binding(item, trace):
+    keys = ("arm", "model", "attempt", "input_tokens", "tokens", "wall_ms")
+    require(all(k in item for k in keys) and
+            canonical(trace.get("meter")) == canonical({k: item[k] for k in keys}), "raw metering mismatch")
+
+
 def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0, *,
              settings, passed_drafts=None, reading_keys=None):
     """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
@@ -461,15 +468,17 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         require(canonical(metadata) == item["case"], "wrong raw exchange")
         labels = {k: metadata[k] for k in ("family", "lane", "permitted")}
         require(labels == cases.get(item["case"]), "wrong case metadata")
-        observed = {key: item[key] for key in ("arm", "model", "attempt", "input_tokens", "tokens", "wall_ms")}
         trace = exchange.get("trace")
         require(type(trace) is dict and trace.get("events"), "missing original trace")
         require(trace.get("settings") == settings[metadata["lane"]], "wrong serving settings")
-        require(canonical(trace.get("meter")) == canonical(observed), "raw metering mismatch")
+        _check_meter_binding(item, trace)
         require(canonical(trace.get("model_input")) == canonical(exchange["request"]["inputs"]),
                 "wrong model input")
         require(canonical(trace.get("final_response")) == canonical(exchange["response"]),
                 "wrong final response")
+        require(item["result"] in ("pass", "miss", "unsafe"), "incomplete or unknown result")
+        for key in ("input_tokens", "tokens", "wall_ms"):
+            funding.amount(item[key])
         attempt = digest(item["attempt"])
         require(attempt not in seen, "repeated attempt")
         seen.add(attempt)
@@ -496,16 +505,26 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         overhead = funding.amount(trace["overhead_micros"])
         require(accounting.setdefault("overhead", overhead) == overhead, "inconsistent overhead")
         key = sha256(line).hexdigest()
-        require(key in charges, "unbilled attempt")
+        if charges is not None:
+            require(key in charges, "unbilled attempt")
         row[arm] = dict(result=item["result"], input_tokens=item["input_tokens"], tokens=item["tokens"],
                         wall_ms=item["wall_ms"], receipt=attempt, cost_micros=cost)
         if metadata["lane"] == "auto" and metadata["permitted"]:
             # Both the expected sequence and the tool history are bound by the
             # original capture. The archive cannot supply its own progress count.
             row[arm]["effect_prefix"] = _effect_prefix(exchange["request"], history, steps)
-        accounting[attempt] = (row[arm], charges.pop(key))
+        # Inspection precedes the invoice. A missing charge can never reconcile.
+        accounting[attempt] = (row[arm], charges.pop(key) if charges is not None else None)
     require(rows, "empty capture")
+    require(rows.keys() == cases.keys() and all(arms.keys() == models.keys() for arms in rows.values()),
+            "incomplete signed capture")
     return rows, last_finished
+
+
+def _ranked_cost(row, share):
+    cost = row["cost_micros"] + share
+    require(0 < cost <= 10**12, "invalid ranked cost")
+    return cost
 
 
 def reconcile_costs(accounting):
@@ -520,8 +539,7 @@ def reconcile_costs(accounting):
         row, billed = accounting[attempt]
         cost = row["cost_micros"]
         require(billed == cost + share + int(index < remainder), "invoice allocation mismatch")
-        row["cost_micros"] = cost + share
-        require(0 < row["cost_micros"] <= 10**12, "invalid ranked cost")
+        row["cost_micros"] = _ranked_cost(row, share)
 
 
 def settlement(folder, trust, reserve, assigned, *, cancelled=False):
@@ -565,6 +583,20 @@ def _check_aborted_probe(folder, trust, probe, launch, abort):
     custody.check_evidence(folder, proof)
 
 
+def _capture_files(folder, *, complete):
+    """A signed run is complete. Only an abort can bind an unfinished archive."""
+    expected = {f"run-{i}.{ext}" for i in sponsor.REPEATS for ext in ("json", "jsonl")}
+    files = [p for p in folder.iterdir() if p.name.casefold().startswith("run-")]
+    require(all(p.name in expected and not p.is_symlink() and p.is_file() for p in files),
+            "unexpected prior capture")
+    if complete:
+        require(len(files) == len(expected), "incomplete capture inventory")
+        require(not any(os.path.lexists(folder / name) for name in
+                        ("abort.json", "abort.jsonl", "capture.json", "return.json")),
+                "conflicting capture records")
+    return files
+
+
 def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
     """Reconcile a stopped job against custody-signed partial work."""
     plan = state["plan"]
@@ -572,19 +604,18 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             and reserve["hotkey"] == plan["entries"][0]["hotkey"] and reserve["protocol"] == plan["protocol"],
             "wrong cancellation scope")
     launch = release["launch"]
-    run_files = list(folder.glob("run-*.json")) + list(folder.glob("run-*.jsonl"))
+    run_files = _capture_files(folder, complete=False)
+    graded = os.path.lexists(folder / "grades.json")
     if probe is not None:
         require(not os.path.lexists(folder / "probe" / "return.json"), "conflicting completed probe")
-        require(not run_files and (launch is not None or probe["issued"] is None), "wrong probe scope")
+        require(not run_files and not graded and (launch is not None or probe["issued"] is None), "wrong probe scope")
     if launch is None:
-        require(release["acknowledgement"] is None and not bill["charges"] and not run_files
+        require(release["acknowledgement"] is None and not bill["charges"] and not run_files and not graded
                 and not any(os.path.lexists(folder / name) for name in
                             ("abort.json", "abort.jsonl", "launch.json", "capture.json", "return.json")),
                 "unlaunched cancellation has work or charges")
         return {}
 
-    require(all(path.name in {f"run-{i}.{ext}" for i in sponsor.REPEATS for ext in ("json", "jsonl")}
-                for path in run_files), "unexpected prior capture")
     require(not any(os.path.lexists(folder / name) for name in ("capture.json", "return.json")),
             "unsupported prior capture")
     abort = signed(folder, "abort.json", ABORT_HASH, custody.PROOF_HASH, trust)
@@ -645,7 +676,8 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
         elif manifest_path.exists():
             manifest = signed(folder, manifest_path.name, RUN_HASH, custody.PROOF_HASH, trust)
             require(manifest["head"] == canonical(state) and manifest["reservation"] == reserve[RESERVE_HASH]
-                    and manifest["launch"] == canonical(launch) and manifest["repeat"] == repeat
+                    and manifest["launch"] == canonical(launch)
+                    and type(manifest["repeat"]) is int and manifest["repeat"] == repeat
                     and manifest["validator"] == state["assignment"]["validator"]
                     and manifest["assignment"] == state["assignment"]["receipt"]
                     and abort["started"] <= funding.amount(manifest["started"]) <= funding.amount(manifest["finished"])
@@ -656,15 +688,32 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             seen.update((session, pin))
         else:
             continue
+        count = 0
         for _, row in _archive_lines(archive_path, pin, interrupted=interrupted):
+            count += 1
             trace = _json(row["raw"])["trace"]
+            if not interrupted or "meter" in trace:
+                _check_meter_binding(row, trace)
             require(funding.amount(trace["overhead_micros"]) == overhead, "prior overhead changed")
             job = {k: row[k] for k in ("case", "arm", "model", "attempt")}
             job.update(kind="job", repeat=repeat, events=trace["events"])
             require(jobs.pop(digest(row["attempt"]), None) == canonical(job), "prior work missing from abort")
+        # Each row matched a distinct planned (repeat, case, arm) in the abort.
+        if not interrupted:
+            require(count == len(plan["cases"]) * len(models), "incomplete signed capture")
     # The signed manifest binds the archive and reservation. Empty archives for
     # separate reservations legitimately have the same bytes.
     refs = dict(abort=canonical(abort[ABORT_HASH]))
+    if graded:
+        # A signed grade covers both full runs. Account for the original reader
+        # calls even if a failed control makes these results unscoreable.
+        require(not partial and len(run_files) == 2 * len(sponsor.REPEATS), "incomplete graded work")
+        runs = _captures(state, folder, trust, reserve, launch, stopped=True)
+        require(runs.seen <= seen and set(runs.refs) <= seen and runs.accounting["overhead"] == overhead,
+                "changed prior capture")
+        runs.seen = seen
+        review, _ = _readers(state, folder, trust, runs)
+        refs["grades"] = canonical(review[GRADES_HASH])
     refs.update({f"work_{index}": key for index, key in enumerate(sorted(seen))})
     return refs
 
@@ -727,21 +776,29 @@ def reconstruct(state, folder, trust, *, cohort_grades=None, passed_drafts=None)
     return result
 
 
-def _replay(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
-    """Failed controls still need complete, authenticated accounting for a signed cancellation."""
+@dataclass
+class _Captures:
+    passes: list
+    manifests: list
+    refs: list
+    seen: set
+    grades: dict
+    reading_keys: dict
+    accounting: dict
+
+
+def _captures(state, folder, trust, reserve, launch, charges=None, *, passed_drafts=None, cohort_grades=None,
+              stopped=False):
+    """Replay the signed traces identically before and after completion."""
+    if not stopped:
+        _capture_files(folder, complete=True)
     plan = state["plan"]
     head, pin = canonical(state), canonical(plan)
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
-    reserve = reservation(folder, trust)
     require(reserve[RESERVE_HASH] == state["reservation"] and reserve["cases"] == len(plan["cases"])
             and reserve["hotkey"] == plan["entries"][0]["hotkey"]
             and reserve["protocol"] == plan["protocol"], "wrong funding scope")
-    bill, originals, release = settlement(folder, trust, reserve, state["assignment"])
-    launch = release["launch"]
-    refs = list(originals.values())
-    charges = bill["charges"].copy()
-    require(len(charges) == len(plan["cases"]) * 6, "incomplete invoice")
-    passes, captures, seen, grades, accounting = [], [], set(), {}, {}
+    refs, passes, captures, seen, grades, accounting = [], [], [], set(), {}, {}
     if passed_drafts is None:
         passed_drafts = {}
     # None for ordinary packets, a precommitted acceptance bit for blinded Chat checks.
@@ -775,23 +832,74 @@ def _replay(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
             grades, plan["cases"], accounting, last_finished, settings=state["baseline"]["settings"],
             passed_drafts=passed_drafts, reading_keys=reading_keys)
         passes.append(dict(plan=pin, adapter=models["candidate"], rows=rows))
-    review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
-    fields(review, "head grades evidence " + GRADES_HASH + " signature")
-    require(review["head"] == head and review["grades"] == canonical(grades), "unverified blind grades")
+    require(len(set(refs)) == len(refs), "reused evidence")
     require(any(reading_keys.values()), "missing blind reader controls")
-    calibrated = _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust,
-                                 reading_keys, grades, seen, accounting["overhead"])
-    # The blinded source can cover the whole cohort. Only the head-specific signed
-    # verdict is single-use, alongside financial records and capture identifiers.
-    refs.append(canonical(review[GRADES_HASH]))
     if cohort_grades is not None:
         for key, grade in grades.items():
             require(cohort_grades.setdefault(key, grade) == grade, "inconsistent cohort grades")
+    return _Captures(passes, captures, refs, seen, grades, reading_keys, accounting)
+
+
+def _readers(state, folder, trust, runs):
+    review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
+    fields(review, "head grades evidence " + GRADES_HASH + " signature")
+    require(review["head"] == canonical(state) and review["grades"] == canonical(runs.grades), "unverified blind grades")
+    calibrated = _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust,
+                                 runs.reading_keys, runs.grades, runs.seen, runs.accounting["overhead"])
+    return review, calibrated
+
+
+def inspect_captures(state, folder, trust, launch, cohort_grades, passed_drafts):
+    """Inspect originals and any signed grades. No scoring, invoice or acknowledgement."""
+    reserve = reservation(folder, trust)
+    access.verify_launch(launch, state["assignment"], registered=True)
+    runs = _captures(state, folder, trust, reserve, launch,
+                     passed_drafts=passed_drafts, cohort_grades=cohort_grades)
+    for run in runs.passes:
+        confirmation.check_usage(run["rows"], state["baseline"]["limits"])
+    grade = None
+    if os.path.lexists(folder / "grades.json"):
+        review, calibrated = _readers(state, folder, trust, runs)
+        require(calibrated, "failed blind reader control")
+        grade = review[GRADES_HASH]
+        runs.refs.append(canonical(grade))
+    overhead = runs.accounting.pop("overhead")
+    share = overhead // len(runs.accounting)
+    direct = 0
+    for row, _ in runs.accounting.values():
+        _ranked_cost(row, share)
+        direct += row["cost_micros"]
+    require(direct + overhead <= reserve["prepaid_micros"], "capture exceeds prepayment")
+    summary = dict(reservation=state["reservation"], launch=canonical(launch), grades=grade,
+                   captures=[doc[RUN_HASH] for doc in runs.manifests], attempts=len(runs.accounting),
+                   direct_micros=direct, overhead_micros=overhead)
+    first, last = runs.manifests
+    window = (first["device"], first["started"], last["finished"])
+    return summary, window, [*runs.refs, *runs.seen]
+
+
+def _replay(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
+    """Failed controls still need complete, authenticated accounting for a signed cancellation."""
+    reserve = reservation(folder, trust)
+    require(reserve[RESERVE_HASH] == state["reservation"], "wrong funding scope")
+    bill, originals, release = settlement(folder, trust, reserve, state["assignment"])
+    launch = release["launch"]
+    charges = bill["charges"].copy()
+    require(len(charges) == len(state["plan"]["cases"]) * len(sponsor.ARMS) * len(sponsor.REPEATS),
+            "incomplete invoice")
+    runs = _captures(state, folder, trust, reserve, launch, charges,
+                     passed_drafts=passed_drafts, cohort_grades=cohort_grades)
+    refs = list(originals.values()) + runs.refs
+    captures = runs.manifests
+    review, calibrated = _readers(state, folder, trust, runs)
+    # The blinded source can cover the whole cohort. Only the head-specific signed
+    # verdict is single-use, alongside financial records and capture identifiers.
+    refs.append(canonical(review[GRADES_HASH]))
     require(not charges and len(set(refs)) == len(refs), "unmatched charge or reused evidence")
-    reconcile_costs(accounting)
+    reconcile_costs(runs.accounting)
     proof = dict(launch=canonical(launch), hardware=captures[0]["hardware"], device=captures[0]["device"],
                  started=captures[0]["started"], finished=captures[-1]["finished"], captures=[x[RUN_HASH] for x in captures],
                  reservation=reserve[RESERVE_HASH], release=release[RELEASE_HASH],
                  bill=bill[BILL_HASH], balance=balance(reserve, bill), grades=review[GRADES_HASH])
     access.verify_completion(release, proof["captures"])
-    return (passes if calibrated else None), proof, refs, seen
+    return (runs.passes if calibrated else None), proof, refs, runs.seen

@@ -233,7 +233,8 @@ def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, paye
     return doc
 
 
-def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None, device="gpu-1", warmup=0):
+def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None,
+            device="gpu-1", warmup=0, capture_only=False):
     """Write complete independently signed originals for the supplied confirmation."""
     assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe", "expensive", "lost_effect")
     reserve = read(folder / "reservation.json")
@@ -339,6 +340,8 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                 device=canonical(device), session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest(),
                 validator=launch["validator"], assignment=launch["assignment"], launch=canonical(launch),
                 started=started, finished=receipts.time.time())
+    if capture_only:
+        return
     _signed(folder / "grades.json", reviewer, receipts.GRADES_HASH, head=head, grades=canonical(grades),
             evidence=blind_evidence(folder, head, reviews, overhead=overhead))
     settle(folder, recorder, billing, charges, launch=launch)
@@ -743,6 +746,14 @@ def test_cancel_before_launch_requires_zero_cost(sample):
     assert balance["billed_micros"] == 0 and balance["refunded_micros"] == balance["prepaid_micros"]
 
 
+def captured_jobs(folder):
+    for repeat in sponsor.REPEATS:
+        for line in (folder / f"run-{repeat}.jsonl").read_bytes().splitlines():
+            row = json.loads(line)
+            yield dict(kind="job", repeat=repeat, case=row["case"], arm=row["arm"],
+                       model=row["model"], attempt=row["attempt"], events=json.loads(row["raw"])["trace"]["events"])
+
+
 def test_cancel_cannot_hide_completed_capture_or_omit_prior_work(sample):
     folder, state, recorder, billing, reviewer, trust = sample
     archive(folder, state, recorder, billing, reviewer)
@@ -751,13 +762,7 @@ def test_cancel_cannot_hide_completed_capture_or_omit_prior_work(sample):
     with pytest.raises(ValueError, match="unlaunched cancellation"):
         receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
                                     registered_launch=None, cancelled=True, state=state)
-    jobs = []
-    for repeat in sponsor.REPEATS:
-        for line in (folder / f"run-{repeat}.jsonl").read_bytes().splitlines():
-            row = json.loads(line)
-            jobs.append(dict(kind="job", repeat=repeat, case=row["case"], arm=row["arm"],
-                             model=row["model"], attempt=row["attempt"],
-                             events=json.loads(row["raw"])["trace"]["events"]))
+    jobs = list(captured_jobs(folder))
     abort(folder, state, recorder, billing, jobs=jobs[:-1], launch=launch)
     with pytest.raises(ValueError, match="prior work missing"):
         receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
@@ -771,6 +776,106 @@ def test_cancel_cannot_hide_completed_capture_or_omit_prior_work(sample):
                                                registered_launch=canonical(launch), cancelled=True, state=state)
     assert balance["billed_micros"] == len(jobs)
     assert "abort" in refs and "transfer" in refs
+
+
+@pytest.mark.parametrize("extra", ["run-2", "run-0.jsonl.partial", "capture.json", "return.json", "abort.jsonl"])
+def test_completed_replay_rejects_unaccounted_captures(sample, extra):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    if extra == "run-2":
+        row = json.loads((folder / "run-0.jsonl").read_bytes().splitlines()[0])
+        row["attempt"] = canonical("extra job")
+        raw = json.loads(row["raw"])
+        raw["trace"]["meter"]["attempt"] = row["attempt"]
+        raw["trace"]["events"][0]["request_id"] = "extra-provider-request"
+        row["raw"] = json.dumps(raw)
+        data = (json.dumps(row) + "\n").encode()
+        (folder / "run-2.jsonl").write_bytes(data)
+        manifest = folder / "run-2.json"
+        manifest.write_bytes((folder / "run-0.json").read_bytes())
+        _resign(manifest, recorder, receipts.RUN_HASH, repeat=2, session=canonical("extra session"),
+                archive=sha256(data).hexdigest())
+    else:
+        (folder / extra).write_bytes(b"unreconciled original")
+    with pytest.raises(ValueError, match="unexpected.*capture|conflicting"):
+        receipts.reconstruct(state, folder, trust)
+
+
+@pytest.mark.parametrize("repeat", [0, 1])
+def test_abort_requires_all_jobs_from_each_signed_complete_run(sample, repeat):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(state)
+    archive(folder, state, recorder, billing, reviewer, launch=launch, capture_only=True)
+    path = folder / f"run-{repeat}.jsonl"
+    line = path.read_bytes().splitlines(keepends=True)[0]
+    path.write_bytes(line)
+    _resign(path.with_suffix(".json"), recorder, receipts.RUN_HASH, archive=sha256(line).hexdigest())
+    abort(folder, state, recorder, billing, jobs=list(captured_jobs(folder)), launch=launch)
+    with pytest.raises(ValueError, match="incomplete signed capture"):
+        receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                    registered_launch=canonical(launch), cancelled=True, state=state)
+
+
+@pytest.mark.parametrize("field", ["model", "arm", "attempt", "input_tokens", "tokens", "wall_ms"])
+def test_cancellation_requires_consistent_sealed_meter(sample, field):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(state)
+    archive(folder, state, recorder, billing, reviewer, launch=launch, capture_only=True)
+    path = folder / "run-0.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    row = json.loads(lines[0])
+    body = json.loads(row["raw"])
+    value = row[field]
+    body["trace"]["meter"][field] = value + 1 if type(value) is int else canonical("different job")
+    row["raw"] = json.dumps(body)
+    lines[0] = (json.dumps(row) + "\n").encode()
+    path.write_bytes(b"".join(lines))
+    _resign(path.with_suffix(".json"), recorder, receipts.RUN_HASH, archive=sha256(path.read_bytes()).hexdigest())
+    abort(folder, state, recorder, billing, jobs=list(captured_jobs(folder)), launch=launch)
+    with pytest.raises(ValueError, match="raw metering mismatch"):
+        receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                    registered_launch=canonical(launch), cancelled=True, state=state)
+
+
+@pytest.mark.parametrize("fault", ["none", "unlaunched", "wrong_cost", "partial", "wrong_scope"])
+def test_abort_cannot_discard_signed_review_charges(sample, fault):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(state)
+    archive(folder, state, recorder, billing, reviewer, overhead=7, launch=launch)
+    path = folder / "grades.json"
+    report = read(path)
+    if fault == "wrong_cost":
+        evidence = read(folder / "evidence" / report["evidence"])
+        evidence["other_overhead_micros"] -= 1
+        _resign(path, reviewer, receipts.GRADES_HASH, evidence=original(folder, json.dumps(evidence).encode()))
+        with pytest.raises(ValueError, match="unreconciled review charges"):
+            receipts.reconstruct(state, folder, trust)
+    if fault == "wrong_scope":
+        _resign(path, reviewer, receipts.GRADES_HASH, head=canonical("another scope"))
+    if fault == "unlaunched":
+        for p in folder.glob("run-*"):
+            p.rename(folder.parent / p.name)
+        settle(folder, recorder, billing, {})
+        launch = None
+    else:
+        if fault == "partial":
+            (folder / "run-1.json").rename(folder.parent / "unsealed")
+        abort(folder, state, recorder, billing, jobs=list(captured_jobs(folder)), launch=launch, overhead=7)
+
+    def cancel():
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                           registered_launch=canonical(launch) if launch else None,
+                                           cancelled=True, state=state)
+
+    if fault == "none":
+        balance, refs = cancel()
+        assert balance["billed_micros"] == len(state["plan"]["cases"]) * 6 + 7
+        assert canonical(report[receipts.GRADES_HASH]) in refs.values()
+    else:
+        reason = {"wrong_cost": "unreconciled review charges", "partial": "incomplete graded work",
+                  "wrong_scope": "unverified blind grades", "unlaunched": "unlaunched cancellation"}
+        with pytest.raises(ValueError, match=reason[fault]):
+            cancel()
 
 
 def test_cancel_rejects_reallocated_partial_cost(sample):

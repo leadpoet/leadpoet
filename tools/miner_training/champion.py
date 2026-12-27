@@ -144,6 +144,7 @@ def quote(trust, offer, funding_info, *, slate=None, lock=None):
     else:
         require(state["stage"] == "nominated" and state["offer"] == offer
                 and state["payer_id"] == funding_info["payer_id"], "wrong finalist")
+        require(state["build"] == sponsor.build_digest(), "different confirmation build")
         stage, head, protocol = "confirmation", canonical(state), state["plan"]["protocol"]
         count = trust["champion"]["families"]
     baseline = lock["baseline"] if lock is not None else state["baseline"]
@@ -217,6 +218,7 @@ def nominate(trust, bundle, directory, spool, assets, records):
 
 def entrant(state, index):
     """Project one committed contender onto the identical cohort draw."""
+    require(state["lock"]["build"] == sponsor.build_digest(), "different discovery build")
     plan = state["plan"]
     entry = plan["entries"][index]
     single = dict(plan, entries=[entry], sealed=[plan["sealed"][index]])
@@ -261,6 +263,7 @@ def launch_scope(state, reservation):
         return entrant(state, indexes[0])
     require(state["stage"] == "confirmation" and state["reservation"] == reservation,
             "reservation not in active confirmation")
+    require(state["build"] == sponsor.build_digest(), "different confirmation build")
     return state
 
 
@@ -352,6 +355,46 @@ def probe_issuance(trust, work, proof):
         _active_launch(db, trust, grant)
         custody.fresh(proof, time.time())
         yield
+
+
+def check_captures(trust, directory):
+    """Replay every registered workflow without recording a score or a release."""
+    with ledger(trust) as (db, state):
+        discovery = state["stage"] == "discovery"
+        if discovery:
+            require(state["lock"]["mode"] == "workflows", "wrong discovery mode")
+            keys = [state["admissions"][entry["adapter"]][receipts.RESERVE_HASH]
+                    for entry in state["plan"]["entries"]]
+        else:
+            require(state["stage"] == "confirmation", "no open workflow")
+            keys = [state["reservation"]]
+        records = {key: _launch_record(db, trust, key) for key in keys}
+        require(any(records.values()), "missing registered launch")
+
+    # Release the writer lock while reading the private archives.
+    receipts.baseline_originals(directory, (state["lock"] if discovery else state)["baseline"])
+    checks, windows, refs, grades, drafts = [], [], [], {}, {}
+    for key, record in records.items():
+        if record is None:
+            continue
+        scope = launch_scope(state, key)
+        folder = directory / scope["finalist"] if discovery else directory
+        summary, window, evidence = receipts.inspect_captures(
+            scope, folder, trust, record["launch"], grades, drafts)
+        checks.append(summary)
+        windows.append(window)
+        refs.extend(evidence)
+    sponsor.exclusive_windows(windows)
+    require(len(set(refs)) == len(refs), "reused evidence")
+    with ledger(trust) as (db, live):
+        require(canonical(live) == canonical(state) and
+                all(_launch_record(db, trust, key) == records[key] for key in keys), "round already advanced")
+        for offset in range(0, len(refs), 500):
+            batch = refs[offset:offset + 500]
+            bindings = ",".join("?" for _ in batch)
+            require(not db.execute(f"SELECT 1 FROM used WHERE ref IN ({bindings}) LIMIT 1", batch).fetchone(),
+                    "reused evidence")
+    return dict(**HOLD, stage="captures_only", checks=checks, unregistered=len(keys) - len(checks))
 
 
 def compare(trust, directory):
@@ -620,6 +663,7 @@ def main(argv=None):
     command("launch-request", "folder", "observation")
     command("launch", "folder", "signed")
     command("launch-status", "reservation")
+    command("check-captures", "folder")
     command("compare", "directory")
     command("confirm-draw", "pool", "folder")
     command("nominate", "bundle", "directory", "spool", "assets", "records")
@@ -660,6 +704,8 @@ def main(argv=None):
         result = launch(trust, args.folder, load(args.signed))
     elif args.command == "launch-status":
         result = launch_status(trust, args.reservation)
+    elif args.command == "check-captures":
+        result = check_captures(trust, args.folder)
     elif args.command == "compare":
         result = compare(trust, args.directory)
     elif args.command == "confirm-draw":

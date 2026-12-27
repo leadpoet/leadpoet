@@ -262,6 +262,9 @@ def verify_bill(grant, statement, directory, trust, batch, judge_cost, rows):
         evidence(directory, line["invoice"])
         if name == JUDGE:
             require(billed == judge_cost, "judge invoice mismatch")
+            require(not rows or line["status"] != "unused", "issued judge batch marked unused")
+            if any(row["status"] != "complete" for row in rows.values()):
+                require(line["status"] == "failed", "unfinished judges")
             manifest = _json(evidence(directory, line["attempts"]))
             sponsor.authority(manifest, JUDGE_HASH, {**trust, JUDGE_HASH: trust[sponsor.RETURN_HASH]})
             expected = judge_manifest(grant, batch, statement["archive"], judge_cost, rows)

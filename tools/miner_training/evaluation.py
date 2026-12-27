@@ -136,8 +136,6 @@ def settle(grant, bill, evidence, trust, queue_path=None, archive_path=None):
         with funding.journal() as db:
             require(funding.held(db, grant) == batch_hash, "changed queue")
         rows, cost = exchanges(batch, archive_path, bill["archive"])
-        if any(row["status"] != "complete" for row in rows.values()):
-            require(bill["lines"][funding.JUDGE]["status"] == "failed", "unfinished judges")
     return funding.close(grant, bill, evidence, trust, batch_hash, cost, rows)
 
 

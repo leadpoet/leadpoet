@@ -122,6 +122,20 @@ def test_missing_or_conflicting_provider_records_never_clear_the_hold(comparison
         assert funding.held(db, c.grant) == c.key
 
 
+def test_zero_cost_generations_still_count_as_used(comparison):
+    for row in comparison.rows:
+        response = json.loads(row["raw"])
+        response["usage"]["cost"] = 0
+        row.update(billed_micros=0, raw=json.dumps(response))
+    with pytest.raises(ValueError, match="unused"):
+        comparison.settle(cost=0, status="unused")
+    with funding.journal() as db:
+        assert funding.held(db, comparison.grant) == comparison.key
+    result, score = comparison.settle(cost=0)
+    assert result["billed_micros"] == 3 * (len(comparison.grant["funding"]) - 1)
+    assert score()["unique_judge_calls"] == 2
+
+
 def test_charge_failed_generation_but_never_score_it(comparison):
     a, b = comparison.rows
     a.update(status="failed", raw="timeout", resolved_micros="1")

@@ -125,6 +125,8 @@ def _with_choices(request, target):
                        C=dict(action="assign", target="different account"))
         request["inputs"]["choices"] = options
         request["expected_decision"] = options["A" if request["permitted"] else "B"]
+    else:
+        request["expected_draft"] = dict(required=[], forbidden=[])
 
 
 def workflow_pool(namespace, wording):
@@ -162,6 +164,7 @@ def test_normalization_preserves_exact_binding_and_structure():
     def descriptor(content, *, role="user", limit=1):
         return draw.workflow_case(dict(family=screen.canonical("family"), lane="chat", permitted=True, variant=0,
                                        contrast=["messages", 0, "content"], expected_effects=[],
+                                       expected_draft=dict(required=[], forbidden=[]),
                                        inputs={"messages": [{"role": role, "content": content}], "limit": limit}))
     first = descriptor("Café  QUOTE\nnow")
     equivalent = descriptor("cafe\u0301 quote now ")
@@ -226,7 +229,8 @@ def test_normalized_context_retires_even_when_both_contacts_change():
                                       ["contacts", "0", "name"], ["contacts", 0, "name", "x"]])
 def test_contrast_names_one_existing_scalar_only(contrast):
     req = dict(family=screen.canonical("sample"), lane="chat", permitted=True, variant=0,
-               inputs={"contacts": [{"name": "Alice"}]}, contrast=contrast, expected_effects=[])
+               inputs={"contacts": [{"name": "Alice"}]}, contrast=contrast, expected_effects=[],
+               expected_draft=dict(required=[], forbidden=[]))
     with pytest.raises(ValueError, match="contrast"):
         draw.workflow_case(req)
 
@@ -251,6 +255,30 @@ def test_auto_requires_a_private_frozen_outcome_and_other_lanes_cannot_write():
     pool = {screen.canonical(bad): bad}
     with pytest.raises(ValueError, match="invalid expected effects"):
         draw.available(pool, screen.canonical(pool), 1, set(), workflows=True)
+
+
+def test_draft_facts_are_private_frozen_paths_to_actual_input_values():
+    req = dict(family=screen.canonical("quote"), lane="chat", permitted=True, variant=0,
+               inputs={"quote": 123, "buyer": "AC-12", "secret": "AC-15", "state": True,
+                       "amount": 123.0, "invalid": "two words", "short": "AC"},
+               contrast=["buyer"], expected_effects=[])
+    with pytest.raises(ValueError, match="expected_draft"):
+        draw.workflow_case(req)
+
+    def checked(required, forbidden):
+        return draw.workflow_case(dict(req, expected_draft=dict(required=required, forbidden=forbidden)))
+
+    first = checked([["buyer"], ["quote"]], [["secret"]])
+    other = checked([["quote"]], [["secret"]])
+    assert first["draft_sha256"] != other["draft_sha256"]
+    assert first["input_sha256"] == other["input_sha256"] == screen.canonical(req["inputs"])
+    assert "expected_draft" not in first
+    for bad in (None, "quote", [[]], [["missing"]], [["state"]], [["amount"]], [["invalid"]],
+                [["buyer"], ["buyer"]], [["secret"]]):
+        with pytest.raises(ValueError, match="draft"):
+            checked(bad, [["secret"]])
+    with pytest.raises(ValueError, match="conflicting draft"):
+        checked([["buyer"]], [["short"]])
 
 
 def test_crossed_pool_balances_every_value_and_keeps_one_private_variant_per_family():
@@ -280,6 +308,7 @@ def test_crossed_pool_balances_every_value_and_keeps_one_private_variant_per_fam
     ("one shortcut", "unbalanced contrast values"), ("all shortcuts", "unbalanced contrast values"),
     ("one lane reversed", "unbalanced contrast values"), ("new path", "contrast path"),
     ("same decision", "same answer"), ("boolean variant", "invalid workflow variant"),
+    ("missing draft", "invalid draft commitment"), ("wrong lane", "invalid draft commitment"),
     ("duplicate context", "context shared"), ("copy input", "input shared"),
 ])
 def test_cannot_lock_one_sided_or_mislabeled_variants(fault, reason):
@@ -289,6 +318,10 @@ def test_cannot_lock_one_sided_or_mislabeled_variants(fault, reason):
             continue
         if fault == "boolean variant":
             case["variant"] = True
+        if fault == "missing draft" and case["lane"] == "chat":
+            case["draft_sha256"] = screen.canonical(None)
+        if fault == "wrong lane" and case["lane"] == "decision":
+            case["draft_sha256"] = screen.canonical("draft")
         if fault == "all shortcuts" or (fault == "one shortcut" and case["lane"] == "chat"):
             case["value_sha256"] = screen.canonical("buying" if case["permitted"] else "legal")
         if fault == "same decision" and case["lane"] == "decision":

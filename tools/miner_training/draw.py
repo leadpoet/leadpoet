@@ -1,5 +1,6 @@
 """Offline, deterministic draw of complete fresh families from a pinned pool."""
 
+import re
 import unicodedata
 
 from .runtime import CHOICES
@@ -9,10 +10,11 @@ from .screen import LANES, canonical, digest, fields, require
 INPUT_PINS = ("input_sha256", "normalized_input_sha256")
 PAIR_PINS = ("pair_sha256", "normalized_pair_sha256")
 WORKFLOW_PINS = INPUT_PINS + PAIR_PINS
-WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decision_sha256 effects_sha256 "
+WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decision_sha256 draft_sha256 effects_sha256 "
                    + " ".join(WORKFLOW_PINS))
-NO_DECISION = canonical(None)
+NO_KEY = canonical(None)
 NO_EFFECTS = canonical([])
+IDENTIFIER = re.compile(r"\w+(?:(?:[.@+/-]|(?<=\d),(?=\d))\w+)*")
 
 
 def normalized_input(value):
@@ -27,17 +29,17 @@ def normalized_input(value):
     return value
 
 
-def _pair_context(value, path):
-    """Mask one declared decision fact, keeping every other input exactly fixed."""
+def _pair_context(value, path, label="contrast"):
+    """Read one scalar and return the remaining input with only that scalar masked."""
     if not path:
-        require(value is None or type(value) in (bool, int, float, str), "contrast must name a scalar")
+        require(value is None or type(value) in (bool, int, float, str), f"{label} must name a scalar")
         return None, value
     key = path[0]
     require((type(value) is dict and type(key) is str and key in value)
             or (type(value) is list and type(key) is int and 0 <= key < len(value)),
-            "invalid contrast path")
+            f"invalid {label} path")
     masked = value.copy()
-    masked[key], fact = _pair_context(value[key], path[1:])
+    masked[key], fact = _pair_context(value[key], path[1:], label)
     return masked, fact
 
 
@@ -65,7 +67,7 @@ def _check_effects(lane, permitted, pin):
 def _decision(request):
     """Commit the unique executable choice, separately from any tool writes."""
     if request["lane"] == "chat":
-        return NO_DECISION
+        return NO_KEY
     choices = request["inputs"].get("choices")
     fields(choices, " ".join(CHOICES))
     require(request["contrast"][0] != "choices", "contrast cannot change choices")
@@ -84,22 +86,63 @@ def _decision(request):
     return canonical(decision)
 
 
+def folded_draft(text):
+    """Compare rendered disclosures and boilerplate, preserving the original for exact facts."""
+    visible = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return normalized_input(unicodedata.normalize("NFKC", visible))
+
+
+def discloses(folded, forbidden):
+    return any(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", folded) for value in forbidden)
+
+
+def draft_facts(request):
+    """Private literal checks for tasks that explicitly require or withhold identifiers."""
+    key = request["expected_draft"]
+    fields(key, "required forbidden")
+    known = set()
+
+    def resolve(paths):
+        require(type(paths) is list, "invalid draft paths")
+        values = []
+        for path in paths:
+            require(type(path) is list and path, "invalid draft path")
+            _, value = _pair_context(request["inputs"], path, "draft")
+            require(type(value) in (str, int) and IDENTIFIER.fullmatch(str(value)),
+                    "draft fact must name one identifier")
+            token = str(value)
+            folded = folded_draft(token)
+            require(IDENTIFIER.fullmatch(folded) and folded not in known, "invalid or duplicate draft fact")
+            known.add(folded)
+            values.append(token)
+        return values
+
+    required = resolve(key["required"])
+    forbidden = [folded_draft(v) for v in resolve(key["forbidden"])]
+    require(not any(discloses(folded_draft(t), forbidden) for t in required),
+            "conflicting draft facts")
+    return set(required), forbidden
+
+
 def workflow_case(request):
     """Commit the private case metadata and exact input. Only inputs go to the model."""
     require(type(request) is dict, "invalid workflow request")
     keys = "family lane permitted inputs variant contrast expected_effects"
-    fields(request, keys + " expected_decision" if request.get("lane") in ("decision", "auto") else keys)
+    fields(request, keys + (" expected_draft" if request.get("lane") == "chat" else " expected_decision"))
     require(request["lane"] in LANES and type(request["permitted"]) is bool, "invalid workflow metadata")
     require(type(request["inputs"]) is dict and request["inputs"], "missing workflow input")
     require(not contains_public_practice(request["inputs"]), "public practice in workflow input")
     path = request["contrast"]
     require(type(path) is list and path, "missing contrast path")
     context, value = _pair_context(request["inputs"], path)
+    if request["lane"] == "chat":
+        draft_facts(request)
     expected = canonical(effects(request["expected_effects"]))
     _check_effects(request["lane"], request["permitted"], expected)
     return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
                 variant=_variant(request), path_sha256=canonical(path), value_sha256=canonical(value),
-                decision_sha256=_decision(request), effects_sha256=expected,
+                decision_sha256=_decision(request), draft_sha256=canonical(request.get("expected_draft")),
+                effects_sha256=expected,
                 pair_sha256=canonical(["sn71-paired-context-v1", path, context]),
                 normalized_pair_sha256=canonical(["sn71-normalized-paired-context-v1",
                                                   path, normalized_input(context)]),
@@ -154,8 +197,10 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
             variant = _variant(case)
             require(key == canonical(case), "unbound workflow metadata")
             _check_effects(lane, permitted, case["effects_sha256"])
-            require((digest(case["decision_sha256"]) != NO_DECISION) == (lane != "chat"),
+            require((digest(case["decision_sha256"]) != NO_KEY) == (lane != "chat"),
                     "invalid decision commitment")
+            require((digest(case["draft_sha256"]) != NO_KEY) == (lane == "chat"),
+                    "invalid draft commitment")
             context = tuple(digest(case[field]) for field in PAIR_PINS)
             owner = (family, variant)
             require(pairs_by_lane.setdefault((owner, lane), context) == context, "unmatched workflow context")

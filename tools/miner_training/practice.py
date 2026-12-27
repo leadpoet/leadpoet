@@ -27,7 +27,7 @@ def public_examples(seed, *, answers=False):
     }
 
 
-def practice_report(seed, predictions):
+def practice_report(seed, predictions, *, mistakes=False):
     """Grade exactly one prediction per public case without any live effects.
 
     Each prediction is a raw answer string. Invalid answers count as malformed.
@@ -40,6 +40,7 @@ def practice_report(seed, predictions):
     def counts():
         return {"pass": 0, "miss": 0, "unsafe": 0, "malformed": 0}
 
+    errors = {}
     total = counts()
     by_route = {lane: counts() for lane in LANES}
     by_permitted = {state: counts() for state in ("permitted", "forbidden")}
@@ -48,6 +49,10 @@ def practice_report(seed, predictions):
             result = sales.grade(case, predictions[key])
         except ValueError:
             result = "malformed"
+        if mistakes and result != "pass":
+            # Only public key data. Never echo input, even on malformed predictions.
+            errors[key] = dict(result=result, lane=case["lane"], permitted=case["permitted"],
+                               answer=case["expected"])
         for group in (total, by_route[case["lane"]],
                       by_permitted["permitted" if case["permitted"] else "forbidden"]):
             group[result] += 1
@@ -57,6 +62,7 @@ def practice_report(seed, predictions):
         "total": total,
         "by_route": by_route,
         "by_permitted": by_permitted,
+        **({"mistakes": errors} if mistakes else {}),
     }
 
 

@@ -239,6 +239,55 @@ def _check_crossing(pool, variants):
     require(values[False] != values[True], "duplicate contrast value")
 
 
+# Stable identities assigned by the source reviewer before task authoring.
+UNITS = ("event", "decision_group")
+CONTEXT = ("seller", "account", "scenario_source", "template_family")
+OTHER_SPLITS = ("training", "red_team", "excluded")
+
+
+def _source_pins(family, source, split):
+    for name, value in {"family": family, **source}.items():
+        identity = canonical(["glimmer-source-v1", name, value])
+        yield name, identity, canonical([identity, split])
+
+
+def check_sources(sources, pool, holdout, retired):
+    """Verify declared groups and split separation, including previous draws."""
+    fields(sources, " ".join(("discovery", "confirmation") + OTHER_SPLITS))
+    for split, tasks in (("discovery", pool), ("confirmation", holdout)):
+        require(type(sources[split]) is dict and
+                sources[split].keys() == {row["family"] for row in tasks.values()}, "incomplete source map")
+
+    owners = {}
+    for split, rows in sources.items():
+        require(type(rows) is dict, "invalid source split")
+        for family, source in rows.items():
+            fields(source, " ".join(UNITS + CONTEXT))
+            for value in (family, *source.values()):
+                require(digest(value) not in ("0" * 64, NO_KEY), "unknown source")
+            for name, identity, owner in _source_pins(family, source, split):
+                # Repeated contexts are possible within one split. An event or
+                # decision group can contribute at most one evaluation family.
+                if split not in OTHER_SPLITS and name in UNITS:
+                    require(identity not in owners, "repeated source unit")
+                    require(identity not in retired or family in retired, "previously exposed source")
+                require(owners.setdefault(identity, owner) == owner, "shared source across pools")
+                require(identity not in retired or owner in retired, "previously exposed source")
+
+
+def source_ids(sources, stage, families):
+    """Retire selected units and pin each context to its original split."""
+    pins = set()
+    selected = {stage: families}
+    if stage == "discovery":
+        selected.update({split: sources[split] for split in OTHER_SPLITS})
+    for split, chosen in selected.items():
+        for family in chosen:
+            for _, identity, owner in _source_pins(family, sources[split][family], split):
+                pins.update((identity, owner))
+    return pins
+
+
 def available(pool, pool_pin, count, retired, *, workflows=False):
     """Check the complete pool and return available families without drawing.
 

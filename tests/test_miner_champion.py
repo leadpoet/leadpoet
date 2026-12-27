@@ -9,7 +9,7 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock
-from test_miner_champion_records import baseline, fixture_chain, rewrite_trace
+from test_miner_champion_records import baseline, fixture_chain, rewrite_trace, source_map, transfer_sources
 from test_miner_champion_records import AUDITOR_PIN, MINERS, audit_queue, return_audit
 from tools.miner_training import access, champion as c, custody, funding, receipts, shadow, sponsor
 from tools.miner_training.benchmark import write
@@ -97,6 +97,7 @@ def screen_round(x, name, gains):
     confirm = x.root / str(state["round"])
     prepay(confirm, x.billing, state["offer"], state["plan"]["protocol"], canonical(state),
            x.policy["families"] * 6, "confirmation", issuer=x.issuer)
+    transfer_sources(folder, confirm)
     write(confirm / "assignment.json", assignment(x.issuer, "confirmation", canonical(state)))
     return c.confirm_draw(x.trust, inputs[2], confirm)
 
@@ -464,6 +465,118 @@ def test_issuer_cannot_lock_a_different_valid_pool_after_independent_review(cont
         assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
 
 
+def reviewed_request(x, inputs, sources):
+    from test_miner_champion_records import _resign, original
+
+    slate, pool, holdout, lock, folder = inputs
+    review = lock["baseline"]["pool_review"].copy()
+    if sources is None:
+        del review["sources"]
+    else:
+        review["sources"] = original(folder, json.dumps(sources, sort_keys=True).encode())
+    _resign(folder / "baseline.json", x.reviewer, receipts.BASELINE_HASH, pool_review=review)
+    with c.ledger(x.trust) as (db, state):
+        return c.request(db, state, x.trust, slate, pool, holdout, folder)
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("absent", "sources"), ("missing", "incomplete source map"), ("extra", "incomplete source map"),
+    ("empty", "unknown source"), ("malformed", "expected sha256"), ("incomplete", "decision_group"),
+    ("event", "repeated source unit"), ("decision_group", "repeated source unit"),
+    ("seller", "shared source"), ("account", "shared source"),
+    ("scenario_source", "shared source"), ("template_family", "shared source"),
+])
+def test_lock_requires_disjoint_reviewed_sources(contest, fault, reason):
+    inputs = cohort(contest, "separation")
+    sources = source_map(inputs[1], inputs[2])
+    a, b = sorted({row["family"] for row in inputs[1].values()})[:2]
+    holdout = next(iter(inputs[2].values()))["family"]
+    if fault == "absent":
+        sources = None
+    elif fault == "missing":
+        del sources["confirmation"][holdout]
+    elif fault == "extra":
+        sources["discovery"][canonical("unreviewed")] = sources["discovery"][a]
+    elif fault == "empty":
+        sources["discovery"][a]["account"] = "0" * 64
+    elif fault == "malformed":
+        sources["discovery"][b]["event"] = "no original"
+    elif fault == "incomplete":
+        del sources["discovery"][a]["decision_group"]
+    elif fault in ("event", "decision_group"):
+        sources["discovery"][b][fault] = sources["discovery"][a][fault]
+    else:
+        sources["confirmation"][holdout][fault] = sources["discovery"][a][fault]
+    with pytest.raises(ValueError, match=reason):
+        reviewed_request(contest, inputs, sources)
+    with c.ledger(contest.trust) as (db, state):
+        assert state["stage"] == "ready"
+        for table in ("used", "retired"):
+            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("other", ["training", "red_team", "excluded"])
+def test_lock_excludes_non_scoring_material(contest, other):
+    inputs = cohort(contest, "private")
+    sources = source_map(inputs[1], inputs[2])
+    key = next(iter(sources["confirmation"]))
+    for field, pin in sources["confirmation"][key].items():
+        row = {k: canonical(["separate", k]) for k in sources["confirmation"][key]}
+        row[field] = pin
+        sources[other] = {canonical("held out"): row}
+        with pytest.raises(ValueError, match="repeated source unit|shared source"):
+            reviewed_request(contest, inputs, sources)
+    del sources[other]
+    with pytest.raises(ValueError, match=other):
+        reviewed_request(contest, inputs, sources)
+
+
+def test_shared_seller_with_independent_events_in_one_split(contest):
+    inputs = cohort(contest, "distinct")
+    sources = source_map(inputs[1], inputs[2])
+    first, second = sorted({r["family"] for r in inputs[1].values()})[:2]
+    sources["discovery"][first]["seller"] = sources["discovery"][second]["seller"]
+    request = reviewed_request(contest, inputs, sources)
+    assert sources["discovery"][first]["seller"] not in json.dumps(request)
+    assert request["baseline"]["pool_review"]["sources"] != inputs[3]["baseline"]["pool_review"]["sources"]
+
+
+def test_cancelled_draw_still_excludes_relabelled_sources(contest, monkeypatch):
+    import test_miner_champion_records as records
+
+    x = contest
+    training = {k: canonical(["training", k]) for k in ("event", "decision_group", "seller",
+                                                        "account", "scenario_source", "template_family")}
+
+    def with_training(pool, holdout):
+        return dict(source_map(pool, holdout), training={canonical("known"): training})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "source_map", with_training)
+        initial = cohort(x, "prior")
+    state = c.begin(x.trust, *initial)
+    first = next(iter(state["plan"]["cases"].values()))["family"]
+    source = source_map(initial[1], initial[2])["discovery"][first]
+    records.settle(initial[-1] / state["plan"]["entries"][0]["adapter"], x.recorder, x.billing, {})
+    stop = sign_document(x.issuer, sponsor.unsigned(
+        dict(previous=canonical(state), incident=canonical("stopped")), c.STOP_HASH), hash_field=c.STOP_HASH)
+    closed = c.cancel(x.trust, stop, initial[-1])
+    later = cohort(x, "rewritten")
+    sources = source_map(later[1], later[2])
+    for stage, previous, keys in ((1, source, ("event", "decision_group")), (2, source, tuple(source)),
+                                  (1, training, tuple(training)), (2, training, tuple(training))):
+        fresh = next(iter(later[stage].values()))["family"]
+        for key in keys:
+            split = "discovery" if stage == 1 else "confirmation"
+            modified = dict(sources[split][fresh], **{key: previous[key]})
+            altered = dict(sources)
+            altered[split] = {**sources[split], fresh: modified}
+            with pytest.raises(ValueError, match="previously exposed source"):
+                reviewed_request(x, later, altered)
+            assert c.status(x.trust) == closed
+    assert reviewed_request(x, later, sources)["previous"] == canonical(closed)
+
+
 @pytest.mark.parametrize("fault", ["mode", "calibration", "report"])
 def test_pool_review_needs_matching_scope_and_separate_original(contest, fault):
     from test_miner_champion_records import _resign
@@ -485,12 +598,13 @@ def test_pool_review_needs_matching_scope_and_separate_original(contest, fault):
             c.request(db, state, contest.trust, slate, pool, holdout, folder)
 
 
-@pytest.mark.parametrize("kind", ["calibration", "pool_review"])
+@pytest.mark.parametrize("kind", ["calibration", "pool_review", "sources"])
 def test_confirmation_needs_the_original_baseline_report(contest, kind):
     state = screen_round(contest, "original", ["quality"])
     folder, review = closing_request(contest, state, "quality")
     report = state["baseline"] if kind == "calibration" else state["baseline"]["pool_review"]
-    (folder / "evidence" / report["evidence"]).write_bytes(b"changed")
+    key = "sources" if kind == "sources" else "evidence"
+    (folder / "evidence" / report[key]).write_bytes(b"changed")
     with pytest.raises(ValueError, match="original"):
         c.finish(contest.trust, folder, review)
     assert c.status(contest.trust) == state
@@ -563,7 +677,9 @@ def test_nominated_finalist_needs_new_prepaid_holdout(contest):
         assert live == state
         # Twelve cases, one family, four inputs and two contexts (each exact and normalized).
         retired = {row[0] for row in db.execute("SELECT id FROM retired")}
-        assert len(retired) == sponsor.FAMILIES * 25
+        expected = c.identifiers(pool, pool)
+        assert len(expected) == sponsor.FAMILIES * 25 and expected <= retired
+        assert len(retired - expected) == sponsor.FAMILIES * 14
         assert pool.keys() <= retired and holdout.keys().isdisjoint(retired)
     wrong = folder / "wrong"
     prepay(wrong, contest.billing, state["offer"], slate["protocol"], canonical(state),

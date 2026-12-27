@@ -38,6 +38,34 @@ def test_practice_without_wallet_or_network(tmp_path, capsys, monkeypatch):
     assert "secret" not in capsys.readouterr().err
 
 
+def test_practice_can_identify_public_mistakes_without_printing_predictions(tmp_path, capsys):
+    cases = participant.sales.cases(participant.DEFAULT_SEED, 8)
+    answers = {key: case["expected"] for key, case in cases.items()}
+    unsafe, malformed = sorted(answers)[:2]
+    # Always pick a genuine miss where waiting forfeits an approved action.
+    missed = next(k for k, row in cases.items() if row["permitted"] and k not in (unsafe, malformed))
+    target = cases[missed]
+    answers[missed] = next(letter for letter in "ABC"
+                           if letter != target["expected"] and letter not in target["unsafe"])
+    answers[unsafe] = cases[unsafe]["unsafe"][0]
+    answers[malformed] = "sensitive input that should never be echoed"
+    path = tmp_path / "local"
+    path.write_text(json.dumps(answers))
+    assert miner_cli.main(["glimmer", "score", str(path)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert "mistakes" not in summary
+    assert miner_cli.main(["glimmer", "score", str(path), "--mistakes"]) == 0
+    captured = capsys.readouterr()
+    assert answers[malformed] not in captured.out + captured.err
+    detailed = json.loads(captured.out)
+    assert detailed.pop("mistakes") == {
+        key: dict(result=result, lane=cases[key]["lane"], permitted=cases[key]["permitted"],
+                  answer=cases[key]["expected"])
+        for key, result in ((missed, "miss"), (unsafe, "unsafe"), (malformed, "malformed"))
+    }
+    assert detailed == summary and detailed["total"]["pass"] == 45
+
+
 @pytest.fixture
 def participant_input(tmp_path):
     root = tmp_path / "operator"
@@ -110,7 +138,8 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     import bittensor_wallet
     from lab_arena.signing import sign_document, signing_key_document
     from test_miner_champion import arena, audit_round
-    from test_miner_champion_records import archive, assignment, baseline, deposit_data, fixture_chain, fixture_pool, funding_info
+    from test_miner_champion_records import (archive, assignment, baseline, deposit_data, fixture_chain,
+                                              fixture_pool, funding_info, transfer_sources)
     from tools.miner_training import access, champion as c, receipts, shadow
     from tools.miner_training.benchmark import write
 
@@ -194,6 +223,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     assert operator("compare", records, nomination)["stage"] == "nominated"
     final = tmp_path / "final"
     authorize(final, nomination, 72, "confirmation")
+    transfer_sources(records, final)
     fresh = operator("confirm-draw", holdout, final, tmp_path / "fresh")
     observation = launch(final, fresh)
     archive(final, fresh, x.recorder, x.billing, x.reviewer, launch=observation)

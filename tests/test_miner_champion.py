@@ -174,3 +174,13 @@ def test_holdout_preflight_and_wrong_incumbent(contest):
     with pytest.raises((OSError, ValueError)):
         c.compare(x.trust, x.root, holdout)
     assert c.status(x.trust) == state
+
+
+def test_promising_discovery_never_counts_as_confirmation(contest):
+    state = screen_round(contest, "small", ["four_sales", "tokens"])
+    assert state["stage"] == "confirmation"
+    assert state["finalist"] == canonical(["small", 0])
+    assert state["standings"][0]["holm_p"]["quality"] > .05
+    result = closing(contest, state, "four_sales")
+    assert result["review"]["result"]["qualifies"]["quality"]
+    assert result["stage"] == "retained" and result["claims"] == []

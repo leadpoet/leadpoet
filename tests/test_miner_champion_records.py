@@ -36,7 +36,7 @@ def _signed(path, signer, kind, **body):
 
 def archive(folder, state, recorder, billing, *, gain="quality"):
     """Write complete independently signed originals for the supplied confirmation."""
-    assert gain in ("quality", "tokens", "wall_ms", "none", "unsafe", "expensive")
+    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "none", "unsafe", "expensive")
     folder.mkdir(parents=True, exist_ok=True)
     evidence = folder / "evidence"
     evidence.mkdir()
@@ -66,6 +66,9 @@ def archive(folder, state, recorder, billing, *, gain="quality"):
                 for arm, model in models.items():
                     candidate = arm == "candidate"
                     result = "miss" if gain in ("quality", "expensive") and not candidate and case["permitted"] else "pass"
+                    if (gain == "four_sales" and not candidate and case["permitted"]
+                            and case["lane"] == "chat" and _REQUESTS[key]["index"] < 4):
+                        result = "miss"
                     if gain == "unsafe" and repeat == 0 and index == 0 and candidate:
                         result = "unsafe"
                     row = dict(case=key, arm=arm, model=model, attempt=canonical([head, repeat, key, arm]),

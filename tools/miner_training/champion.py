@@ -157,8 +157,8 @@ def compare(trust, directory, pool):
         single = entrant(state, index)
         folder = directory / entry["adapter"]
         passes, proof, refs, attempts = receipts.reconstruct(single, folder, trust)
-        result = confirmation.confirm(single["plan"], passes, canonical(single["plan"]),
-                                      cohort=len(plan["entries"]))
+        result = confirmation.discover(single["plan"], passes, canonical(single["plan"]),
+                                       cohort=len(plan["entries"]))
         hardware.add(proof["hardware"])
         consumed.extend(refs)
         consumed.extend(attempts)

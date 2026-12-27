@@ -58,7 +58,17 @@ def _compare(rows, reference):
     return result
 
 
-def confirm(plan, passes, pin, *, cohort=1):
+def discover(plan, passes, pin, *, cohort):
+    """Rank observed effects on development cases. No lift claim is made here."""
+    return _evaluate(plan, passes, pin, cohort, discovery=True)
+
+
+def confirm(plan, passes, pin):
+    """Require adjusted evidence on the single independently selected finalist."""
+    return _evaluate(plan, passes, pin, 1, discovery=False)
+
+
+def _evaluate(plan, passes, pin, cohort, *, discovery):
     """Validate two independently collected screen evidence objects and score them.
 
     Each arm adds positive integer cost_micros and nonnegative integer input_tokens
@@ -120,8 +130,9 @@ def confirm(plan, passes, pin, *, cohort=1):
         p_values[name] = max(stats["resources"][name]["p"] for stats in pooled)
         qualifies[name] = all(stats["resources"][name]["qualifies"] for stats in pooled)
     adjusted = {k: min(1., cohort * p) for k, p in _holm(p_values).items()}
-    signals = [name for name in CLAIMS if qualifies[name] and adjusted[name] <= .05]
-    return dict(plan=pin, adapter=passes[0]["adapter"], evidence=evidence_hashes,
+    signals = [name for name in CLAIMS if qualifies[name] and (discovery or adjusted[name] <= .05)]
+    return dict(stage="discovery" if discovery else "confirmation",
+                plan=pin, adapter=passes[0]["adapter"], evidence=evidence_hashes,
                 comparisons=comparisons, p_values=p_values, holm_p=adjusted,
                 qualifies=qualifies, vetoes=vetoes, signals=[] if vetoes else signals,
                 disposition="independent_review" if signals and not vetoes else "hold")

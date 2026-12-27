@@ -205,3 +205,18 @@ def test_cheaper_but_worse_at_sales_is_rejected():
         if plan["cases"][key]["permitted"]:
             arms["candidate"]["result"] = "miss"
     assert not c.confirm(plan, passes, pin)["signals"]
+
+
+def test_full_slate_uses_thresholds_to_nominate_and_significance_to_confirm():
+    plan, passes, pin = trial(32, output=100)
+    sales = [k for k, row in plan["cases"].items() if row["permitted"] and row["lane"] == "chat"]
+    for i in range(4):
+        for evidence in passes:
+            for arm in c.CONTROLS:
+                evidence["rows"][sales[i]][arm]["result"] = "miss"
+        result = c.discover(plan, passes, pin, cohort=8)
+        assert result["signals"] == (["quality"] if i == 3 else [])
+    assert result["holm_p"]["quality"] > .05
+    assert not c.confirm(plan, passes, pin)["signals"]
+    passes[1]["rows"][sales[4]]["candidate"]["result"] = "miss"
+    assert not c.discover(plan, passes, pin, cohort=8)["signals"]

@@ -9,7 +9,7 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock
-from test_miner_champion_records import baseline, fixture_chain
+from test_miner_champion_records import baseline, fixture_chain, rewrite_trace
 from test_miner_champion_records import AUDITOR_PIN, MINERS, audit_queue, return_audit
 from tools.miner_training import access, champion as c, custody, funding, receipts, shadow, sponsor
 from tools.miner_training.benchmark import write
@@ -123,6 +123,142 @@ def closing(x, state, gain):
     return read(folder / "result")
 
 
+def test_original_build_required_before_handing_over_work(contest, monkeypatch):
+    x = contest
+    state = c.begin(x.trust, *cohort(x, "build"))
+    scope = c.entrant(state, 0)
+    folder = x.root / "build" / scope["finalist"]
+    observation = access.launch(fixture_chain(), state["assignment"])
+    request = c.launch_request(x.trust, folder, observation)
+    signed = sign_document(x.recorder, request, hash_field=c.LAUNCH_HASH)
+    monkeypatch.setattr(sponsor, "build_digest", lambda: canonical("later build"))
+    with pytest.raises(ValueError, match="different discovery build"):
+        c.launch(x.trust, folder, signed)
+    assert c.status(x.trust) == state
+    with pytest.raises(ValueError, match="registered launch"):
+        c.launch_status(x.trust, scope["reservation"])
+
+
+@pytest.mark.parametrize("stage", ["discovery", "confirmation"])
+def test_check_captures_before_review_and_settlement(contest, stage):
+    x = contest
+    if stage == "discovery":
+        state = c.begin(x.trust, *cohort(x, "inspect"))
+        scope = c.entrant(state, 0)
+        folder = x.root / "inspect" / scope["finalist"]
+    else:
+        state = scope = screen_round(x, "inspect", ["quality"])
+        folder = x.root / str(state["round"])
+    directory = folder.parent if stage == "discovery" else folder
+    with pytest.raises(ValueError, match="registered launch"):
+        c.check_captures(x.trust, directory)
+    launch = register_launch(x, folder)
+    archive(folder, scope, x.recorder, x.billing, x.reviewer, launch=launch, overhead=12, capture_only=True)
+    original = {p.name: p.read_bytes() for p in folder.glob("run-*")}
+    output = x.root / "checked"
+    c.main(["check-captures", str(directory), str(output)])
+    count = len(scope["plan"]["cases"]) * 6
+    check = dict(reservation=scope["reservation"], launch=canonical(launch), grades=None,
+                 captures=[read(folder / f"run-{i}.json")[receipts.RUN_HASH] for i in sponsor.REPEATS],
+                 attempts=count, direct_micros=count, overhead_micros=12)
+    expected = dict(**c.HOLD, stage="captures_only", unregistered=0, checks=[check])
+    assert read(output) == c.check_captures(x.trust, directory) == expected
+    assert c.status(x.trust) == state
+    assert all(not (folder / file).exists() for file in ("invoice.json", "grades.json", "release.json"))
+    assert original == {p.name: p.read_bytes() for p in folder.glob("run-*")}
+    with pytest.raises(ValueError, match="artifact_file_unavailable"):
+        receipts.reconstruct(scope, folder, x.trust)
+    target = folder / "run-1.jsonl"
+    target.write_bytes(original[target.name][:-1])
+    with pytest.raises(ValueError, match="torn|changed capture"):
+        c.check_captures(x.trust, directory)
+    assert c.status(x.trust) == state
+
+
+@pytest.mark.parametrize("fault", ["unregistered", "budget", "stale", "abort"])
+def test_check_captures_requires_consistent_originals_and_budget(contest, fault):
+    x = contest
+    state = c.begin(x.trust, *cohort(x, "precheck"))
+    scope = c.entrant(state, 0)
+    directory = x.root / "precheck"
+    folder = directory / scope["finalist"]
+    launch = register_launch(x, folder)
+    if fault == "unregistered":
+        launch = dict(launch, registration=canonical("unregistered"))
+    archive(folder, scope, x.recorder, x.billing, x.reviewer, launch=launch,
+            overhead=1500 if fault == "budget" else 0, capture_only=True)
+    if fault == "stale":
+        (folder / "run-1.json").rename(x.root / "detached-manifest")
+    if fault == "abort":
+        (folder / "abort.json").write_bytes(b"stopped")
+    reason = {"unregistered": "launch commitment", "budget": "prepayment",
+              "stale": "incomplete.*capture", "abort": "conflicting"}
+    with pytest.raises(ValueError, match=reason[fault]):
+        c.check_captures(x.trust, directory)
+    assert c.status(x.trust) == state
+
+
+@pytest.mark.parametrize("fault", ["none", "wrong_reader_scope", "partial"])
+def test_check_captures_cross_checks_registered_discovery(contest, fault):
+    x = contest
+    directory = x.root / "team"
+    state = c.begin(x.trust, *cohort(x, "team", 2))
+    for i in range(2):
+        if fault == "partial" and i:
+            break
+        scope = c.entrant(state, i)
+        folder = directory / scope["finalist"]
+        launch = register_launch(x, folder)
+        archive(folder, scope, x.recorder, x.billing, x.reviewer, launch=launch)
+        if fault == "wrong_reader_scope":
+            if i == 0:
+                other = (folder / "grades.json").read_bytes()
+            else:
+                (folder / "grades.json").write_bytes(other)
+    if fault == "wrong_reader_scope":
+        with pytest.raises(ValueError, match="unverified blind grades"):
+            c.check_captures(x.trust, directory)
+    else:
+        result = c.check_captures(x.trust, directory)
+        assert result["unregistered"] == int(fault == "partial")
+        assert len(result["checks"]) == 2 - result["unregistered"]
+        assert all(item["grades"] for item in result["checks"])
+        if fault == "none":
+            assert c.compare(x.trust, directory)["stage"] == "retained"
+            return
+    assert c.status(x.trust) == state
+
+
+@pytest.mark.parametrize("fault", ["zero", "reused", "new_launch"])
+def test_check_captures_rejects_unbillable_or_changed_work(contest, fault, monkeypatch):
+    x = contest
+    directory = x.root / "checks"
+    state = c.begin(x.trust, *cohort(x, "checks", 2))
+    scope = c.entrant(state, 0)
+    folder = directory / scope["finalist"]
+    launch = register_launch(x, folder)
+    archive(folder, scope, x.recorder, x.billing, x.reviewer, launch=launch)
+    if fault == "zero":
+        rewrite_trace(folder, 0, x.recorder, read(folder / "invoice.json")["charges"],
+                      lambda trace: trace["events"][0].update(cost_micros=0))
+    elif fault == "reused":
+        with c.ledger(x.trust) as (db, _):
+            funding.consume(db, canonical("past"), [read(folder / "run-1.json")["session"]])
+    else:
+        inspect = receipts.inspect_captures
+
+        def race(*args):
+            checked = inspect(*args)
+            register_launch(x, directory / c.entrant(state, 1)["finalist"])
+            return checked
+
+        monkeypatch.setattr(receipts, "inspect_captures", race)
+    reason = {"zero": "invalid ranked cost", "reused": "reused evidence", "new_launch": "round already advanced"}
+    with pytest.raises(ValueError, match=reason[fault]):
+        c.check_captures(x.trust, directory)
+    assert c.status(x.trust) == state
+
+
 def test_two_successive_champions_share_one_lineage(contest, capsys):
     x = contest
     first = screen_round(x, "one", ["tokens", "quality"])
@@ -170,6 +306,8 @@ def test_simultaneous_comparisons_cannot_share_dedicated_hardware(contest, same_
         archive(folder, contender, x.recorder, x.billing, x.reviewer, launch=launch,
                 device="gpu-1" if same_device else f"gpu-{index}", warmup=warmup if index else 0)
     if same_device:
+        with pytest.raises(ValueError, match="overlapping GPU"):
+            c.check_captures(x.trust, inputs[-1])
         with pytest.raises(ValueError, match="overlapping GPU"):
             c.compare(x.trust, inputs[-1])
         assert c.status(x.trust) == state

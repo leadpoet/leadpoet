@@ -194,8 +194,24 @@ def test_rejects_recursively_nested_header_without_leaking_recursion_error() -> 
     header += b" " * (-len(header) % 8)
     blob = struct.pack("<Q", len(header)) + header
 
-    with pytest.raises(adapter.AdapterValidationError, match="header_invalid"):
+    # Some JSON decoders can finish this depth. Metadata still must be flat.
+    with pytest.raises(adapter.AdapterValidationError) as failure:
         adapter._parse_safetensors(blob)
+    if isinstance(failure.value.__cause__, RecursionError):
+        assert str(failure.value) == "artifact_header_invalid"
+    else:
+        assert failure.value.__cause__ is None
+        assert str(failure.value) == "artifact_metadata_invalid"
+
+
+def test_normalizes_decoder_recursion_error(monkeypatch) -> None:
+    def at_limit(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(adapter.json, "loads", at_limit)
+    with pytest.raises(adapter.AdapterValidationError, match="^artifact_header_invalid$") as failure:
+        adapter._parse_safetensors(struct.pack("<Q", 8) + b"{}      ")
+    assert isinstance(failure.value.__cause__, RecursionError)
 
 
 def test_rejects_non_string_dtype_without_type_error() -> None:

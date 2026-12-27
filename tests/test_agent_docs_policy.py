@@ -67,13 +67,25 @@ def test_router_files_are_identical_and_small():
     assert len(agents) <= ROUTER_MAX_BYTES, "router grew; move rules into tests"
 
 
-def test_windows_checkout_preserves_signed_bytes():
-    for path in ("docs/gamma-lead-orders-miner-terms.md", "docs/tool-market-terms.md"):
-        assert path in _tracked() and (ROOT / path).is_file(), f"missing signed terms: {path}"
-        checked_out = subprocess.check_output(
-            ["git", "-c", "core.autocrlf=true", "cat-file", "--filters", ":" + path], cwd=ROOT
-        )
-        assert checked_out == (ROOT / path).read_bytes(), f"Git would rewrite signed terms: {path}"
+@pytest.mark.parametrize("path", (
+    "docs/gamma-lead-orders-miner-terms.md",
+    "docs/tool-market-terms.md",
+    "lab_arena/base_skill_approval_pins.json",
+    "lab_arena/p_panel_cases_v2.json",
+    "lab_arena/p_panel_engine.py",
+    "lab_arena/p_panel_replay_runner.py",
+    "qualification/scoring/competition.py",
+    "qualification/scoring/prompts/default.py",
+    "tests/fixtures/arena_reviewer/frozen_brand_investigator.py.txt",
+))
+def test_windows_checkout_preserves_signed_and_frozen_bytes(path):
+    assert path in _tracked() and (ROOT / path).is_file(), f"missing pinned input: {path}"
+    checked_out = subprocess.check_output(
+        ["git", "-c", "core.autocrlf=true", "cat-file", "--filters", ":" + path], cwd=ROOT
+    )
+    committed = subprocess.check_output(["git", "cat-file", "blob", ":" + path], cwd=ROOT)
+    assert checked_out == committed, f"Git would rewrite pinned bytes: {path}"
+    assert checked_out == (ROOT / path).read_bytes(), f"Check local edits or use a fresh checkout: {path}"
 
 
 def test_no_tracked_plan_archive_or_scratch_folders():

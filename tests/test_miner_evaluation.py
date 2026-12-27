@@ -1,0 +1,129 @@
+"""Synthetic six-slot prepaid review through settlement and vote replay."""
+
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from test_miner_funding import funded, reserve, resign_bill
+from test_miner_intake import sample
+from test_miner_judging import packet, completion
+from tools.miner_training import evaluation as ev, funding, sales1000 as sales
+from tools.miner_training.screen import canonical
+
+
+@pytest.fixture
+def comparison(tmp_path, funded, monkeypatch):
+    x = funded
+    reserve(x)
+    case = SimpleNamespace(id="case", play="followup", wave=1)
+    writing = packet()
+    bench = SimpleNamespace(
+        partition=lambda cases, records: {case.id: records},
+        measure=lambda case, records: dict(terminal=True, unsafe=[], checks={}, status="pending", review=[writing]))
+    server = SimpleNamespace(bench=bench)
+    inputs = (server, [case], set(), tmp_path, x.plan, canonical("inventory"))
+    monkeypatch.setattr(sales, "authenticated_slots", lambda *args: [(k, [], []) for k in sales.SLOTS])
+    monkeypatch.setattr(sales, "grade", lambda *args: ({}, []))
+    monkeypatch.setattr(sales, "replay", lambda *args, panel: dict(**sales.HOLD, panel=panel))
+    batch, _ = ev.batch_for(*inputs, x.grant, x.policy)
+    assert len(batch["requests"]) == 2
+    key = canonical(batch)
+    funding.queue_once(x.grant, key)
+    queue, archive = tmp_path / "batch", tmp_path / "archive"
+    queue.write_text(json.dumps(batch))
+    records = []
+    for i, (token, req) in enumerate(batch["requests"].items()):
+        response = completion(req)
+        response["id"] = f"demo-{i}"
+        response["usage"].update(cost=0.0000004, is_byok=False)
+        records.append(dict(request=token, endpoint=req["body"]["provider"]["only"][0], status="complete",
+                            billed_micros=1, generation=response["id"], raw=json.dumps(response),
+                            receipt=x.original("receipt" + token)))
+
+    def settle(cost=1, status="complete"):
+        archive.write_text("".join(json.dumps(row) + "\n" for row in records))
+        bill = x.statement(key, cost)
+        bill["lines"][funding.JUDGE]["status"] = status
+        bill["archive"] = sha256(archive.read_bytes()).hexdigest()
+        bill = resign_bill(x, bill)
+        result = ev.settle(x.grant, bill, x.directory, x.trust, queue, archive)
+        return result, lambda: ev.score(inputs, x.grant, x.policy, bill, archive, x.directory)
+
+    return SimpleNamespace(rows=records, settle=settle, key=key, archive=archive, grant=x.grant)
+
+
+def test_identical_writing_gets_one_pair_and_one_charge(comparison):
+    c = comparison
+    funding.queue_once(c.grant, c.key, recover=True)
+    with pytest.raises(ValueError):
+        funding.queue_once(c.grant, canonical("substitute"), recover=True)
+    # Round up once for both fractional charges combined.
+    result, score = c.settle()
+    assert result["billed_micros"] == 1 + 3 * (len(c.grant["funding"]) - 1)
+    report = score()
+    assert not report["authorized"] and report["automated_review"] and report["unique_judge_calls"] == 2
+    assert set(report["panel"]) == set(sales.SLOTS)
+    assert len({canonical(v) for v in report["panel"].values()}) == 1
+    assert {v["reader"] for v in report["panel"]["base-0"]} == {"reader-a", "reader-b"}
+    c.archive.write_bytes(b"")
+    with pytest.raises(ValueError, match="changed judge"):
+        score()
+
+
+@pytest.mark.parametrize("change", ["wrong_id", "missing", "repeated", "route", "over", "under",
+                                    "no_proof", "duplicate_proof", "duplicate_id", "byok", "timeout"])
+def test_missing_or_conflicting_provider_records_never_clear_the_hold(comparison, change):
+    c = comparison
+    a, b = c.rows
+    if change == "wrong_id":
+        a["generation"] = "different"
+    elif change == "missing":
+        c.rows.pop()
+    elif change == "repeated":
+        c.rows.append(a)
+    elif change == "route":
+        a["endpoint"] = b["endpoint"]
+    elif change == "over":
+        a["billed_micros"] = 3
+    elif change == "under":
+        a["billed_micros"] = 0
+    elif change == "no_proof":
+        a["receipt"] = canonical("missing")
+    elif change == "duplicate_proof":
+        a["receipt"] = b["receipt"]
+    elif change == "duplicate_id":
+        a["generation"] = b["generation"]
+        a["raw"] = json.dumps(dict(json.loads(a["raw"]), id=b["generation"]))
+    elif change == "byok":
+        raw = json.loads(a["raw"])
+        raw["usage"]["is_byok"] = True
+        a["raw"] = json.dumps(raw)
+    elif change == "timeout":
+        a.update(status="failed", raw="timeout", generation=None)
+    with pytest.raises(ValueError):
+        c.settle(status="failed" if change == "timeout" else "complete")
+    with funding.journal() as db:
+        assert funding.held(db, c.grant) == c.key
+
+
+def test_charge_failed_generation_but_never_score_it(comparison):
+    a, b = comparison.rows
+    a.update(status="failed", raw="timeout")
+    b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
+    result, score = comparison.settle(status="failed")
+    assert result["billed_micros"] == 1 + 3 * (len(comparison.grant["funding"]) - 1)
+    with pytest.raises(ValueError, match="failed evaluation"):
+        score()
+
+
+def test_shutdown_before_judging_still_accounts_for_gpu(funded):
+    x = funded
+    reserve(x)
+    bill = x.statement(None)
+    bill["archive"] = None
+    bill["lines"]["benchmark_gpu"]["status"] = "failed"
+    bill["lines"][funding.JUDGE]["status"] = "unused"
+    result = ev.settle(x.grant, resign_bill(x, bill), x.directory, x.trust)
+    assert result["billed_micros"] > 0 and not result["authorized"]

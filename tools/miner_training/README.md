@@ -1,6 +1,6 @@
 # Miner-trained Glimmer adapters
 
-**Closed to entries. This track has 0% of total SN71 emissions.** A miner supplies a Glimmer adapter and prepays the GPU for all three arms. An independent operator runs the comparison. Validators can check signed records and recompute standings on CPU. There is no rental client, public intake, reward hook, deployment or model promotion. See [the shadow runbook](#miner-funded-shadow-run) for the operator workflow and launch gates.
+**Closed to entries. This track has 0% of total SN71 emissions.** A miner supplies a Glimmer adapter and [prepays the comparison](#prepaying-the-full-comparison), including the GPU and independent judging. Validators cover routine CPU, storage and bandwidth. An independent operator runs the comparison. Validators can check signed records and recompute standings on CPU. There is no rental client, public intake, reward hook, deployment or model promotion. See [the shadow runbook](#miner-funded-shadow-run) for the operator workflow and launch gates.
 
 ## What to compete on
 
@@ -95,7 +95,7 @@ python -m tools.miner_training.lium inventory.json --gpu-type "$GPU_CLASS" --gpu
   --max-usd-per-gpu-hour "$MINER_HOURLY_CAP" --hours "$HOURS" --max-compute-usd "$MINER_COMPUTE_CAP"
 ```
 
-Intake writes `$ASSETS/slate.json` once. Keep the printed digest. Use a current operator snapshot of [Lium's executor listing](https://lium.io/api/executors) for the second command. It checks exact `gpu_class`, free whole host, regular pricing, positive responsiveness and [CVM label](https://docs.lium.io/pod-users/security). Unknown eligibility holds the host. Exit 1 means no matches and 2 means invalid input. The price estimate excludes storage and extras. Verify freshness, actual allocation, miner-only billing and independent CPU, GPU and link evidence before releasing anything. Never give the miner the validator's login.
+Intake writes `$ASSETS/slate.json` once. Keep the printed digest. Use a current operator snapshot of [Lium's executor listing](https://lium.io/api/executors) for the second command. The default accepts dedicated standard hosts for public synthetic development. It checks the exact GPU class, whole-host availability and regular pricing. A null liveness field needs independent confirmation before use. Explicit offline signals, pending rentals and price changes exclude a host. Add `--confidential` for a positive responsiveness check and [CVM label](https://docs.lium.io/pod-users/security). A standard host may expose inputs to its operator. Never send it secrets, credentials, sealed tasks or unapproved artifacts. The protected handoff below retains its independent custody requirements. Exit 1 means no matches and 2 means invalid input. The price estimate excludes storage and extras. Verify freshness, actual allocation, miner-only billing and independent CPU, GPU and link evidence before releasing anything. Never give the miner the validator's login.
 
 ### Sales 1000 development comparison
 
@@ -134,6 +134,57 @@ python -B -m tools.miner_training.sales1000 "$POET/node" replay "$ASSETS/slate.j
 ```
 
 Replay verifies the return signature against the installed operator root, checks all six archives and their ledgers and reviews, and reruns the original grader. It reports paired gains, regressions, unsafe additions, unresolved writing, total time and output tokens, and costs on shared successes. A cheaper failure earns no credit. Treat incomplete reviews or infrastructure failures as unresolved. This tool cannot release a job or select a winner.
+
+### Prepaying the full comparison
+
+[Evaluation](evaluation.py) is an offline operator workflow. Keep the action probe and the full comparison separately funded. The GPU probe signature cannot authorize the larger job. No command here sends requests, accepts payment, creates a native claim or refunds a deposit. A signed quote, a dry run and a balance screenshot confer no spending authority. The study still needs the separate execution approval above.
+
+| Cost | Payer and scope |
+| --- | --- |
+| Training | Miner, using their own resources |
+| `benchmark_gpu` | Miner, including initialization, base, parent, candidate, both repeats and provider teardown |
+| `verification_gpu` | Miner, for a separately authorized independent check |
+| `openrouter` | Miner prepays two blind readers for eligible writing. Only the operator controls the judge keys |
+| `buyers`, `tools`, `adjudication` | Miner, only when the approved protocol requires external services. Set each unused cap to zero |
+| Routine validator CPU, storage and bandwidth | Validator, outside the miner bill |
+
+Use integer millionths of a US dollar of miner money throughout. Include failed calls, timeouts and provider fees within the original caps. Never recharge a duplicate, draw on validator funds for these lines, use our general OpenRouter balance, borrow customer credits or substitute subnet emissions. Do not sell a favorable score or let the miner select a model, endpoint or reviewer.
+
+1. **Quote and consent.** Keep a private operator package with the admitted `slate.json` and approved `policy.json`. The [signed example](../../tests/test_miner_funding.py) shows the exact schema. Pin two different fixed judge models, separate provider endpoints, a generation limit and a conservative per-call maximum. Include worst-case uncached input and output pricing. Reserve room for up to 450 packets per slot × six slots × two readers before starting. Identical packets are charged only once per reader. Share just the quote and the disclosed terms with the miner. Verify the lease, caps, expiry and locked policy before signing on the miner's own machine.
+
+```sh
+python -m tools.miner_training.evaluation quote "$PKG/slate.json" "$PKG/policy.json" quote.json \
+  --slate-sha256 "$SLATE_SHA" --lease "$LEASE" --expires "$EXPIRY_UNIX"
+python -m tools.miner_training.evaluation consent quote.json consent.json \
+  --wallet "$WALLET" --hotkey "$HOTKEY_NAME" --max-micros "$MINER_TOTAL_CAP"
+```
+
+2. **Verify funds.** On one operator-controlled controller install the approved slate and policy digests as `sales_slate` and `sales_policy`, clearance digest as `sales_clearance` and a distinct billing verifier public key under `glimmer_sales_funding_hash` alongside the lease and return pins in `/etc/sn71/miner-training.json`. Use the same canonical hashes as the quote. Maintain a single backed-up ledger at `/var/lib/sn71/miner-training/saved/sales.sqlite` (operator-owned 0600, directory 0700). Initialize the file once before the first reservation. Never reset, fork or independently replicate it to admit another job. Keep private evidence under `$PKG/evidence/<raw SHA-256>`.
+
+   The independent billing verifier verifies actual, irrevocable, isolated miner credit with each provider and checks the live native claim, rights, scope, expiry and no-fallback hard caps. Require proof the operator's dedicated paid validation account cannot debit any other funds, including concurrent requests. No assumption that OpenRouter supports transfers or that a key limit stops in-flight charges. A miner API key is unacceptable. If the funding rail or enforcement is unavailable, stop. The verifier signs `grant.json` under `glimmer_sales_funding_hash`, binding the consent, validity, original claim, clearance, route and per-call price proof (`routing`), and each active line's account digest, unique deposit, hard-cap evidence and exact prepaid amount. Each receipt must be exclusive across controllers and rounds. The software verifies signatures and local evidence bytes. Only the independent verifier can attest the provider records and live balances.
+
+3. **Reserve, then prepare the judge requests.** Reserve the entire exposure once. Only after separately cleared execution and independent custody validation, use the signed six-slot inventory above with empty reader files. Queue creation runs deterministic checks first, excludes failed or unsafe workflows and quarantined cases, and produces one immutable private batch. A batch remains marked unauthorized. If writing was interrupted, repeat the same command with `--recover` and a fresh destination. This recovers only the identical batch. It never authorizes redispatch.
+
+```sh
+python -m tools.miner_training.evaluation reserve "$PKG"
+python -B -m tools.miner_training.evaluation queue "$PKG" "$POET/node" "$CAPTURES" batch.json \
+  --inventory-sha256 "$INVENTORY_SHA"
+```
+
+4. **Private provider boundary.** Before any future dispatch, the separately reviewed broker must recheck the live claim, remaining credit, expiry, signed batch scope and exact provider limits. Use an isolated Leadpoet-controlled key against the miner-funded balance. Only the request `body` can go to OpenRouter. Record the batch digest and request ID durably before each send, enforce at most one attempt per pair and prohibit redirects, fallback and automatic retries. Keep credentials off rented hosts and out of receipts. Archive exchanges before parsing, including failures. Verify [routing and retention](https://openrouter.ai/docs/guides/routing/provider-selection) against independent provider records and reconcile [usage](https://openrouter.ai/docs/cookbook/administration/usage-accounting) against the actual invoice. These checks are required outside the offline tool.
+
+5. **Settle and replay.** Preserve one private JSONL record per request with `request`, `endpoint`, `status`, `raw`, `generation`, `billed_micros` and `receipt` (digest of the independent route and billing proof). Charge a fraction conservatively against the per-call ceiling. Round the sum of reported costs up only once. A resolved failure is `failed`, including any billed generation ID. Use `cancelled` only for unsent calls with no cost, response, generation or receipt. An unknown charge keeps the entire reserve open. Never drop inconvenient results.
+
+   The billing verifier signs `bill.json` under `glimmer_sales_settlement_hash` using the pinned billing key. Bind the funding hash, batch digest, raw judge archive SHA-256 and every funded line's account, final invoice, original attempt manifest, billed amount and status (`complete`, `failed` or `unused`). Retain failed GPU attempts and shutdown records even when no grade is possible. For shutdown before queuing, use null batch and archive, mark judging unused and omit both settle options. Reconcile unused miner funds externally. Never interpret a failed bill as a score.
+
+```sh
+python -m tools.miner_training.evaluation settle "$PKG" --queue batch.json --archive exchanges.jsonl
+python -B -m tools.miner_training.evaluation score "$PKG" "$POET/node" "$CAPTURES" review.json \
+  --inventory-sha256 "$INVENTORY_SHA" --archive exchanges.jsonl
+```
+
+Replay reconstructs the exact requests and applies both raw votes to every occurrence without overwriting the original inventory. The result is an automated development diagnostic. Independent blind human review remains necessary for human agreement and promotion. See the [offline replay tests](../../tests/test_miner_evaluation.py) and [judge contracts](../../tests/test_miner_judging.py).
+
 
 ### Private handoff
 

@@ -85,6 +85,56 @@ Use the [REAX interleaving design](https://github.com/reaxlabs/reax-subnet/blob/
 
 Have the operator verify the payer and irrevocably reserved credit against the provider ledger, prohibit reuse across rounds and disable top-ups and fallback billing. Confirm a provider-enforced hard cap covering setup, idle, storage, both passes and teardown. Use a [dry-run quote, idempotent provisioning and automatic termination](https://docs.lium.io/developers/quickstart) where supported. Require both a provider cutoff and an external operator kill timer. A local process timeout cannot stop provider billing. Reject the lease before rental if the all-in maximum exceeds the miner's cap or a required control is unavailable. Reconcile unused credit with its owner. Archive provider originals privately. A [Lium API budget](https://docs.lium.io/pod-users/api-keys) can overrun during startup. A [scheduled deletion](https://docs.lium.io/pod-users/scheduled-termination) alone is insufficient. Hold without independent proof of the miner-only spending ceiling. The tool verifies signatures and digest bindings. It has no independent visibility into provider invoices, host isolation, registration, rights, queue solvency or external records.
 
+### Private intake and GPU availability
+
+Archive the originals before checking them. On a validator-owned 0700 root, put the independently ordered offers in `ledger.json` with keys `protocol`, `reference`, `parent` and `offers`. Pin its raw SHA-256 independently. Under the same root use `reference/`, `parent/` and `<lease>/candidate/` with one `adapter_model.safetensors` each. Put the miner's private reveal and unchanged recipe at `<lease>/reveal.json` and `<lease>/recipe.json`. Never execute a recipe. Check registration, cutoff and sponsor identity separately.
+
+```sh
+python -m tools.miner_training.intake "$ASSETS" --ledger-sha256 "$LEDGER_SHA"
+python -m tools.miner_training.lium inventory.json --gpu-type "$GPU_CLASS" --gpu-count 1 \
+  --max-usd-per-gpu-hour "$MINER_HOURLY_CAP" --hours "$HOURS" --max-compute-usd "$MINER_COMPUTE_CAP"
+```
+
+Intake writes `$ASSETS/slate.json` once. Keep the printed digest. Use a current operator snapshot of [Lium's executor listing](https://lium.io/api/executors) for the second command. It checks exact `gpu_class`, free whole host, regular pricing, positive responsiveness and [CVM label](https://docs.lium.io/pod-users/security). Unknown eligibility holds the host. Exit 1 means no matches and 2 means invalid input. The price estimate excludes storage and extras. Verify freshness, actual allocation, miner-only billing and independent CPU, GPU and link evidence before releasing anything. Never give the miner the validator's login.
+
+### Sales 1000 development comparison
+
+This private diagnostic uses the [reviewed Poet sources](https://github.com/leadpoet/Poet-26B/tree/4596d9c5b8b8e9627c2057802da87567c7b40f74/node/sales_1000) and the Glimmer server's multi-turn loop. Keep the entire evaluator, cases, keys, votes and outputs off the miner and GPU. Only the current message history can reach a separately cleared model. The 1,000 workflows share 50 playbooks. The [registered correction](https://github.com/leadpoet/Poet-26B/blob/4596d9c5b8b8e9627c2057802da87567c7b40f74/results/sales-1000-dev1-2026-12-21/continuation.md) changes 18 prompts. Keep the two disputed pilot cases in cost and safety accounting and exclude them from comparisons. This leaves 650 mechanical and 348 writing workflows. Also report the 918 cases outside four disputed writing playbooks. They are exposed development data. Exclude them from training, reward tuning and promotion. Use new disjoint families for confirmation.
+
+```sh
+# Build a private, disposable snapshot with the same correction as the original continuation.
+set -eo pipefail
+umask 077
+POET=$(mktemp -d)
+STUDY=results/sales-1000-dev1-2026-12-21
+git -C "$POET_REPO" archive 4596d9c5b8b8e9627c2057802da87567c7b40f74 \
+  node/glimmer_server.py node/sales_1000 "$STUDY/category.patch" | tar -x -C "$POET"
+git -C "$POET" apply "$STUDY/category.patch"
+python -B -m tools.miner_training.sales1000 "$POET/node" rehearse
+python -B -m tools.miner_training.sales1000 "$POET/node" plan "$ASSETS/slate.json" plan.json \
+  --slate-sha256 "$SLATE_SHA" --lease "$LEASE"
+```
+
+The rehearsal checks every turn with in-memory test answers and makes zero model calls. The plan binds one miner to Chat at medium effort and 8,192 tokens, the base, parent and candidate, twice. A full comparison needs up to 11,076 turns per entrant before warmups. An action-probe reservation never authorizes those calls. The existing [Decision and Auto evaluation](https://github.com/leadpoet/Poet-26B/blob/4596d9c5b8b8e9627c2057802da87567c7b40f74/results/auto-decision-unseen-2026-12-25/result.md) uses a separate choice interface. Do not convert open writing into menu choices or pool those scores with Chat.
+
+For separately authorized captures, keep six private slots, `base-0`, `parent-0`, `candidate-0` and the corresponding `-1` repeat. For each slot, the operator supplies two private files.
+
+- `<slot>.archive.jsonl` starts with `plan` (printed plan digest), `slot` and `model` (the arm's exact base identifier or adapter digest). Each subsequent line has `id`, `turn`, the original Glimmer server `request` object, HTTP `status`, unmodified response string `raw` and positive integer `latency_ms`. Use the frozen Glimmer server template date, seed function and local model alias. Keep full token IDs including reasoning. The evaluator derives the ledger from those exchanges and validates each request against the earlier replies. An unresolved server or transport failure holds comparison.
+- `<slot>.votes.jsonl` contains Poet reader records with private roster aliases `reader-a` and `reader-b`, empty before review. Apply the two-reader safety veto and invitation length check. Hold missing or split decisions. Use the same votes for identical packets across all arms and repeats. Any inconsistency or more than 47 unique splits halts the comparison. Bind each reader to the original writing packet. Preserve the original identities and raw judgments independently.
+
+Retain all attempts and original blind reviews privately. Have the independent custodian verify the model, timing, lease scope, raw evidence, ledger derivation, independent readers and adjudication against the signed records. File hashes cannot establish those facts.
+
+```sh
+python -B -m tools.miner_training.sales1000 "$POET/node" inventory "$ASSETS/slate.json" request.json \
+  --slate-sha256 "$SLATE_SHA" --lease "$LEASE" --captures "$CAPTURES"
+# After review the return custodian signs request.json under glimmer_sales1000_dev1_inventory_hash
+# and saves inventory.json in the private capture directory. Pin its raw SHA-256 independently.
+python -B -m tools.miner_training.sales1000 "$POET/node" replay "$ASSETS/slate.json" comparison.json \
+  --slate-sha256 "$SLATE_SHA" --lease "$LEASE" --captures "$CAPTURES" --inventory-sha256 "$INVENTORY_SHA"
+```
+
+Replay verifies the return signature against the installed operator root, checks all six archives and their ledgers and reviews, and reruns the original grader. It reports paired gains, regressions, unsafe additions, unresolved writing, total time and output tokens, and costs on shared successes. A cheaper failure earns no credit. Treat incomplete reviews or infrastructure failures as unresolved. This tool cannot release a job or select a winner.
+
 ### Private handoff
 
 Use Python 3.11 from the repository root. Retain all submissions and raw attempts in independent, append-only storage before filtering. Keep tokens, receipts, proofs and access credentials out of public outputs. File arguments below are private operator paths except the miner's own seal and offer.
@@ -101,7 +151,7 @@ python -m tools.miner_training.shadow offer sealed.json offer.json \
 
 ```sh
 python -m tools.miner_training.shadow snapshot "$ASSETS/snapshots/$REVISION" > snapshot.json
-python -m tools.miner_training.shadow freeze slate.json panel.json bundle.json
+python -m tools.miner_training.shadow freeze "$ASSETS/slate.json" panel.json bundle.json
 python -m tools.miner_training.shadow preflight bundle.json "$ASSETS"
 ```
 
@@ -121,7 +171,7 @@ Keep `private/<lease>/work.json` on the validator host. Initially give the worke
 python -m tools.miner_training.shadow run challenge.json "$SINGLE"
 ```
 
-The command emits one JSON greeting with a fresh RSA recipient certificate and P-256 capture public key and waits for one line on stdin. Keep this process alive. It accepts a signed encrypted job only for its own keys. The keys live in supervisor memory for that job only. Inference runs in two fresh spawned processes.
+The command emits one JSON greeting with a fresh RSA recipient certificate and P-256 capture public key and waits for one line on stdin. Keep this process alive. It accepts a signed encrypted job only for its own keys. The keys live in supervisor memory for that job only. Inference runs in two fresh spawned processes. On Linux each worker is bound to its supervisor's lifetime. The supervisor records a started pass before spawning. On worker loss, retain the incomplete progress and interruption evidence for adjudication. Completed responses replace temporary progress after the response is synced. Timing includes per-token writes. A host failure still requires a durable external spool and an independent provider cutoff.
 
 5. **Independent verifier.** Follow [NVIDIA's attestation flow](https://docs.nvidia.com/reference-architectures/deploying-proprietary-models-confidential-compute-self-hosted-vms/attestation-and-key-release-flow). Require fresh vendor-verified evidence binding the challenge and both keys to the **same** measured launcher and protected device. Use the canonical SHA-256 of the complete greeting as the session binding. Check launch measurements against independent release pins, revocation, device identity, confidential mode, protected transfers, key isolation, immutable workload and absence of miner access. Verify dedicated billing, termination controls and the still-valid native claim directly with their owners. A signature over a miner's report cannot establish those facts.
 

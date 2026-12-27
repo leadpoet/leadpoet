@@ -50,6 +50,20 @@ class RuntimeFailure(RuntimeError):
         self.trace = trace
 
 
+class _Trace(dict):
+    """Keep progress callbacks out of the canonical, serializable trace."""
+
+    def __init__(self, progress, **fields):
+        super().__init__(fields)
+        self.progress = progress
+
+
+def _checkpoint(trace, event, **fields):
+    progress = getattr(trace, "progress", None)
+    if progress is not None:
+        progress(event, fields)
+
+
 def _snapshot(path):
     path = Path(path).resolve(strict=True)
     screen.require(path.is_dir() and path.name == REVISION and path.parent.name == "snapshots",
@@ -147,6 +161,8 @@ class _Backend:
         # trace and refuse to route on an invalid distribution.
         trace["decision_logits"] = [v if math.isfinite(v) else repr(v) for v in values]
         trace["decision_probabilities"] = [v if math.isfinite(v) else repr(v) for v in probs]
+        _checkpoint(trace, "decision", logits=trace["decision_logits"],
+                    probabilities=trace["decision_probabilities"])
         screen.require(all(math.isfinite(v) for v in values + probs), "non-finite decision")
         index = max(range(len(probs)), key=probs.__getitem__)
         return CHOICES[index], probs[index]
@@ -161,7 +177,9 @@ class _Backend:
                 if self.first:
                     self.first = False
                     return
-                trace["output_ids"].extend(value.reshape(-1).tolist())
+                tokens = value.reshape(-1).tolist()
+                trace["output_ids"].extend(tokens)
+                _checkpoint(trace, "tokens", ids=tokens)
 
             def end(self):
                 pass
@@ -210,10 +228,10 @@ class Runtime:
     def hardware(self):
         return self.backend.hardware()
 
-    def __call__(self, arm, lane, prompt):
-        trace = dict(arm=arm, lane=lane, prompt=prompt, input_ids=[], hidden_ids=[],
-                     output_ids=[], input_passes=[], usage={"input_tokens": 0, "output_tokens": 0},
-                     effort=EFFORT, current_date=CURRENT_DATE)
+    def __call__(self, arm, lane, prompt, *, progress=None):
+        trace = _Trace(progress, arm=arm, lane=lane, prompt=prompt, input_ids=[], hidden_ids=[],
+                       output_ids=[], input_passes=[], usage={"input_tokens": 0, "output_tokens": 0},
+                       effort=EFFORT, current_date=CURRENT_DATE)
         try:
             screen.require(arm in ("base", "parent", "candidate") and lane in screen.LANES,
                            "invalid arm or lane")
@@ -224,9 +242,11 @@ class Runtime:
                 try:
                     ids, choices, end = self.backend.encode(prompt)
                     trace["input_ids"] = list(ids)
+                    _checkpoint(trace, "input", ids=trace["input_ids"])
                     def record_input_pass(route):
                         trace["input_passes"].append(route)
                         trace["usage"]["input_tokens"] += len(ids)
+                        _checkpoint(trace, "input_pass", route=route)
 
                     answer = None
                     if lane in ("decision", "auto"):
@@ -234,6 +254,7 @@ class Runtime:
                         answer, confidence = self.backend.decision(ids, choices, trace)
                         trace["decision_answer"] = answer
                         trace["decision_confidence"] = confidence
+                        _checkpoint(trace, "decision_route", answer=answer, confidence=confidence)
                     if lane == "chat" or (lane == "auto" and confidence < CONFIDENCE):
                         trace["route"] = "chat"
                         record_input_pass("chat")

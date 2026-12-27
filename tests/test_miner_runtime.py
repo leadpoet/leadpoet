@@ -6,6 +6,10 @@ import pytest
 
 from tools.miner_training import runtime as r
 from tools.miner_training import replay
+from tools.miner_training import benchmark
+from tools.miner_training import results
+
+RealBackend = r._Backend
 
 
 class Backend:
@@ -343,6 +347,146 @@ def test_auto_interruption_keeps_both_input_passes_and_partial_output(setup):
     assert trace["error_type"] == "KeyboardInterrupt"
 
 
+def test_stream_progress_is_available_before_generation_returns(setup):
+    runtime = r.Runtime(*setup)
+    backend = runtime.backend
+    backend.torch = SimpleNamespace(tensor=lambda *a, **kw: None,
+                                    ones_like=lambda x: x, inference_mode=nullcontext)
+    backend.tokenizer = SimpleNamespace(decode=lambda ids, **kw: repr(ids))
+
+    class Interrupted:
+        def generate(self, **kwargs):
+            stream = kwargs["streamer"]
+            stream.put(FakeTensor([1, 2, 3]))
+            stream.put(FakeTensor([4]))
+            assert any(event == "tokens" and fields["ids"] == [4] for event, fields in events)
+            raise TimeoutError()
+
+    backend.model = Interrupted()
+    backend.generate = lambda ids, end, trace: RealBackend.generate(backend, ids, end, trace)
+    events = []
+    with pytest.raises(r.RuntimeFailure):
+        runtime("candidate", "chat", "question", progress=lambda event, fields: events.append((event, fields)))
+    assert any(event == "input" and fields["ids"] == [1, 2, 3] for event, fields in events)
+
+
+def test_supervisor_records_hard_stop_after_killing_child(tmp_path, monkeypatch):
+    import multiprocessing
+    import time
+    from pathlib import Path
+
+    work = {"lease": {"lease": "test", "issued": 0, "expires": time.time() + 60}}
+    monkeypatch.setattr(benchmark, "verify_ticket", lambda *a: None)
+    monkeypatch.setattr(benchmark, "fresh", lambda *a: None)
+    monkeypatch.setattr(benchmark.os, "statvfs", lambda path: SimpleNamespace(f_flag=benchmark.os.ST_RDONLY))
+    events = []
+
+    class Child:
+        exitcode = None
+
+        def start(self):
+            self.alive = True
+            (tmp_path / "test" / "0" / "0.progress").write_text('{"event":"tokens","ids":[4]}\n')
+
+        def join(self, timeout=None):
+            events.append(("join", timeout))
+
+        def is_alive(self):
+            return self.alive
+
+        def kill(self):
+            events.append(("kill", None))
+            self.alive = False
+            self.exitcode = -9
+
+        def close(self):
+            pass
+
+    child = Child()
+    monkeypatch.setattr(multiprocessing, "get_context", lambda _: SimpleNamespace(Process=lambda **kw: child))
+    with pytest.raises(TimeoutError):
+        benchmark.supervised_run(work, {"proof": {}}, {}, Path(tmp_path), tmp_path, 0)
+    folder = tmp_path / "test" / "0"
+    assert (folder / "0.progress").is_file()
+    assert (folder / "interruption.json").is_file()
+    assert events[1][0] == "kill" and events[2] == ("join", None)
+
+
+def test_worker_exits_without_printing_private_exception(monkeypatch):
+    def fail(*args, **kwargs):
+        raise ValueError("private synthetic evidence")
+
+    monkeypatch.setattr(benchmark, "_bind_supervisor", lambda pid: None)
+    monkeypatch.setattr(benchmark, "execute", fail)
+    with pytest.raises(SystemExit) as exit_info:
+        benchmark.run_gpu({}, {}, {}, None, None, 0, 1)
+    assert exit_info.value.code == 1
+    assert exit_info.value.__suppress_context__
+
+
+@pytest.mark.parametrize("outcome", ["complete", "invalid_candidate"])
+def test_interrupted_pass_cannot_be_settled(tmp_path, monkeypatch, outcome):
+    folder = tmp_path / "0"
+    folder.mkdir()
+    (folder / "interruption.json").write_text('{}')
+    pin = r.screen.canonical("fixture")
+    work = {"lease": {"lease": "test", "credit": pin, "quote_micros": 0}}
+    settlement = dict(lease="test", credit=pin, billed_micros=0, invoice=pin, teardown=pin,
+                      terms=results.ZERO, outcome=outcome, adjudication=pin)
+    monkeypatch.setattr(results.custody, "verify_capture", lambda *a: pin)
+    with pytest.raises(ValueError, match="interrupted"):
+        results.closing(work, tmp_path, settlement, {}, None)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_real_runtime_progress_survives_failure_or_is_replaced_by_response(setup, tmp_path, monkeypatch, interrupted):
+    import json
+    import time
+
+    runtime = r.Runtime(*setup)
+    backend = runtime.backend
+    backend.torch = SimpleNamespace(tensor=lambda *a, **kw: None,
+                                    ones_like=lambda x: x, inference_mode=nullcontext)
+    backend.tokenizer = SimpleNamespace(decode=lambda ids, **kw: "A" if len(ids) == 1 else "A<|eot|>")
+
+    class Model:
+        def generate(self, **kwargs):
+            stream = kwargs["streamer"]
+            stream.put(FakeTensor([1, 2, 3]))
+            stream.put(FakeTensor([4]))
+            if interrupted:
+                raise TimeoutError()
+            stream.put(FakeTensor([r.END_TOKEN]))
+            return FakeBatch([1, 2, 3, 4, r.END_TOKEN])
+
+    backend.model = Model()
+    backend.generate = lambda ids, end, trace: RealBackend.generate(backend, ids, end, trace)
+    monkeypatch.setattr(benchmark, "verify_ticket", lambda *a: None)
+    monkeypatch.setattr(benchmark, "fresh", lambda *a: None)
+    monkeypatch.setattr(benchmark, "schedule", lambda *a: iter([("case", "candidate", "chat", "question")]))
+    work = {"lease": {"lease": "test", "issued": 0, "expires": time.time() + 60, "gpu": runtime.hardware()}}
+    run = lambda: benchmark.execute(work, {"proof": {}}, {}, tmp_path, 0, lambda: runtime)
+    if interrupted:
+        with pytest.raises(r.RuntimeFailure):
+            run()
+    else:
+        run()
+    folder = tmp_path / "test" / "0"
+    if interrupted:
+        path = folder / "0.progress"
+        assert path.stat().st_mode & 0o077 == 0
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        assert {"event": "tokens", "ids": [4]} in events
+        assert {"event": "input", "ids": [1, 2, 3]} in events
+        assert (folder / "failure.json").is_file()
+        assert not (folder / "complete.json").exists()
+    else:
+        assert not (folder / "0.progress").exists()
+        response = json.loads((folder / "0.response").read_text())
+        assert response["raw"]["trace"]["output_ids"] == [4, r.END_TOKEN]
+        assert (folder / "complete.json").is_file()
+
+
 def test_requires_exactly_one_visible_gpu():
     for available, count in ((False, 0), (True, 0), (True, 2)):
         torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: available,
@@ -547,3 +691,31 @@ def test_peft_rehydrates_and_switches_real_synthetic_adapters():
             challenger = projection(x).clone()
     assert not torch.equal(base, incumbent)
     assert not torch.equal(incumbent, challenger)
+
+
+def test_linux_worker_lifetime_follows_supervisor():
+    import subprocess
+    import sys
+
+    if sys.platform != "linux":
+        pytest.skip("Linux worker boundary")
+    # A blocked grandchild inherits stdout. EOF arrives immediately only if
+    # the kernel kills it with the parent. The finite sleep bounds a broken test.
+    script = """
+import os, time
+from tools.miner_training.benchmark import _bind_supervisor
+pid = os.getpid()
+r, w = os.pipe()
+if os.fork() == 0:
+    os.close(r)
+    _bind_supervisor(pid)
+    print("bound", flush=True)
+    os.write(w, b"!")
+    time.sleep(15)
+    print("survived")
+    os._exit(2)
+os.close(w)
+os._exit(0 if os.read(r, 1) else 1)
+"""
+    child = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=10, check=True)
+    assert child.stdout == b"bound\n"

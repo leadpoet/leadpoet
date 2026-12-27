@@ -66,7 +66,7 @@ def funded(tmp_path, monkeypatch, sample):
         expires = now + 1800 if expires is None else expires
         offer = slate["offers"][index]
         wallet = Keypair.create_from_uri(("//Alice", "//Bob")[index])
-        terms = f.quote(slate, pin, offer["lease"], policy, expires)
+        terms = f.quote(slate, pin, offer["lease"], policy, expires, payer_id=canonical(["payer", serial]))
         funding = {
             name: dict(deposit=original(f"{serial}/{name}/deposit"),
                        hard_cap=original(f"{serial}/{name}/cap"),
@@ -86,7 +86,12 @@ def funded(tmp_path, monkeypatch, sample):
         lines = {}
         for name, deposit in selected["funding"].items():
             billed = judge_cost if name == f.JUDGE else min(3, deposit["prepaid_micros"])
-            lines[name] = dict(invoice=original(f"{selected[f.FUND_HASH]}/{batch}/{name}/invoice"),
+            remaining = deposit["prepaid_micros"] - billed
+            transfer = original(f"{selected[f.FUND_HASH]}/{batch}/{name}/transfer") if remaining else None
+            refund = signed(dict(reservation=selected[f.FUND_HASH], payer_id=selected["consent"]["terms"]["payer_id"],
+                                 deposit=deposit["deposit"], refunded_micros=remaining, transfer=transfer), f.REFUND_HASH)
+            lines[name] = dict(refund=original(json.dumps(refund)),
+                               invoice=original(f"{selected[f.FUND_HASH]}/{batch}/{name}/invoice"),
                                attempts=original(f"{selected[f.FUND_HASH]}/{batch}/{name}/attempts"),
                                account=deposit["account"], billed_micros=billed, status=status)
         return signed(dict(funding=selected[f.FUND_HASH], batch=batch, archive=canonical(["archive", batch]),
@@ -129,7 +134,8 @@ def test_prepaid_comparison_and_final_bill(funded):
     f.queue_once(x.grant, batch)
     result = close(x, x.statement(batch, judge_cost=7), batch, judge_cost=7,
                    generations=[canonical("generation")])
-    assert result["billed_micros"] + result["unused_micros"] == terms["total_micros"]
+    assert result["billed_micros"] + result["refunded_micros"] == terms["total_micros"]
+    assert result["unused_micros"] == result["refunded_micros"]
     assert not result["authorized"] and result["billed_micros"] == 7 + 3 * (len(x.grant["funding"]) - 1)
     with pytest.raises(ValueError):
         reserve(x)
@@ -334,3 +340,76 @@ def test_ledger_cannot_be_recreated_or_linked(funded):
     with pytest.raises((ValueError, OSError)):
         reserve(x)
     assert target.stat().st_size == 0
+
+
+def test_missing_refund_cannot_close_even_before_queue(funded):
+    x = funded
+    reserve(x)
+    bill = x.statement(None)
+    bill["archive"] = None
+    for line in bill["lines"].values():
+        line.update(status="unused", billed_micros=0)
+        line.pop("refund", None)
+    with pytest.raises(ValueError, match="refund"):
+        close(x, resign_bill(x, bill), None)
+    with f.journal() as db:
+        assert f.held(db, x.grant) is None
+
+
+def test_recover_same_batch_to_settle_an_expired_grant(funded, monkeypatch):
+    x = funded
+    reserve(x)
+    batch = canonical("already issued")
+    f.queue_once(x.grant, batch)
+    monkeypatch.setattr(f.time, "time", lambda: x.grant["consent"]["terms"]["expires"] + 1)
+    with pytest.raises(ValueError):
+        f.queue_once(x.grant, canonical("different"), recover=True)
+    with pytest.raises(ValueError):
+        f.queue_once(x.grant, batch)
+    f.queue_once(x.grant, batch, recover=True)
+    close(x, x.statement(batch), batch)
+    with pytest.raises(ValueError, match="closed"):
+        f.queue_once(x.grant, batch, recover=True)
+
+
+@pytest.mark.parametrize("fault", ["payer_id", "deposit", "reservation", "amount", "missing", "reused", "signature"])
+def test_each_unused_balance_requires_its_own_return_to_the_payer(funded, fault):
+    x = funded
+    reserve(x)
+    batch = canonical("batch")
+    f.queue_once(x.grant, batch)
+    bill = x.statement(batch)
+    line = bill["lines"]["benchmark_gpu"]
+    receipt = read(x.directory / line["refund"])
+    body = {k: v for k, v in receipt.items() if k not in (f.REFUND_HASH, "signature")}
+    if fault in ("payer_id", "deposit", "reservation"):
+        body[fault] = canonical("another miner")
+    elif fault == "amount":
+        body["refunded_micros"] -= 1
+    elif fault == "missing":
+        body["transfer"] = canonical("no such transfer")
+    elif fault == "reused":
+        body["transfer"] = read(x.directory / bill["lines"]["verification_gpu"]["refund"])["transfer"]
+    key = LocalSigner.generate() if fault == "signature" else x.signer
+    line["refund"] = x.original(json.dumps(x.signed(body, f.REFUND_HASH, key)))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        close(x, resign_bill(x, bill), batch)
+    assert close(x, x.statement(batch), batch)["refunded_micros"] > 0
+
+
+def test_full_use_requires_zero_refund_without_a_transfer(funded):
+    x = funded
+    reserve(x)
+    batch = canonical("batch")
+    f.queue_once(x.grant, batch)
+    cost = x.grant["funding"][f.JUDGE]["prepaid_micros"]
+    bill = x.statement(batch, judge_cost=cost)
+    line = bill["lines"][f.JUDGE]
+    refund = read(x.directory / line["refund"])
+    assert refund["refunded_micros"] == 0 and refund["transfer"] is None
+    body = {k: v for k, v in refund.items() if k not in (f.REFUND_HASH, "signature")}
+    body["transfer"] = x.original("unrelated transfer")
+    line["refund"] = x.original(json.dumps(x.signed(body, f.REFUND_HASH)))
+    with pytest.raises(ValueError, match="unexpected refund transfer"):
+        close(x, resign_bill(x, bill), batch, judge_cost=cost)
+    close(x, x.statement(batch, judge_cost=cost), batch, judge_cost=cost)

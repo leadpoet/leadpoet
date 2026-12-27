@@ -2,7 +2,6 @@
 
 from hashlib import sha256
 import os
-import re
 import stat
 import time
 
@@ -18,7 +17,7 @@ RUN_HASH = "glimmer_confirmation_run_hash"
 RESERVE_HASH = "glimmer_confirmation_reservation_hash"
 BILL_HASH = "glimmer_confirmation_invoice_hash"
 RELEASE_HASH = "glimmer_workflow_release_hash"
-REFUND_HASH = "glimmer_workflow_refund_hash"
+REFUND_HASH = funding.REFUND_HASH
 ABORT_HASH = "glimmer_workflow_abort_hash"
 
 
@@ -142,11 +141,7 @@ def baseline(folder, trust, slate):
 
 
 def _charge(event, seen):
-    provider, request_id = event["provider"], event["request_id"]
-    require(type(provider) is str and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", provider)
-            and type(request_id) is str and re.fullmatch(r"[!-~]{1,256}", request_id),
-            "invalid invocation identity")
-    identity = canonical(["sn71.glimmer.invocation.v1", provider, request_id])
+    identity = funding.invocation_id(event["provider"], event["request_id"])
     require(identity not in seen, "repeated invocation")
     seen.add(identity)
     return funding.amount(event["cost_micros"])
@@ -477,21 +472,9 @@ def settlement(folder, trust, reserve, assigned, *, cancelled=False):
     require(sum(funding.amount(v, 1) for v in charges.values()) == billed
             and billed + funding.amount(bill["refunded_micros"]) == reserve["prepaid_micros"],
             "uncovered or inconsistent bill")
-    # The billing verifier attests the actual return to the original payer.
-    # Offline verification authenticates its evidence and binding only.
-    refund = _json(funding.evidence(folder / "evidence", bill["refund"]))
-    sponsor.authority(refund, REFUND_HASH, {**trust, REFUND_HASH: trust[funding.FUND_HASH]})
-    fields(refund, "reservation payer_id deposit refunded_micros transfer " + REFUND_HASH + " signature")
-    require(refund["reservation"] == key and refund["payer_id"] == reserve["payer_id"]
-            and refund["deposit"] == reserve["deposit"]
-            and funding.amount(refund["refunded_micros"]) == bill["refunded_micros"],
-            "wrong refund")
-    refs["refund"] = canonical(refund[REFUND_HASH])
-    if bill["refunded_micros"]:
-        funding.evidence(folder / "evidence", refund["transfer"])
-        refs["transfer"] = refund["transfer"]
-    else:
-        require(refund["transfer"] is None, "unexpected refund transfer")
+    refs.update(funding.refund_evidence(
+        folder / "evidence", trust, bill["refund"], reservation=key, payer_id=reserve["payer_id"],
+        deposit=reserve["deposit"], refunded_micros=bill["refunded_micros"]))
     require(len(set(refs.values())) == len(refs), "duplicate settlement evidence")
     return bill, refs, release
 

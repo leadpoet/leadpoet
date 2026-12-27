@@ -49,10 +49,11 @@ def _read(fd, name, limit):
         return data
 
 
-def _json(raw):
+def _json(raw, *, parse_float=float):
     def invalid_constant(_):
         raise ValueError("invalid JSON constant")
-    return json.loads(raw, object_pairs_hook=screen._unique, parse_constant=invalid_constant)
+    return json.loads(raw, object_pairs_hook=screen._unique, parse_constant=invalid_constant,
+                      parse_float=parse_float)
 
 
 def check_recipe(raw, parent):

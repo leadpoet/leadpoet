@@ -13,11 +13,13 @@ import time
 
 from . import custody, judging, sales1000, shadow, sponsor
 from .adapter import read_regular_file
+from .intake import _json
 from .screen import canonical, digest, fields, require
 
-DOMAIN = "sn71.glimmer.sales1000.prepaid.v1"
+DOMAIN = "sn71.glimmer.sales1000.prepaid.v2"
 FUND_HASH = "glimmer_sales_funding_hash"
 BILL_HASH = "glimmer_sales_settlement_hash"
+REFUND_HASH = "glimmer_workflow_refund_hash"
 LINES = ("benchmark_gpu", "verification_gpu", "buyers", "tools", "adjudication")
 JUDGE = "openrouter"
 MAX_READS = 450 * len(sales1000.SLOTS) * 2
@@ -43,19 +45,19 @@ def ceilings(policy):
     return result
 
 
-def quote(slate, pin, lease, policy, expires):
+def quote(slate, pin, lease, policy, expires, *, payer_id):
     plan = sales1000.prepare(slate, pin, lease)
     owner = next(o["sealed"]["hotkey"] for o in slate["offers"] if o["lease"] == lease)
     caps = ceilings(policy)
     return dict(**TERMS, hotkey=owner, lease=lease, plan=canonical(plan), policy=canonical(policy),
-                expires=amount(expires, 1), caps=caps, total_micros=sum(caps.values()))
+                payer_id=digest(payer_id), expires=amount(expires, 1), caps=caps, total_micros=sum(caps.values()))
 
 
 def message(terms):
-    fields(terms, " ".join(TERMS) + " hotkey lease plan policy expires caps total_micros")
+    fields(terms, " ".join(TERMS) + " hotkey lease plan policy payer_id expires caps total_micros")
     require(canonical({k: terms[k] for k in TERMS}) == canonical(TERMS), "wrong terms")
     fields(terms["caps"], " ".join((*LINES, JUDGE)))
-    for key in ["plan", "lease", "policy"]:
+    for key in ("plan", "lease", "policy", "payer_id"):
         digest(terms[key])
     require(sum(amount(v) for v in terms["caps"].values()) == amount(terms["total_micros"], 1),
             "wrong total")
@@ -94,7 +96,8 @@ def verify(grant, slate, policy, directory, trust):
     require(isinstance(signed["signature"], str) and re.fullmatch("[0-9a-f]{128}", signed["signature"])
             and wallet_signature_verifier(terms["hotkey"], signed["signature"], text), "bad miner consent")
     require(terms["policy"] == digest(trust["sales_policy"]) and
-            canonical(quote(slate, trust["sales_slate"], terms["lease"], policy, terms["expires"]))
+            canonical(quote(slate, trust["sales_slate"], terms["lease"], policy, terms["expires"],
+                            payer_id=terms["payer_id"]))
             == canonical(terms), "unapproved plan or budget")
     require(grant["clearance"] == digest(trust["sales_clearance"]), "wrong clearance")
     require(0 < terms["expires"] - amount(grant["issued"], 1) <= 86400, "invalid funding window")
@@ -136,6 +139,16 @@ def active(grant):
     require(grant["issued"] <= time.time() < grant["consent"]["terms"]["expires"], "funding inactive")
 
 
+def invocation_id(provider, request_id):
+    """Use one ledger identity for provider calls across both workflows."""
+    require(type(provider) is str and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", provider)
+            and type(request_id) is str and re.fullmatch(r"[!-~]{1,256}", request_id),
+            "invalid invocation identity")
+    if provider in ("api.openrouter.ai", "openrouter.ai"):
+        provider = JUDGE
+    return canonical(["sn71.glimmer.invocation.v1", provider, request_id])
+
+
 def consume(db, owner, references):
     try:
         db.executemany("INSERT INTO used VALUES (?,?)", ((digest(ref), owner) for ref in references))
@@ -169,16 +182,35 @@ def held(db, grant):
 
 def queue_once(grant, batch, *, recover=False):
     with journal() as db:
-        active(grant)
         existing = held(db, grant)
         if recover:
+            # A lost export may still be needed to settle after expiry. This
+            # returns only the original batch, with its original expiry.
             require(existing == digest(batch), "only an identical queued batch can be recovered")
             return
+        active(grant)
         require(existing is None, "already queued")
         db.execute("UPDATE holds SET queue=? WHERE id=?", (digest(batch), grant[FUND_HASH]))
 
 
-def close(grant, statement, directory, trust, batch, judge_cost, references):
+def refund_evidence(directory, trust, ref, *, reservation, payer_id, deposit, refunded_micros):
+    """Bind each return to its signed original payer, prepayment and amount."""
+    refund = _json(evidence(directory, ref))
+    sponsor.authority(refund, REFUND_HASH, {**trust, REFUND_HASH: trust[FUND_HASH]})
+    fields(refund, "reservation payer_id deposit refunded_micros transfer " + REFUND_HASH + " signature")
+    require(refund["reservation"] == reservation and refund["payer_id"] == payer_id
+            and refund["deposit"] == deposit and amount(refund["refunded_micros"]) == refunded_micros,
+            "wrong refund")
+    refs = dict(refund=canonical(refund[REFUND_HASH]))
+    if refunded_micros:
+        evidence(directory, refund["transfer"])
+        refs["transfer"] = refund["transfer"]
+    else:
+        require(refund["transfer"] is None, "unexpected refund transfer")
+    return refs
+
+
+def verify_bill(grant, statement, directory, trust, batch, judge_cost, references):
     """Final itemized bill. Missing, uncertain or over-cap lines stay held."""
     fields(statement, "funding batch archive lines " + BILL_HASH + " signature")
     authority(statement, BILL_HASH, trust)
@@ -193,7 +225,7 @@ def close(grant, statement, directory, trust, batch, judge_cost, references):
         digest(statement["archive"])
     receipts, spent = [], 0
     for name, line in statement["lines"].items():
-        fields(line, "invoice attempts account billed_micros status")
+        fields(line, "invoice attempts account billed_micros status refund")
         deposit = grant["funding"][name]
         billed = amount(line["billed_micros"])
         require(line["status"] in ("complete", "failed", "unused") and
@@ -207,10 +239,20 @@ def close(grant, statement, directory, trust, batch, judge_cost, references):
         # binds the private attempt manifest separately from the invoice.
         evidence(directory, line["attempts"])
         receipts.extend((line["invoice"], line["attempts"]))
+        receipts.extend(refund_evidence(
+            directory, trust, line["refund"], reservation=key, payer_id=grant["consent"]["terms"]["payer_id"],
+            deposit=deposit["deposit"], refunded_micros=deposit["prepaid_micros"] - billed).values())
         spent += billed
+    return spent, receipts
+
+
+def close(grant, statement, directory, trust, batch, judge_cost, references):
+    key = grant[FUND_HASH]
+    spent, receipts = verify_bill(grant, statement, directory, trust, batch, judge_cost, references)
     with journal() as db:
         require(held(db, grant) == batch, "wrong queue")
         consume(db, key, [*receipts, *references])
         db.execute("UPDATE holds SET final=? WHERE id=?", (json.dumps(statement), key))
     total = grant["consent"]["terms"]["total_micros"]
-    return dict(**sales1000.HOLD, funding=key, billed_micros=spent, unused_micros=total - spent)
+    return dict(**sales1000.HOLD, funding=key, billed_micros=spent,
+                refunded_micros=total - spent, unused_micros=total - spent)

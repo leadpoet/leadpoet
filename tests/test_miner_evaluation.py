@@ -101,7 +101,7 @@ def test_missing_or_conflicting_provider_records_never_clear_the_hold(comparison
         raw["usage"]["is_byok"] = True
         a["raw"] = json.dumps(raw)
     elif change == "timeout":
-        a.update(status="failed", raw="timeout", generation=None)
+        a.update(status="failed", raw="timeout", generation=None, resolved_micros="1")
     with pytest.raises(ValueError):
         c.settle(status="failed" if change == "timeout" else "complete")
     with funding.journal() as db:
@@ -110,7 +110,7 @@ def test_missing_or_conflicting_provider_records_never_clear_the_hold(comparison
 
 def test_charge_failed_generation_but_never_score_it(comparison):
     a, b = comparison.rows
-    a.update(status="failed", raw="timeout")
+    a.update(status="failed", raw="timeout", resolved_micros="1")
     b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
     result, score = comparison.settle(status="failed")
     assert result["billed_micros"] == 1 + 3 * (len(comparison.grant["funding"]) - 1)
@@ -127,3 +127,101 @@ def test_shutdown_before_judging_still_accounts_for_gpu(funded):
     bill["lines"][funding.JUDGE]["status"] = "unused"
     result = ev.settle(x.grant, resign_bill(x, bill), x.directory, x.trust)
     assert result["billed_micros"] > 0 and not result["authorized"]
+
+
+@pytest.mark.parametrize("billed, raw", [
+    (1, '{"id":'), (0, '{"id":'),
+    (0, '{"error":{"code":429},"id":"http-request-123"}'),
+    (0, '{"error":{"code":503},"usage":"unavailable"}'),
+    (0, '{"error":{"code":429,"code":503}}'),
+    (0, '{"error":{"code":NaN}}'),
+])
+def test_partial_failed_reply_can_be_reconciled_but_not_scored(comparison, billed, raw):
+    a, b = comparison.rows
+    a.update(status="failed", raw=raw, billed_micros=billed, resolved_micros=str(billed),
+             generation=a["generation"] if billed else None)
+    b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
+    outcome, score = comparison.settle(cost=billed, status="failed")
+    assert outcome["billed_micros"] == billed + 3 * (len(comparison.grant["funding"]) - 1)
+    assert json.loads(comparison.archive.read_text().splitlines()[0])["raw"] == raw
+    with pytest.raises(ValueError, match="failed evaluation"):
+        score()
+
+
+def test_resolved_failures_round_the_total_once(comparison):
+    for row in comparison.rows:
+        row.update(status="failed", raw="timeout", resolved_micros="0.4")
+    with pytest.raises(ValueError, match="invoice mismatch"):
+        comparison.settle(cost=2, status="failed")
+    outcome, score = comparison.settle(cost=1, status="failed")
+    assert outcome["billed_micros"] == 1 + 3 * (len(comparison.grant["funding"]) - 1)
+    with pytest.raises(ValueError, match="failed evaluation"):
+        score()
+
+
+@pytest.mark.parametrize("resolved", [None, "NaN", "-1", "", "1e-2", "0.0000000000001", "2", 0.4])
+def test_resolved_failure_requires_exact_amount(comparison, resolved):
+    comparison.rows[0].update(status="failed", raw="timeout", resolved_micros=resolved)
+    with pytest.raises(ValueError):
+        comparison.settle(cost=2, status="failed")
+
+
+@pytest.mark.parametrize("fault", ["usage", "generation", "receipt", "byok", "no_cost_byok", "duplicate", "wrong_model"])
+def test_failed_replies_still_check_contradictions(comparison, fault):
+    a, _ = comparison.rows
+    a.update(status="failed", resolved_micros="0.4")
+    if fault == "usage":
+        a["resolved_micros"] = "0.5"
+    elif fault == "generation":
+        a["generation"] = "other-generation"
+    elif fault == "receipt":
+        a.update(raw="timeout", receipt=canonical("absent"))
+    elif fault == "byok":
+        a["raw"] = '{"usage":{"cost":0.0000004,"is_byok":true}}'
+    elif fault == "no_cost_byok":
+        a["raw"] = '{"usage":{"is_byok":true}}'
+    elif fault == "wrong_model":
+        a["raw"] = '{"model":"unapproved/model"}'
+    else:
+        a["raw"] = '{"id":"wrong","id":"demo-0"}'
+    with pytest.raises(ValueError):
+        comparison.settle(status="failed")
+
+
+def test_wrong_model_cannot_be_billed_as_authorized(comparison):
+    a = comparison.rows[0]
+    a["raw"] = json.dumps(dict(json.loads(a["raw"]), model="other/model"))
+    with pytest.raises(ValueError, match="wrong completion model"):
+        comparison.settle()
+
+
+@pytest.mark.parametrize("provider", ["openrouter", "openrouter.ai", "api.openrouter.ai"])
+def test_same_judge_call_cannot_be_charged_to_two_workflows(comparison, provider):
+    from tools.miner_training import receipts
+
+    seen = set()
+    receipts._charge(dict(provider=provider, request_id=comparison.rows[0]["generation"], cost_micros=1), seen)
+    with funding.journal() as db:
+        funding.consume(db, canonical("independent contest"), seen)
+    with pytest.raises(ValueError, match="reused evidence"):
+        comparison.settle()
+    with funding.journal() as db:
+        assert funding.held(db, comparison.grant) == comparison.key
+
+
+def test_score_rechecks_original_refund_evidence(comparison, funded):
+    _, score = comparison.settle()
+    with funding.journal() as db:
+        bill = json.loads(db.execute("SELECT final FROM holds").fetchone()[0])
+    line = bill["lines"][funding.JUDGE]
+    refund = json.loads((funded.directory / line["refund"]).read_bytes())
+    (funded.directory / refund["transfer"]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed original"):
+        score()
+
+
+@pytest.mark.parametrize("bad", ['{"id":', '{"id":"demo-0","id":"other"}'])
+def test_incomplete_or_ambiguous_success_never_settles(comparison, bad):
+    comparison.rows[0]["raw"] = bad
+    with pytest.raises(ValueError):
+        comparison.settle()

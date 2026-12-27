@@ -66,6 +66,7 @@ _ERROR_GUIDANCE = {
     "collection_slot_opt_in_unavailable": "The gateway did not confirm the daily slot option. Check collection-terms.",
     "daily_cap_invalid": "Enter a positive spending limit of at most $10,000 with up to six decimal places.",
     "collection_terms_changed": "Your mode or terms do not match the gateway. Check collection-terms.",
+    "collection_inference_model_invalid": "Use --inference-model with an exact OpenRouter chat model ID or '*' for all eligible models. Auto routing and search models are unavailable.",
     "review_collection_terms_and_supply_published_accept_flags": "Read collection-terms and supply --accept-terms and, for a paid offer, --accept-offer.",
     "collection_enrollment_cancelled": "Enrollment cancelled.",
     "hotkey_unregistered": "Use a hotkey registered on Finney subnet 71.",
@@ -84,7 +85,7 @@ _ERROR_GUIDANCE = {
     "credential_validation_unavailable": "Provider key verification is temporarily unavailable. Try again later.",
     "collection_cap_changed": "The limit changed since it was shown. Nothing was added. Check your submissions and try again.",
     "collection_cap_increase_revoked": "This submission is stopped, so its limit can't be raised.",
-    "collection_cap_increase_unavailable": "This submission was signed under earlier terms, so its limit can't be raised. Stop it, then submit the key again.",
+    "collection_cap_increase_unavailable": "This limit can't be raised in place. Check the grant's scope and terms, including any fixed rate above the current rate or separate provider inference consent, before authorizing a replacement.",
     "collection_cap_increase_owner_changed": "This hotkey's owner changed, so the limit can't be raised. Stop the submission, then submit the key again.",
     "collection_cap_increase_unconfirmed": "The increase could not be confirmed. Check your submissions before trying again.",
     "collection_request_failed": "The request failed. Check your submissions before trying again.",
@@ -565,6 +566,12 @@ def run(args, wallet, *, session=requests, report=None):
             or legacy_kms
         ):
             raise MinerSubmissionError("collection_pool_options_invalid")
+        if inference_model is not None:
+            from lead_order_vault import provider_inference
+
+            # Reuse the vault's exact model check before displaying the scope or collecting keys.
+            if inference_model != "*" and not provider_inference.chat_model(inference_model):
+                raise MinerSubmissionError("collection_inference_model_invalid")
         if public_scrapes and funded != "deepline":
             raise MinerSubmissionError("collection_pool_options_invalid")
         research_offers = research_terms_by_rate(funded, PUBLIC_SCRAPE_SCOPE if public_scrapes else None)
@@ -674,6 +681,16 @@ def run(args, wallet, *, session=requests, report=None):
                         print(f"\nTotal spending limit: {dollars(cap)}."
                               + ("" if priority is None and not replace_active else f" Priority: {shown_priority}."),
                               file=sys.stderr)
+                        if expected == POOL_TERMS_PUBLISHED_RATE_HASH:
+                            print(f"The current reward target is {published['reward_multiplier']}x actual settled generator "
+                                  "charges for each authorized, verified complete run. "
+                                  "The multiplier is set when each run is authorized.", file=sys.stderr)
+                        if inference_model is not None:
+                            models = "all eligible models (*)" if inference_model == "*" else inference_model
+                            print(f"Additional OpenRouter model consent for {task_scope} (global) covers {models}. "
+                                  "This grant's spending limit cannot be increased in place.", file=sys.stderr)
+                        elif replace_active and task_scope == POOL_SCOPE:
+                            print("This new grant does not carry over optional OpenRouter model consent.", file=sys.stderr)
                         print("We cannot predict whether or when this key will receive work.", file=sys.stderr)
                     if input("Sign this enrollment and spending cap? Type yes to continue: ").strip().lower() != "yes":
                         raise MinerSubmissionError("collection_enrollment_cancelled")
@@ -771,8 +788,6 @@ def run(args, wallet, *, session=requests, report=None):
             if keypair is None:
                 keypair = _signing_key(args, wallet)
             if inference_model is not None:
-                from lead_order_vault import provider_inference
-
                 try:
                     body["provider_inference_consent"] = provider_inference.consent_document(
                         provider="openrouter",

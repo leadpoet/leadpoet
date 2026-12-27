@@ -246,6 +246,7 @@ def test_refusals_are_reported_in_plain_words(code):
     ("private-gateway-diagnostic", "Check your submissions"),
     (["private-gateway-diagnostic"], "Check your submissions"),
     ("collection_cap_changed", "The limit changed"),
+    ("collection_cap_increase_unavailable", "provider inference"),
 ])
 def test_increase_displays_only_local_refusal_guidance(code, expected, capsys):
     gateway = Gateway(code=code)
@@ -437,7 +438,9 @@ def test_menu_cancels_refuses_and_caps_without_changes(monkeypatch, capsys):
 
     refused = Gateway(code="collection_cap_increase_unavailable")
     code, screen = drive(monkeypatch, capsys, ["", "", "4", "2", "5", "yes", "6"], refused)
-    assert "This submission was signed under earlier terms, so its limit can't be raised. Stop it, then submit the key again." in screen
+    assert "provider inference" in screen and "fixed rate" in screen
+    assert "scope and terms" in screen
+    assert "Stop it" not in screen and "was signed under earlier terms" not in screen
     assert refused.limit == 3_000_000
 
 

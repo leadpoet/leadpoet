@@ -32,6 +32,8 @@ One registered hotkey and one funded key can support several runs at the same ti
 
 **Increase a spending cap.** Choose **Increase spending cap for existing submission** in the menu, or run `leadpoet collection-increase --wallet-name miner --registration-id REGISTRATION_ID --increase-usd 50`. The amount is added to the grant's lifetime limit, so a miner's $3 grant becomes $53 and earlier charges still count. You sign the increase with your hotkey. Your keys are not sent again, and the grant keeps its terms, priority, jobs and revocation. One grant can authorize up to $10,000 of your provider spend. A grant signed at a fixed rate above the current multiplier, such as 1.50×, keeps its signed limit. To lower a limit, revoke the grant and sign a new one.
 
+Grants with [optional OpenRouter model consent](provider-inference.md) also keep their signed limit, even at the current rate. A replacement needs fresh consent to retain that permission. Review the new total and model scope before signing.
+
 **If confirmation is interrupted**, run `leadpoet collection-statement --mode live` with the same wallet, hotkey and gateway. Check the registration ID, limit and revocation status before signing again. The gateway applies the same signed increase only once. Running the command again signs a new request and can raise your limit a second time.
 
 

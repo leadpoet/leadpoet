@@ -135,6 +135,22 @@ def test_raised_limit_funds_the_reserve_once_and_keeps_everything_else(ranked_po
         p.sql("select count(*) from collection_cap_increases")
 
 
+def test_model_consent_fixes_a_limit_even_when_the_rate_allows_a_raise(ranked_pool):
+    from tests.lab_arena.provider_inference_authority_postgres_test import _enroll
+
+    p = ranked_pool
+    stack(p)
+    production_shape(p)
+    for version in (880, 882, 886):
+        install(p, version)
+    grant, consent, _ = _enroll(p, 7, model="*")
+    assert grant[4].adapted["body"]["terms_sha256"] in RAISABLE
+    before = consent["spend_limit_microusd"]
+    assert raise_limit(p, grant, before, before + 1_000_000) == {"error": "collection_cap_increase_unavailable"}
+    assert limit_of(p, grant[0]) == [before]
+    assert statement(p, grant[1], grant[0])["revoked_at"] is None
+
+
 def test_deepline_research_grant_raises_its_own_room(ranked_pool):
     p = ranked_pool
     stack(p)

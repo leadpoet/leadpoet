@@ -65,7 +65,6 @@ SECRET_ROLES = frozenset({
     "miner_credentials", "testnet_proxy", "validator", "ranked_harness_only",
     "p_panel_harness_only",
 })
-KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DIGEST_REFERENCE_RE = re.compile(
     r"(?=.{1,512}\Z)(?=[^\s\x00-\x1f\x7f]+\Z)[^/@\s]+/[^@\s]+@sha256:[0-9a-f]{64}\Z"
 )
@@ -214,48 +213,6 @@ def configure_validator_credential_kms_guard(*, apply: bool, profile="leadpoet-l
         raise ConfigurationError("validator IAM guard operation failed") from None
 
 
-def _dotenv_key(line: str) -> str:
-    candidate = line.strip()
-    if not candidate or candidate.startswith("#"):
-        return ""
-    if candidate.startswith("export "):
-        candidate = candidate[7:].strip()
-    key = candidate.partition("=")[0].strip()
-    return key if KEY_RE.fullmatch(key) else ""
-
-
-def update_document(raw: str, updates: Mapping[str, str]) -> tuple[str, str]:
-    """Merge values while retaining the source JSON or dotenv format."""
-    try:
-        parsed = json.loads(raw)
-    except (TypeError, ValueError):
-        parsed = None
-    if isinstance(parsed, dict):
-        parsed.update(updates)
-        return json.dumps(parsed, separators=(",", ":")), "json"
-    if parsed is not None:
-        raise ConfigurationError("secret document JSON must be an object")
-
-    pending = dict(updates)
-    lines: list[str] = []
-    for line in raw.replace("\x00", "\n").splitlines():
-        key = _dotenv_key(line)
-        if key in pending:
-            lines.append("export %s=%s" % (key, shlex.quote(pending.pop(key))))
-        else:
-            lines.append(line)
-    for key, value in pending.items():
-        lines.append("export %s=%s" % (key, shlex.quote(value)))
-    return "\n".join(lines) + "\n", "dotenv"
-
-
-def _required_alias(values: Mapping[str, str], name: str) -> str:
-    value = str(values.get(name) or "").strip()
-    if not value:
-        raise ConfigurationError("required existing value is missing: %s" % name)
-    return value
-
-
 def _validate_scorer_image(image: str) -> str:
     """Validate a registry-qualified image pinned to a sha256 digest.
 
@@ -267,69 +224,47 @@ def _validate_scorer_image(image: str) -> str:
     return image
 
 
-def _validate_benchmark_disclosure_from(value: str) -> str:
-    """Validate the optional timezone-aware benchmark disclosure timestamp."""
+def _validate_timestamp(value: str, label: str) -> str:
+    """An empty value clears the setting. Otherwise require an explicit timezone."""
     if not isinstance(value, str):
-        raise ConfigurationError(
-            "benchmark disclosure timestamp must be an ISO timestamp"
-        )
+        raise ConfigurationError(f"{label} timestamp must be an ISO timestamp")
     if value == "":
         return value
     if any(ch in value for ch in "\r\n\x00"):
-        raise ConfigurationError(
-            "benchmark disclosure timestamp contains a forbidden character"
-        )
+        raise ConfigurationError(f"{label} timestamp contains a forbidden character")
     normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
     try:
         parsed = datetime.fromisoformat(normalized)
     except ValueError as exc:
         raise ConfigurationError(
-            "benchmark disclosure timestamp must be a valid ISO timestamp"
+            f"{label} timestamp must be a valid ISO timestamp"
         ) from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ConfigurationError(
-            "benchmark disclosure timestamp must include a timezone"
-        )
+        raise ConfigurationError(f"{label} timestamp must include a timezone")
     return normalized
 
 
-def _validate_contacts_from(value: str, *, label: str = "contact") -> str:
-    """Validate the optional timezone-aware contact activation timestamp."""
-    if not isinstance(value, str):
-        raise ConfigurationError(f"{label} activation timestamp must be an ISO timestamp")
-    if value == "":
-        return value
-    if any(ch in value for ch in "\r\n\x00"):
-        raise ConfigurationError(f"{label} activation timestamp contains a forbidden character")
-    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError as exc:
-        raise ConfigurationError(
-            f"{label} activation timestamp must be a valid ISO timestamp"
-        ) from exc
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ConfigurationError(f"{label} activation timestamp must include a timezone")
-    return normalized
-
-
-def gateway_updates(values: Mapping[str, str], args: argparse.Namespace, service_key: str) -> dict[str, str]:
-    _validate_service_key(service_key)
-    return {
-        "LAB_ARENA_MODE": "live",
-        "LAB_ARENA_REWARDS_ENABLED": "false",
-        "LAB_ARENA_OPENROUTER_API_KEY": _required_alias(values, "OPENROUTER_API_KEY"),
-        "LAB_ARENA_SCRAPINGDOG_API_KEY": _required_alias(values, "SCRAPINGDOG_API_KEY"),
-        "LAB_ARENA_DEEPLINE_API_KEY": _required_alias(values, "DEEPLINE_API_KEY"),
-        "LAB_ARENA_SUPABASE_URL": _required_alias(values, "SUPABASE_URL"),
-        "LAB_ARENA_SERVICE_KEY": service_key,
-        "LAB_ARENA_BUCKET": args.bucket,
-        "LAB_ARENA_SCORER_IMAGE": args.scorer_image,
-        "LAB_ARENA_RUNNER_HOTKEYS": args.runner_hotkey,
-        "LAB_ARENA_BASELINE_HOTKEY": args.baseline_hotkey,
-        "LAB_ARENA_CHAIN_ENDPOINT": args.chain_endpoint,
-        "LAB_ARENA_DAILY_CUTOFF_UTC": str(args.daily_cutoff_utc),
-    }
+def _timestamp_change(args: argparse.Namespace) -> tuple[str, str, str] | None:
+    # These options are mutually exclusive. Only None means no option was given.
+    for value, role, key, label in (
+        (args.benchmark_disclosure_from, "benchmark_disclosure_only",
+         "LAB_ARENA_BENCHMARK_DISCLOSURE_FROM", "benchmark disclosure"),
+        (args.contacts_from, "contacts_from_only",
+         "LAB_ARENA_CONTACTS_FROM", "contact activation"),
+        (args.company_quality_from, "company_quality_from_only",
+         "LAB_ARENA_COMPANY_QUALITY_FROM", "company quality activation"),
+        (args.company_judgment_from, "company_judgment_from_only",
+         "LAB_ARENA_COMPANY_JUDGMENT_FROM", "company judgment activation"),
+        (args.signal_judgment_from, "signal_judgment_from_only",
+         "LAB_ARENA_SIGNAL_JUDGMENT_FROM", "signal judgment activation"),
+        (args.intent_details_from, "intent_details_from_only",
+         "LAB_ARENA_INTENT_DETAILS_FROM", "intent details activation"),
+        (args.reasoning_capture_from, "reasoning_capture_from_only",
+         "LAB_ARENA_REASONING_CAPTURE_FROM", "reasoning capture activation"),
+    ):
+        if value is not None:
+            return role, key, _validate_timestamp(value, label)
+    return None
 
 
 def _registry_repository(image: str) -> str:
@@ -856,7 +791,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _validate_args(args: argparse.Namespace) -> None:
+def _validate_args(args: argparse.Namespace) -> tuple[str, str, str] | None:
+    """Validate the command and return the requested timestamp change, if any."""
     if args.aws_instance_role and not args.validator_credential_kms_guard:
         raise ConfigurationError("instance role authority requires --validator-credential-kms-guard")
     accounts = set(args.allowed_account)
@@ -866,20 +802,8 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ConfigurationError("--apply requires %s=1" % AUTH_ENV)
     if not 0 <= args.daily_cutoff_utc <= 23:
         raise ConfigurationError("--daily-cutoff-utc must be between 0 and 23")
-    if args.benchmark_disclosure_from is not None:
-        _validate_benchmark_disclosure_from(args.benchmark_disclosure_from)
-    if getattr(args, "contacts_from", None) is not None:
-        _validate_contacts_from(args.contacts_from)
-    if getattr(args, "company_quality_from", None) is not None:
-        _validate_contacts_from(args.company_quality_from, label="company quality")
-    if getattr(args, "company_judgment_from", None) is not None:
-        _validate_contacts_from(args.company_judgment_from, label="company judgment")
-    if getattr(args, "signal_judgment_from", None) is not None:
-        _validate_contacts_from(args.signal_judgment_from, label="signal judgment")
-    if getattr(args, "intent_details_from", None) is not None:
-        _validate_contacts_from(args.intent_details_from, label="intent details")
-    if getattr(args, "reasoning_capture_from", None) is not None:
-        _validate_contacts_from(args.reasoning_capture_from, label="reasoning capture")
+    timestamp_change = _timestamp_change(args)
+    if args.reasoning_capture_from is not None:
         if args.reasoning_capture_from and (
             args.reasoning_baseline_source_sha256 is None
             or re.fullmatch(r"sha256:[0-9a-f]{64}", args.reasoning_baseline_source_sha256) is None
@@ -915,13 +839,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         or getattr(args, "p_panel_harness", False)
         or args.openrouter_max_concurrency is not None
         or args.validator_credential_kms_guard
-        or args.benchmark_disclosure_from is not None
-        or getattr(args, "contacts_from", None) is not None
-        or getattr(args, "company_quality_from", None) is not None
-        or getattr(args, "company_judgment_from", None) is not None
-        or getattr(args, "signal_judgment_from", None) is not None
-        or getattr(args, "intent_details_from", None) is not None
-        or getattr(args, "reasoning_capture_from", None) is not None
+        or timestamp_change is not None
         or getattr(args, "contacts_generation", None) is not None
         or getattr(args, "weekly_slot_decay", None) is not None
         or getattr(args, "standing_vault", None) is not None
@@ -948,52 +866,47 @@ def _validate_args(args: argparse.Namespace) -> None:
     for host in (args.gateway_host, args.validator_host):
         if host.startswith("-") or any(ch in host for ch in "\r\n\x00"):
             raise ConfigurationError("invalid SSH host")
+    return timestamp_change
+
+
+def _configure_gateway_scope(args: argparse.Namespace, role: str, updates: dict[str, str]) -> int:
+    request = {
+        "secret_id": GATEWAY_SECRET,
+        "allowed_accounts": args.allowed_account,
+        "apply": args.apply,
+        "role": role,
+        "aliases": {},
+        "updates": updates,
+    }
+    result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
+    print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        _validate_args(args)
+        timestamp_change = _validate_args(args)
         if args.validator_credential_kms_guard:
             result = configure_validator_credential_kms_guard(apply=args.apply, profile=None if args.aws_instance_role else (args.aws_profile or "leadpoet-lab"))
             print(json.dumps(result, separators=(",", ":")))
             return 0
         if args.testnet_proxy is not None:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "testnet_proxy", "aliases": {},
-                "updates": {"LAB_ARENA_TESTNET_ENABLED": "true" if args.testnet_proxy == "enabled" else "false"},
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "testnet_proxy", {
+                "LAB_ARENA_TESTNET_ENABLED": "true" if args.testnet_proxy == "enabled" else "false",
+            })
         if args.scorer_image_only:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "scorer_image_only", "aliases": {},
-                "updates": {"LAB_ARENA_SCORER_IMAGE": args.scorer_image},
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "scorer_image_only", {
+                "LAB_ARENA_SCORER_IMAGE": args.scorer_image,
+            })
         if args.ranked_harness:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "ranked_harness_only", "aliases": {},
-                "updates": {RANKED_HARNESS_KEY: RANKED_HARNESS_PATH},
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
-        if getattr(args, "p_panel_harness", False):
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "p_panel_harness_only", "aliases": {},
-                "updates": {P_PANEL_HARNESS_KEY: P_PANEL_HARNESS_PATH},
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "ranked_harness_only", {
+                RANKED_HARNESS_KEY: RANKED_HARNESS_PATH,
+            })
+        if args.p_panel_harness:
+            return _configure_gateway_scope(args, "p_panel_harness_only", {
+                P_PANEL_HARNESS_KEY: P_PANEL_HARNESS_PATH,
+            })
         if args.correction_terms is not None or args.live_correction_terms is not None:
             from lab_arena import contracts
             from lab_arena.collection_intake import CORRECTION_TERMS, LIVE_CORRECTION_TERMS
@@ -1004,158 +917,42 @@ def main(argv: Sequence[str] | None = None) -> int:
                 setting, value, text = "LAB_ARENA_CORRECTION_TERMS_SHA256", args.correction_terms, CORRECTION_TERMS
             if value not in ("off", contracts.hash_bytes(text.encode())):
                 raise ConfigurationError("expected the approved correction terms digest or off")
-            request = {"secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                       "apply": args.apply, "role": "correction_terms_only", "aliases": {},
-                       "updates": {setting: value}}
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "correction_terms_only", {setting: value})
         if args.collection_mode is not None:
-            request = {"secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                       "apply": args.apply, "role": "collection_mode_only", "aliases": {},
-                       "updates": {"LAB_ARENA_COLLECTION_MODE": args.collection_mode}}
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "collection_mode_only", {
+                "LAB_ARENA_COLLECTION_MODE": args.collection_mode,
+            })
         if args.openrouter_max_concurrency is not None:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "openrouter_concurrency_only", "aliases": {},
-                "updates": {
-                    "LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": str(args.openrouter_max_concurrency),
-                },
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
-        if args.benchmark_disclosure_from is not None:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "benchmark_disclosure_only", "aliases": {},
-                "updates": {
-                    "LAB_ARENA_BENCHMARK_DISCLOSURE_FROM": _validate_benchmark_disclosure_from(
-                        args.benchmark_disclosure_from
-                    )
-                },
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
-        if (
-            args.contacts_from is not None
-            or args.company_quality_from is not None
-            or args.company_judgment_from is not None
-            or args.signal_judgment_from is not None
-            or args.intent_details_from is not None
-            or args.reasoning_capture_from is not None
-        ):
-            quality_activation = args.company_quality_from is not None
-            intent_details_activation = args.intent_details_from is not None
-            if args.reasoning_capture_from is not None:
-                role = "reasoning_capture_from_only"
-                key = "LAB_ARENA_REASONING_CAPTURE_FROM"
-                value = args.reasoning_capture_from
-                label = "reasoning capture"
-            elif args.signal_judgment_from is not None:
-                role = "signal_judgment_from_only"
-                key = "LAB_ARENA_SIGNAL_JUDGMENT_FROM"
-                value = args.signal_judgment_from
-                label = "signal judgment"
-            elif args.company_judgment_from is not None:
-                role = "company_judgment_from_only"
-                key = "LAB_ARENA_COMPANY_JUDGMENT_FROM"
-                value = args.company_judgment_from
-                label = "company judgment"
-            elif intent_details_activation:
-                role = "intent_details_from_only"
-                key = "LAB_ARENA_INTENT_DETAILS_FROM"
-                value = args.intent_details_from
-                label = "intent details"
-            elif quality_activation:
-                role = "company_quality_from_only"
-                key = "LAB_ARENA_COMPANY_QUALITY_FROM"
-                value = args.company_quality_from
-                label = "company quality"
-            else:
-                role = "contacts_from_only"
-                key = "LAB_ARENA_CONTACTS_FROM"
-                value = args.contacts_from
-                label = "contact"
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply,
-                "role": role,
-                "aliases": {},
-                "updates": {
-                    key:
-                    _validate_contacts_from(
-                        value,
-                        label=label,
-                    )
-                },
-            }
+            return _configure_gateway_scope(args, "openrouter_concurrency_only", {
+                "LAB_ARENA_OPENROUTER_MAX_CONCURRENCY": str(args.openrouter_max_concurrency),
+            })
+        if timestamp_change is not None:
+            role, key, value = timestamp_change
+            updates = {key: value}
             if role == "reasoning_capture_from_only" and value:
-                request["updates"]["LAB_ARENA_REASONING_BASELINE_SOURCE_SHA256"] = (
-                    args.reasoning_baseline_source_sha256
-                )
-                request["updates"]["LAB_ARENA_REASONING_BASELINE_SOURCE_URL"] = (
-                    args.reasoning_baseline_source_url
-                )
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+                updates["LAB_ARENA_REASONING_BASELINE_SOURCE_SHA256"] = args.reasoning_baseline_source_sha256
+                updates["LAB_ARENA_REASONING_BASELINE_SOURCE_URL"] = args.reasoning_baseline_source_url
+            return _configure_gateway_scope(args, role, updates)
         if args.standing_vault is not None:
             updates = {"LAB_ARENA_STANDING_VAULT": "1" if args.standing_vault == "enabled" else "0"}
             if args.standing_vault == "enabled":
                 updates["LEAD_ORDER_VAULT_CALLER_TOKEN"] = _read_fd(args.vault_caller_token_fd, "vault caller token")
                 if args.tool_registry:
                     updates["LEADPOET_TOOL_REGISTRY_DIR"] = "/var/lib/leadpoet/tool-registry"
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "standing_vault_only", "aliases": {},
-                "updates": updates,
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "standing_vault_only", updates)
         if args.weekly_slot_decay is not None:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "weekly_slot_decay_only", "aliases": {},
-                "updates": {
-                    "LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED": (
-                        "true" if args.weekly_slot_decay == "enabled" else "false"
-                    )
-                },
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "weekly_slot_decay_only", {
+                "LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED": "true" if args.weekly_slot_decay == "enabled" else "false",
+            })
         if args.contacts_generation is not None:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "contacts_generation_only", "aliases": {},
-                "updates": {
-                    "LAB_ARENA_CONTACTS_GENERATION_ENABLED": (
-                        "true" if args.contacts_generation == "enabled" else "false"
-                    )
-                },
-            }
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+            return _configure_gateway_scope(args, "contacts_generation_only", {
+                "LAB_ARENA_CONTACTS_GENERATION_ENABLED": "true" if args.contacts_generation == "enabled" else "false",
+            })
         if args.miner_credentials_only:
-            request = {
-                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
-                "apply": args.apply, "role": "miner_credentials", "updates": {},
-                "aliases": {},
-            }
+            updates = {}
             if args.miner_credential_kms_key_id is not None:
-                request["aliases"] = {}
-                request["updates"] = {"LAB_ARENA_CREDENTIAL_KMS_KEY_ID": args.miner_credential_kms_key_id}
-            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
-            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
-            return 0
+                updates["LAB_ARENA_CREDENTIAL_KMS_KEY_ID"] = args.miner_credential_kms_key_id
+            return _configure_gateway_scope(args, "miner_credentials", updates)
         if args.prepare_runner:
             account = _check_remote_account(
                 args.validator_host, args.ssh_key, args.allowed_account
@@ -1174,7 +971,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _validate_service_key(service_key)
         gateway = gateway_nonsecret_updates(args)
         requests = [
-            (args.gateway_host, {
+            {
                 "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
                 "apply": args.apply, "role": "gateway", "updates": gateway,
                 "service_key": service_key,
@@ -1182,25 +979,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                             "SCRAPINGDOG_API_KEY": "LAB_ARENA_SCRAPINGDOG_API_KEY",
                             "DEEPLINE_API_KEY": "LAB_ARENA_DEEPLINE_API_KEY",
                             "SUPABASE_URL": "LAB_ARENA_SUPABASE_URL"},
-            }),
-            (args.validator_host, {
+            },
+            {
                 "secret_id": VALIDATOR_SECRET, "allowed_accounts": args.allowed_account,
                 "apply": args.apply, "role": "validator",
                 "updates": validator_updates(args), "aliases": {},
-            }),
+            },
         ]
+        profile = args.aws_profile or "leadpoet-lab"
         # Both read-only preflights must pass before the first possible write.
-        preflight = []
-        for host, request in requests:
-            probe = dict(request)
-            probe["apply"] = False
-            preflight.append(_configure_secret(probe, profile=args.aws_profile or "leadpoet-lab"))
-        results = preflight
+        results = [
+            _configure_secret(dict(request, apply=False), profile=profile)
+            for request in requests
+        ]
         if args.apply:
             results = []
-            for host, request in requests:
+            for request in requests:
                 try:
-                    results.append(_configure_secret(request, profile=args.aws_profile or "leadpoet-lab"))
+                    results.append(_configure_secret(request, profile=profile))
                 except Exception as exc:
                     raise ConfigurationError(
                         "apply failed after %d target(s); inspect version stages before retry: %s"

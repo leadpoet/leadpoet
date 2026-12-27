@@ -3,6 +3,7 @@
 import copy
 from hashlib import sha256
 import json
+import shutil
 from types import SimpleNamespace
 import time
 
@@ -11,10 +12,11 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from tools.miner_training import adapter, benchmark, entry, results, runtime, sales, shadow, sponsor as s
-from tools.miner_training import champion, custody, funding, replay, supervisor
+from tools.miner_training import access, champion, custody, funding, replay, supervisor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
+from test_miner_champion_records import assignment, deposit_data, fixture_chain, fixture_pool, prepay, settle
 
 
 class FixtureTokenizer:
@@ -54,7 +56,6 @@ def setup(tmp_path, monkeypatch, request):
     directory = tmp_path / "private"
     spool = tmp_path / "saved"
     spool.mkdir()
-    credit = canonical("prepayment")
     candidate, reference = _valid_pair(value=.25)
     ref = assets / "reference" / "adapter_model.safetensors"
     ref.parent.mkdir(parents=True)
@@ -75,10 +76,12 @@ def setup(tmp_path, monkeypatch, request):
     recipe = file.parent.parent / "recipe.json"
     write(recipe, {"recipe": "fixture"})
     reveal, sealed = entry.prepare(file, ref, protocol, wallet.ss58_address, recipe)
-    item = s.offer(wallet, protocol, sealed, credit, 1000)
+    credit = sha256(deposit_data(sealed)).hexdigest()
+    item = s.offer(wallet, protocol, sealed, credit, 1500)
     lease_id = item["lease"]
     (assets / "miner").rename(assets / lease_id)
-    panel = sales.cases("synthetic", s.FAMILIES)
+    standard = getattr(request, "param", "") == "standard"
+    panel = sales.cases(sales.PUBLIC_SEED if standard else "synthetic", s.FAMILIES)
     if getattr(request, "param", "") == "test_scoring":
         # Exercise the private-panel code path with inert unit-test labels.
         rows = [dict(case, prompt=f"fixture {i}") for i, case in enumerate(panel.values())]
@@ -91,24 +94,37 @@ def setup(tmp_path, monkeypatch, request):
     invoke("freeze", tmp_path / "slate", tmp_path / "panel", bundle)
     lock = canonical(read(bundle)["plan"])
     gpu = {"uuid": "GPU-a", "name": "fictional GPU"}
-    evidence = {k: ("synthetic " + k).encode() for k in custody.CHECKS}
+    evidence = {k: ("synthetic " + k).encode() for k in (custody.PRACTICE_CHECKS if standard else custody.CHECKS)}
     monkeypatch.setattr(supervisor, "local_gpu", lambda: gpu)
     lease = dict(scope=s.RULES, plan=lock, panel=canonical(panel), lease=lease_id,
                  hotkey=wallet.ss58_address, terms=dict(s.ZERO), issued=int(time.time()) - 5,
                  expires=int(time.time()) + 1800, gpu=gpu, claim=sha256(evidence["native_claim"]).hexdigest(),
                  clearance=canonical("review"), image=canonical("measured image"),
                  custody=canonical("custody"), build=s.build_digest(),
-                 prepaid_micros=1000, credit=credit, base_snapshot=benchmark.snapshot(base),
+                 prepaid_micros=1500, credit=credit, base_snapshot=benchmark.snapshot(base),
                  quote_micros=950, payer_id=canonical("verified payer"))
     trust = {custody.PROOF_HASH: pin(authority), "policy": canonical("test measurement policy"),
              s.LEASE_HASH: pin(sponsor), s.RETURN_HASH: pin(custodian), "plan": lock,
              "image": lease["image"], "base_snapshot": lease["base_snapshot"]}
+    if standard:
+        models = dict(base=s.BASE, reference=slate["reference"], parent=parent_id, adapter=reveal["adapter"])
+        trust["public_practice_models"] = canonical(models)
     settlement = dict(lease=lease_id, credit=lease["credit"], billed_micros=900,
-                      invoice=canonical("invoice"), teardown=canonical("termination confirmation"),
+                      invoice=sha256(b"invoice").hexdigest(), teardown=sha256(b"teardown").hexdigest(),
                       terms=s.ZERO, outcome="complete", adjudication=canonical("custodian review"))
     write(tmp_path / "settlement", settlement)
     write(tmp_path / "leases", {lease_id: lease})
     write(tmp_path / "trust", trust)
+    single = assets
+    if standard:
+        single = tmp_path / "single"
+        for name in ("snapshots", "reference", "parent"):
+            shutil.copytree(assets / name, single / name)
+        shutil.copytree(assets / lease_id / "candidate", single / "candidate")
+        invoke("public-mount", single, tmp_path / "approved-mount")
+        evidence["public_artifacts"] = (tmp_path / "approved-mount").read_bytes()
+    if hasattr(request, "param"):
+        round_info = _prepare_champion_discovery(SimpleNamespace(**locals()), monkeypatch)
     invoke("stage", bundle, tmp_path / "leases", assets, directory)
     root = directory / lease_id
     work = read(root / "work.json")
@@ -119,6 +135,8 @@ def setup(tmp_path, monkeypatch, request):
         (root / "evidence" / name).write_bytes(raw)
     body = dict(**session.hello, verified=challenge["issued"],
                 evidence={k: sha256(v).hexdigest() for k, v in evidence.items()})
+    if hasattr(request, "param"):
+        body["probe_launch"] = access.probe_launch(round_info.launch)
     proof = sign_document(authority, s.unsigned(body, custody.PROOF_HASH), hash_field=custody.PROOF_HASH)
     write(root / "proof.json", proof)
     invoke("release", root, root / "proof.json")
@@ -158,19 +176,18 @@ class Synthetic:
         return dict(answer=answer, tokens=len(out), trace=trace, elapsed_ns=9000)
 
 
-def _check_champion_discovery(f, expected, monkeypatch, capsys):
+def _prepare_champion_discovery(f, monkeypatch):
     # Draw the exact existing fixture panel, so the original signed work remains valid.
     pool = f.tmp_path / "discovery-pool"
     confirmation_pool = f.tmp_path / "confirmation-pool"
     write(pool, read(f.bundle)["plan"]["cases"])
-    other = sales.cases("separate confirmation", s.FAMILIES)
-    write(confirmation_pool, {k: {field: v[field] for field in ("family", "lane", "permitted")}
-                              for k, v in other.items()})
+    write(confirmation_pool, fixture_pool(s.FAMILIES, "separate confirmation"))
     ledger = f.tmp_path / "champion-ledger"
     ledger.mkdir(mode=0o700)
     (ledger / "sales.sqlite").touch(mode=0o600)
     trust = dict(f.trust, champion=dict(genesis=f.parent_id, reference=f.slate["reference"], families=s.FAMILIES))
-    trust[funding.FUND_HASH] = pin(LocalSigner.generate())
+    verifier = LocalSigner.generate()
+    trust[funding.FUND_HASH] = pin(verifier)
     trust_file = f.tmp_path / "champion-trust"
     write(trust_file, dict(trust, plan=canonical("previous plan")))
 
@@ -181,7 +198,6 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
 
         def call(*args):
             champion.main([str(arg) for arg in args])
-            capsys.readouterr()
 
         unsigned = f.tmp_path / "champion-unsigned"
         signed = f.tmp_path / "champion-lock"
@@ -189,29 +205,63 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
         nominated = f.tmp_path / "champion-nomination"
         call("lock", f.tmp_path / "slate", pool, confirmation_pool, unsigned, "--mode", "action_probe")
         write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
-        call("draw", f.tmp_path / "slate", pool, confirmation_pool, signed, drawn)
+        records = f.tmp_path / "billing"
+        prepay(records / f.reveal["adapter"], verifier, f.item, f.protocol, canonical(read(signed)),
+               192, "discovery", issuer=f.sponsor, payer=f.lease["payer_id"], claim=f.evidence["native_claim"])
+        write(records / "assignment.json", assignment(f.sponsor, "discovery", canonical(read(signed))))
+        call("draw", f.tmp_path / "slate", pool, confirmation_pool, signed, records, drawn)
         assert read(drawn)["plan"] == read(f.bundle)["plan"]
+        launch = access.launch(fixture_chain(), read(drawn)["assignment"])
+    return SimpleNamespace(trust=trust, trust_file=trust_file, ledger=ledger, launch=launch,
+                           verifier=verifier, records=records, drawn=drawn, nominated=nominated)
+
+
+def _check_champion_discovery(f, expected, monkeypatch, capsys):
+    info = f.round_info
+    records, drawn, nominated = info.records, info.drawn, info.nominated
+    with monkeypatch.context() as patch:
+        patch.setattr(champion, "MIN_FAMILIES", 1)
+        patch.setattr(shadow, "TRUST", info.trust_file)
+        patch.setattr(shadow, "SPOOL", info.ledger)
+
+        def call(*args):
+            champion.main([str(arg) for arg in args])
+            capsys.readouterr()
+
         with pytest.raises(ValueError, match="untrusted plan"):
-            call("nominate", f.bundle, f.directory, f.spool, f.assets, confirmation_pool, nominated)
+            call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
         # The release authority pins the sampled plan after each draw, before handoff.
         patch.setattr(shadow, "TRUST", f.tmp_path / "approved")
-        write(shadow.TRUST, dict(trust, plan=canonical(read(drawn)["plan"])))
-        call("nominate", f.bundle, f.directory, f.spool, f.assets, confirmation_pool, nominated)
+        write(shadow.TRUST, dict(info.trust, plan=canonical(read(drawn)["plan"])))
+        with pytest.raises(adapter.AdapterValidationError, match="unavailable"):
+            call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
+        def release(launch):
+            settle(records / f.reveal["adapter"], f.authority, info.verifier, {canonical("paired work"): 900},
+                   invoice=b"invoice", teardown=b"teardown", launch=launch,
+                   probe=read(f.root / "return.json")[s.RETURN_HASH])
+
+        newer = dict(info.launch["snapshot"], block_number=101, block_hash="0x" + canonical("later"))
+        release(dict(info.launch, snapshot=newer))
+        with pytest.raises(ValueError, match="wrong launch commitment"):
+            call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
+        release(info.launch)
+        call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
         state = read(nominated)
         with funding.journal() as db:
             for receipt in (f.lease["credit"], f.lease["claim"], f.settlement["invoice"]):
                 with pytest.raises(ValueError, match="reused evidence"):
                     funding.consume(db, canonical("other round"), [receipt])
         if expected == "independent_review":
-            assert state["stage"] == "confirmation" and state["finalist"] == f.reveal["adapter"]
+            assert state["stage"] == "nominated" and state["finalist"] == f.reveal["adapter"]
         else:
             assert state["stage"] == "retained" and state["reason"] == "no_qualifier"
             with pytest.raises(ValueError, match="no open confirmation"):
-                champion.review_request(state, None, trust)
+                champion.review_request(state, None, info.trust)
 
 
 @pytest.mark.parametrize("setup,weak_controls,expected", [
     ("demo", True, "practice_only"),
+    ("standard", True, "practice_only"),
     ("test_scoring", False, "hold"),
     ("test_scoring", True, "independent_review"),
 ], indirect=["setup"])
@@ -239,7 +289,7 @@ def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_control
     monkeypatch.setattr(supervisor, "select", SimpleNamespace(select=lambda *args: ([0], [], [])))
     monkeypatch.setattr(supervisor, "os", SimpleNamespace(read=lambda *args: next(wire)))
     monkeypatch.setattr(shadow, "SPOOL", f.spool)
-    invoke("run", f.root / "challenge.json", f.assets)
+    invoke("run", f.root / "challenge.json", f.single)
     assert json.loads(capsys.readouterr().out) == f.session.hello
     with pytest.raises(FileExistsError):
         benchmark.execute(f.work, f.ticket, f.trust, f.spool, 0, lambda: Synthetic(f))
@@ -346,7 +396,7 @@ def test_preflight_checks_control_assets_and_credit(setup):
         with pytest.raises(ValueError, match="substitution"):
             s.job(read(f.bundle)["plan"], f.panel, f.item, dict(f.lease, **change))
     with pytest.raises(ValueError, match="uncovered quote"):
-        s.validate_job(dict(f.work, lease=dict(f.lease, quote_micros=1001)))
+        s.validate_job(dict(f.work, lease=dict(f.lease, quote_micros=f.lease["prepaid_micros"] + 1)))
     with pytest.raises(ValueError, match="uncovered charge"):
         results.closing(f.work, f.spool, dict(f.settlement, billed_micros=951), f.ticket, f.verifier)
     (f.base / "config.json").write_text('{"changed":true}')
@@ -511,3 +561,48 @@ def test_insecure_service_cannot_start_a_session(monkeypatch):
     monkeypatch.setattr(supervisor.os, "geteuid", lambda: 0)
     with pytest.raises(ValueError, match="unprivileged Linux"):
         supervisor.run({}, {}, None, None)
+
+
+@pytest.mark.parametrize("setup", ["standard"], indirect=True)
+def test_standard_host_rejects_non_public_work_and_wrong_model_pins(setup):
+    f = setup
+    without_clearance = {k: v for k, v in f.trust.items() if k != "public_practice_models"}
+    with pytest.raises(ValueError):
+        s.verify_ticket(f.work, f.ticket, without_clearance)
+    wrong = dict(f.trust, public_practice_models=canonical("different data"))
+    with pytest.raises(ValueError, match="public practice"):
+        s.verify_ticket(f.work, f.ticket, wrong)
+    private = copy.deepcopy(f.work)
+    private["tasks"][0]["prompt"] += " Altered."
+    with pytest.raises(ValueError, match="public practice"):
+        custody.challenge(private, f.trust)
+    private["tasks"] = f.work["tasks"]
+    private["lease"]["panel"] = canonical("unapproved panel")
+    with pytest.raises(ValueError, match="public practice"):
+        custody.challenge(private, f.trust)
+    assert "gpu_confidential" not in f.proof["evidence"]
+    with pytest.raises(ValueError, match="unexpected public mount"):
+        custody.public_mount(f.assets, f.trust)
+    with pytest.raises(ValueError, match="outside mount"):
+        shadow.main(["public-mount", str(f.single), str(f.single / "secret")])
+    (f.single / "candidate" / "reveal.json").write_text("{}")
+    with pytest.raises(ValueError, match="unexpected public mount"):
+        f.session.execute(f.packet, f.trust, f.single, f.spool)
+
+
+def test_protected_work_cannot_switch_to_standard_by_omitting_evidence(setup):
+    f = setup
+    body = {k: v for k, v in f.proof.items() if k not in (custody.PROOF_HASH, "signature")}
+    body["evidence"] = {k: v for k, v in body["evidence"].items() if k != "gpu_confidential"}
+    proof = sign_document(f.authority, s.unsigned(body, custody.PROOF_HASH), hash_field=custody.PROOF_HASH)
+    with pytest.raises(ValueError):
+        custody.verify_proof(proof, f.trust)
+
+
+def test_probe_cannot_stack_two_freshness_windows():
+    proof = dict(probe_launch=dict(issued=100, commitment=canonical("assignment")), verified=699,
+                 challenge=dict(issued=699, target=dict(expires=5000)))
+    custody.fresh(proof, 699.9)
+    for late in [700, 1298]:
+        with pytest.raises(ValueError, match="stale launch"):
+            custody.fresh(proof, late)

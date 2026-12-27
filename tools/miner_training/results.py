@@ -184,8 +184,10 @@ def _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier
         return dict(hotkey=item["sealed"]["hotkey"], adapter=work["models"]["adapter"],
                     disposition="practice_only", passes=passes)
     signals = set.intersection(*(set(p["signals"]) for p in passes))
-    gains = [s["all"]["net_passes"] for p in passes for s in p["comparisons"].values()]
-    if 100 * min(gains) < 2 * len(panel):
+    comparisons = [scores for p in passes for scores in p["comparisons"].values()]
+    gains = [scores["sales"]["net_passes"] for scores in comparisons]
+    if any(50 * stats["net_passes"] < stats["jobs"]
+           for scores in comparisons for stats in (scores["all"], scores["sales"])):
         signals.discard("quality")
     # The paired screen uses integer milliseconds. Also check unrounded wall
     # time to avoid a false threshold crossing from millisecond rounding.
@@ -211,7 +213,7 @@ def _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier
                 disposition="independent_review" if eligible else "hold")
 
 
-def standings(bundle, directory, spool, trust, assets, *, consumed=None):
+def standings(bundle, directory, spool, trust, assets, *, consumed=None, admissions=None):
     """Require the complete, independently frozen slate. Never turn an error into a loss."""
     plan, panel, offers = bundle["plan"], bundle["panel"], bundle["offers"]
     require(plan == make_plan(plan["protocol"], plan["reference"], plan["parent"],
@@ -223,20 +225,31 @@ def standings(bundle, directory, spool, trust, assets, *, consumed=None):
     for item in offers:
         root = Path(directory) / item["lease"]
         work, ticket, returned = (read(root / f"{name}.json") for name in ("work", "ticket", "return"))
+        if admissions is not None:
+            grant = admissions[work["models"]["adapter"]]
+            for key, term in (("credit", "deposit"), ("claim", "claim"), ("payer_id", "payer_id"),
+                              ("prepaid_micros", "prepaid_micros")):
+                require(work["lease"][key] == grant[term], "wrong admission")
         devices.add(work["lease"]["gpu"]["name"])
         for key, known in evidence.items():
             source = returned["settlement"] if key in ("invoice", "teardown") else work["lease"]
             require(source[key] not in known, f"reused {key}")
             known.add(source[key])
         custody.check_evidence(root, ticket["proof"])
-        reports.append(_candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier))
+        candidate = _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier)
+        if admissions is not None:
+            candidate["settlement"] = returned["settlement"]
+            proof = ticket["proof"]
+            candidate["handoff"] = dict(verified=proof["verified"], launch=proof.get("probe_launch"),
+                                        receipt=returned[RETURN_HASH])
+        reports.append(candidate)
         sessions.add(ticket["proof"]["session"]["hash"])
         recipients.add(ticket["proof"]["recipient"])
     require(len(sessions) == len(recipients) == len(offers), "reused supervisor")
     require(len(devices) == 1, "hardware mismatch")
     if consumed is not None:
         # A payer can compete again. The funding and capture evidence is single-use.
-        for key in ("credit", "claim", "custody", "invoice", "teardown"):
+        for key in ("custody", "invoice", "teardown"):
             consumed.extend(evidence[key])
         consumed.extend(canonical(value) for value in sessions | recipients)
     return shortlist(canonical(plan), reports)
@@ -245,8 +258,12 @@ def standings(bundle, directory, spool, trust, assets, *, consumed=None):
 def shortlist(plan_hash, reports):
     # Never break ties by registration order. A tied slate needs a new independent review.
     def rank(r):
-        return ("quality" in r["signals"], r["worst_net_gain"],
-                len(r["signals"]))
+        sales = r["worst_net_gain"], len(r["signals"]), r.get("sum_net_gain", 0)
+        savings = r.get("savings_bps", 0)
+        # A sub-threshold fluctuation in sales must not overwhelm a large efficiency gain.
+        if "quality" in r["signals"]:
+            return True, *sales, savings
+        return False, savings, *sales
 
     eligible = sorted((r for r in reports if r["disposition"] == "independent_review"),
                       key=rank, reverse=True)

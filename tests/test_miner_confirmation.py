@@ -8,7 +8,7 @@ import pytest
 from tools.miner_training import confirmation as c, screen as s
 
 
-def trial(n=12, *, output=80, wall=100):
+def trial(n=12, *, output=75, wall=100):
     protocol = s.canonical("confirmation")
     entry = dict(hotkey="miner", adapter=s.canonical("adapter"),
                  recipe=s.canonical("recipe"), salt=s.canonical("salt"))
@@ -25,9 +25,14 @@ def trial(n=12, *, output=80, wall=100):
     passes = []
     for repeat in range(2):
         rows = {}
-        for key in cases:
-            rows[key] = {arm: dict(result="pass", tokens=output if arm == "candidate" else 100,
-                                   input_tokens=20, wall_ms=wall if arm == "candidate" else 100,
+        for index, key in enumerate(cases):
+            # Vary savings between independent families rather than relying on
+            # zero-variance synthetic contrasts for a successful test.
+            offset = (index // 6) % 3 - 1
+            rows[key] = {arm: dict(result="pass", tokens=output + (offset if output < 80 else 0)
+                                   if arm == "candidate" else 100,
+                                   input_tokens=20, wall_ms=wall + (offset if wall < 80 else 0)
+                                   if arm == "candidate" else 100,
                                    cost_micros=100, receipt=s.canonical([repeat, key, arm]))
                          for arm in (*c.CONTROLS, "candidate")}
         passes.append(dict(plan=pin, adapter=entry["adapter"], rows=rows))
@@ -43,7 +48,7 @@ def test_tokens_and_json_safe():
 
 
 def test_quality_and_wall_use_same_claim_in_both_repeats():
-    plan, passes, pin = trial(output=100, wall=80)
+    plan, passes, pin = trial(output=100, wall=75)
     assert c.confirm(plan, passes, pin)["signals"] == ["wall_ms"]
     for evidence in passes:
         for key, arms in evidence["rows"].items():
@@ -64,7 +69,7 @@ def test_disjoint_wins_do_not_confirm():
     assert not result["vetoes"]
 
 
-@pytest.mark.parametrize("metric,value", [("cost_micros", 101), ("input_tokens", 41),
+@pytest.mark.parametrize("metric,value", [("cost_micros", 101), ("input_tokens", 46),
                                           ("tokens", 101), ("wall_ms", 101)])
 def test_every_route_and_control_veto_resource_growth(metric, value):
     plan, passes, pin = trial()
@@ -77,7 +82,7 @@ def test_every_route_and_control_veto_resource_growth(metric, value):
 
 
 def test_p95_growth_even_when_mean_improves():
-    plan, passes, pin = trial(output=100, wall=80)
+    plan, passes, pin = trial(output=100, wall=75)
     for index, arms in enumerate(passes[0]["rows"].values()):
         if index % 10 == 0:
             arms["candidate"]["wall_ms"] = 101
@@ -220,3 +225,89 @@ def test_full_slate_uses_thresholds_to_nominate_and_significance_to_confirm():
     assert not c.confirm(plan, passes, pin)["signals"]
     passes[1]["rows"][sales[4]]["candidate"]["result"] = "miss"
     assert not c.discover(plan, passes, pin, cohort=8)["signals"]
+
+
+@pytest.mark.parametrize("metric", ["tokens", "wall_ms"])
+@pytest.mark.parametrize("n_low", [90, 91])
+def test_mean_savings_at_or_near_boundary_rejects_sign_only_win(metric, n_low):
+    plan, passes, pin = trial(100, output=100)
+    families = list(dict.fromkeys(case["family"] for case in plan["cases"].values()))
+    family_index = {family: index for index, family in enumerate(families)}
+    for evidence in passes:
+        for key, arms in evidence["rows"].items():
+            index = family_index[plan["cases"][key]["family"]]
+            arms["candidate"][metric] = 75 if index < n_low else 125
+    result = c.confirm(plan, passes, pin)
+    scores = result["comparisons"][0]["base"]["all"]["resources"][metric]
+    assert scores["qualifies"]  # Observed total meets 20%, even at the boundary.
+    assert scores["sign_p"] < .001  # Most families individually save 20%.
+    assert scores["mean_p"] > .05
+    assert metric not in result["signals"]
+    assert c.discover(plan, passes, pin, cohort=1)["qualifies"][metric]
+    if metric == "tokens":
+        assert metric in c.discover(plan, passes, pin, cohort=1)["signals"]
+
+
+@pytest.mark.parametrize("metric", ["tokens", "wall_ms"])
+def test_exact_constant_boundary_and_zero_variance_fail_closed(metric):
+    plan, passes, pin = trial(output=100)
+    for evidence in passes:
+        for arms in evidence["rows"].values():
+            arms["candidate"][metric] = 80
+    result = c.confirm(plan, passes, pin)
+    score = result["comparisons"][0]["base"]["all"]["resources"][metric]
+    assert score["qualifies"] and score["sign_p"] < .001
+    assert score["mean_p"] == score["shared_mean_p"] == 1
+    assert metric not in result["signals"]
+    # Constant positive contrasts also lack an estimable sample variance.
+    for evidence in passes:
+        for arms in evidence["rows"].values():
+            arms["candidate"][metric] = 75
+    assert metric not in c.confirm(plan, passes, pin)["signals"]
+
+
+def test_small_samples_cannot_claim_mean_savings():
+    plan, passes, pin = trial(1)
+    assert c.confirm(plan, passes, pin)["signals"] == []
+    assert c._mean_savings_p([("one", {"base": {"tokens": 100},
+                                     "candidate": {"tokens": 50}})], "base", "tokens") == 1
+    assert not c.confirm(*trial(2))["signals"]
+
+
+@pytest.mark.parametrize("metric", ["tokens", "wall_ms"])
+@pytest.mark.parametrize("control", ["base", "parent"])
+@pytest.mark.parametrize("repeat", [0, 1])
+def test_mean_support_required_for_each_control_and_repeat(metric, control, repeat):
+    plan, passes, pin = trial(output=75, wall=75)
+    families = list(dict.fromkeys(case["family"] for case in plan["cases"].values()))
+    family_index = {family: index for index, family in enumerate(families)}
+    for key, arms in passes[repeat]["rows"].items():
+        index = family_index[plan["cases"][key]["family"]]
+        candidate = 72 if index % 2 else 76
+        arms["candidate"][metric] = candidate
+        arms[control][metric] = candidate * 5 // 4  # Exactly 20% against this control.
+    result = c.confirm(plan, passes, pin)
+    score = result["comparisons"][repeat][control]["all"]["resources"][metric]
+    assert score["qualifies"] and score["sign_p"] < .05 and score["mean_p"] == 1
+    assert metric not in result["signals"]
+
+
+def test_shared_mean_support_cannot_be_masked_by_unshared_savings():
+    rows = []
+    for family in range(12):
+        rows.append((family, {"base": dict(tokens=100, result="pass"),
+                              "candidate": dict(tokens=80, result="pass")}))
+        rows.append((family, {"base": dict(tokens=100, result="miss"),
+                              "candidate": dict(tokens=70 + family % 3, result="pass")}))
+    assert c._mean_savings_p(rows, "base", "tokens") < .05
+    assert c._mean_savings_p(rows, "base", "tokens", shared=True) == 1
+
+
+def test_family_totals_weight_unequal_reference_costs():
+    rows = []
+    for family in range(100):
+        before, after = (10, 7) if family < 90 else (1000, 850)
+        rows.append((family, {"base": dict(tokens=before, result="pass"),
+                              "candidate": dict(tokens=after, result="pass")}))
+    # 90% of families save 30%, but aggregate savings are below 20%.
+    assert c._mean_savings_p(rows, "base", "tokens") == 1

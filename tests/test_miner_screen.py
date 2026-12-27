@@ -127,3 +127,11 @@ def test_replay_and_copies():
     plan["sealed"][1]["commitment"] = s.commitment(plan["protocol"], **copy)
     with pytest.raises(ValueError, match="duplicate"):
         run(plan, ev)
+
+
+def test_refusal_only_gains_do_not_win_an_action_nomination():
+    plan, ev = trial(tokens=100)
+    for key, row in ev["rows"].items():
+        if not plan["cases"][key]["permitted"]:
+            row["base"]["result"] = row["parent"]["result"] = "miss"
+    assert run(plan, ev)["signals"] == []

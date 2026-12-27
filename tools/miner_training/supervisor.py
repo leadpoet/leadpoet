@@ -75,6 +75,9 @@ class Session(ArenaSigner):
         blob = base64.b64decode(payload["ciphertext"], validate=True)
         require(hashlib.sha256(blob).hexdigest() == ticket["ciphertext"], "ciphertext mismatch")
         require(local_gpu() == proof["challenge"]["target"]["gpu"], "different local GPU")
+        if "public_practice_models" in trust:
+            require(canonical(custody.public_mount(assets, trust)) == proof["evidence"]["public_artifacts"],
+                    "different public practice mount")
         custody.fresh(proof, time.time())
         key, self._recipient = self._recipient, None
         work = envelope.unseal(blob, proof["recipient"], key)

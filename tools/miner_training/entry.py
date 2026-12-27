@@ -16,8 +16,11 @@ def recipe_hash(path):
 
 
 def prepare(candidate, reference, protocol, hotkey, recipe):
-    entry = dict(hotkey=hotkey, adapter=validate_adapter_file(candidate, reference).sha256,
-                 recipe=recipe_hash(recipe), salt=secrets.token_hex(32))
+    return seal(protocol, hotkey, validate_adapter_file(candidate, reference).sha256, recipe_hash(recipe))
+
+
+def seal(protocol, hotkey, adapter, recipe):
+    entry = dict(hotkey=hotkey, adapter=adapter, recipe=recipe, salt=secrets.token_hex(32))
     receipt = dict(hotkey=hotkey, commitment=commitment(protocol, **entry))
     return entry, receipt
 

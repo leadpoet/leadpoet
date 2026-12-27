@@ -48,12 +48,23 @@ def offer(keypair, protocol, sealed, credit, prepaid_micros):
     return dict(lease=lease, sealed=sealed, signature=keypair.sign(message.encode()).hex())
 
 
+def check_hotkey(address):
+    """Only one chain encoding may represent any public key in a slate."""
+    from bittensor_wallet import Keypair
+    from leadpoet_canonical.chain_source_v2 import ss58_encode_account_id
+
+    require(type(address) is str and len(address) == 48, "noncanonical hotkey")
+    key = Keypair(ss58_address=address)
+    require(ss58_encode_account_id(key.public_key) == address, "noncanonical hotkey")
+
+
 def verify_offer(protocol, item):
     from lab_arena.chain import wallet_signature_verifier
 
     fields(item, "lease sealed signature")
     message = offer_message(protocol, item["sealed"], item["lease"])
     key = item["sealed"]["hotkey"]
+    check_hotkey(key)
     require(isinstance(item["signature"], str) and re.fullmatch("[a-f0-9]{128}", item["signature"])
             and wallet_signature_verifier(key, item["signature"], message), "bad GPU offer")
     return key
@@ -94,6 +105,11 @@ def task_id(case):
     return canonical(["action", case["lane"], case["prompt"]])
 
 
+def action_tasks(panel):
+    return [{"id": task_id(case), "lane": case["lane"], "prompt": case["prompt"]}
+            for case in sorted(panel.values(), key=task_id)]
+
+
 def job(plan, panel, item, lease):
     """Derive a redacted work order. No labels, other miners or salt."""
     owner = verify_offer(plan["protocol"], item)
@@ -103,8 +119,7 @@ def job(plan, panel, item, lease):
         plan["protocol"], item["sealed"], lease["credit"], lease["prepaid_micros"]), "lease substitution")
     require(lease["hotkey"] == owner, "funding owner")
     require(lease["plan"] == canonical(plan) and lease["panel"] == canonical(panel), "wrong freeze")
-    tasks = [{"id": task_id(case), "lane": case["lane"], "prompt": case["prompt"]}
-             for case in sorted(panel.values(), key=task_id)]
+    tasks = action_tasks(panel)
     models = {k: plan[k] for k in ("base", "parent", "reference")}
     work = dict(models=dict(models, adapter=row["adapter"]), tasks=tasks, lease=lease,
                 protocol=plan["protocol"], offer=item)
@@ -165,4 +180,4 @@ def verify_ticket(work, ticket, trust):
             work["lease"]["base_snapshot"] == digest(trust["base_snapshot"]), "plan or base changed")
     require(ticket["work"] == canonical(work) and work["lease"]["image"] == trust["image"],
             "worker or work order mismatch")
-    custody.bind(work, ticket["proof"])
+    custody.bind(work, ticket["proof"], trust)

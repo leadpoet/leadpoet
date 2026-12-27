@@ -1,5 +1,6 @@
 """End-to-end, signed offline tournament with synthetic receipts and no model calls."""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from types import SimpleNamespace
 import json
 
@@ -7,13 +8,13 @@ from bittensor_wallet import Keypair
 import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
-from test_miner_champion_records import archive, fixture_pool
+from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay
 from tools.miner_training import champion as c, custody, funding, shadow, sponsor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, commitment, read
 
 
-def arena(root, monkeypatch, count):
+def arena(root, monkeypatch, count, *, genesis=None, reference=None):
     spool = root / "ledger"
     spool.mkdir(mode=0o700)
     (spool / "sales.sqlite").touch(mode=0o600)
@@ -24,7 +25,8 @@ def arena(root, monkeypatch, count):
     def pin(signer):
         return dict(der=signer.public_key_der.hex(), hash=signer.public_key_hash)
 
-    policy = dict(genesis=canonical("genesis"), reference=canonical("reference"), families=count)
+    policy = dict(genesis=genesis or canonical("genesis"), reference=reference or canonical("reference"),
+                  families=count)
     trust = {"champion": policy, sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer),
              custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing)}
     write(shadow.TRUST, trust)
@@ -49,13 +51,17 @@ def cohort(x, name, size=1):
                      salt=canonical(["salt", adapter]))
         sealed = dict(hotkey=entry["hotkey"], commitment=commitment(protocol, **entry))
         slate["entries"].append(entry)
-        slate["offers"].append(sponsor.offer(wallet, protocol, sealed, canonical(["credit", adapter]), 1000))
+        slate["offers"].append(sponsor.offer(wallet, protocol, sealed, sha256(deposit_data(sealed)).hexdigest(), 1500))
     pool = fixture_pool(sponsor.FAMILIES, name + "-discovery")
     holdout = fixture_pool(x.policy["families"], name + "-confirmation")
     with c.ledger(x.trust) as (db, state):
         request = c.request(db, state, x.trust, slate, pool, holdout)
     lock = sign_document(x.issuer, request, hash_field=c.ROUND_HASH)
-    return slate, pool, holdout, lock
+    folder = x.root / name
+    for e, offer in zip(slate["entries"], slate["offers"]):
+        prepay(folder / e["adapter"], x.billing, offer, protocol, canonical(lock), 192, "discovery", issuer=x.issuer)
+    write(folder / "assignment.json", assignment(x.issuer, "discovery", canonical(lock)))
+    return slate, pool, holdout, lock, folder
 
 
 def screen_round(x, name, gains):
@@ -64,13 +70,21 @@ def screen_round(x, name, gains):
     folder = x.root / name
     for i, gain in enumerate(gains):
         chosen = c.entrant(draw, i)
-        archive(folder / chosen["finalist"], chosen, x.recorder, x.billing, gain=gain)
-    return c.compare(x.trust, folder, inputs[2])
+        archive(folder / chosen["finalist"], chosen, x.recorder, x.billing, x.reviewer, gain=gain)
+    state = c.compare(x.trust, folder)
+    if state["stage"] == "retained":
+        return state
+    assert state["stage"] == "nominated" and not state["plan"]["cases"]
+    confirm = x.root / str(state["round"])
+    prepay(confirm, x.billing, state["offer"], state["plan"]["protocol"], canonical(state),
+           x.policy["families"] * 6, "confirmation", issuer=x.issuer)
+    write(confirm / "assignment.json", assignment(x.issuer, "confirmation", canonical(state)))
+    return c.confirm_draw(x.trust, inputs[2], confirm)
 
 
 def closing(x, state, gain):
     folder = x.root / str(state["round"])
-    archive(folder, state, x.recorder, x.billing, gain=gain)
+    archive(folder, state, x.recorder, x.billing, x.reviewer, gain=gain)
     c.main(["review", str(folder), str(folder / "request")])
     review = sign_document(x.reviewer, read(folder / "request"), hash_field=c.REVIEW_HASH)
     write(folder / "signed", review)
@@ -132,21 +146,27 @@ def test_no_redraw_or_reuse_after_cancellation(contest):
     head = c.status(x.trust)
     stop = sponsor.unsigned(dict(previous=canonical(head), incident=canonical("incident")), c.STOP_HASH)
     signed = sign_document(x.issuer, stop, hash_field=c.STOP_HASH)
-    assert c.cancel(x.trust, signed)["champion"] == x.policy["genesis"]
+    with pytest.raises(ValueError, match="settlement"):
+        c.cancel(x.trust, signed)
+    assert c.status(x.trust) == head
+    from test_miner_champion_records import settle
+    folder = inputs[-1] / inputs[0]["entries"][0]["adapter"]
+    settle(folder, x.recorder, x.billing, {})
+    assert c.cancel(x.trust, signed, inputs[-1])["champion"] == x.policy["genesis"]
     with pytest.raises(ValueError):
         c.cancel(x.trust, signed)
     with pytest.raises(ValueError, match="fresh families"):
         cohort(x, "one")
     with pytest.raises(ValueError, match="wrong round lock"):
-        c.begin(x.trust, *cohort(x, "two")[:-1], inputs[-1])
+        c.begin(x.trust, *cohort(x, "two")[:3], *inputs[-2:])
     assert c.status(x.trust)["stage"] == "cancelled"
 
 
 def test_bad_or_stale_review_keeps_signed_round_open(contest):
     x = contest
     state = screen_round(x, "one", ["quality"])
-    folder = x.root / "confirmation"
-    archive(folder, state, x.recorder, x.billing)
+    folder = x.root / str(state["round"])
+    archive(folder, state, x.recorder, x.billing, x.reviewer)
     review, _, _ = c.review_request(state, folder, x.trust)
     with pytest.raises(ValueError):
         c.finish(x.trust, folder, sign_document(x.issuer, review, hash_field=c.REVIEW_HASH))
@@ -160,19 +180,19 @@ def test_bad_or_stale_review_keeps_signed_round_open(contest):
 
 def test_holdout_preflight_and_wrong_incumbent(contest):
     x = contest
-    slate, pool, holdout, lock = cohort(x, "one")
+    slate, pool, holdout, lock, folder = cohort(x, "one")
     with pytest.raises(ValueError, match="overlapping"):
-        c.begin(x.trust, slate, pool, pool, lock)
+        c.begin(x.trust, slate, pool, pool, lock, folder)
     with pytest.raises(ValueError, match="incumbent"):
-        c.begin(x.trust, dict(slate, parent=canonical("wrong")), pool, holdout, lock)
-    state = c.begin(x.trust, slate, pool, holdout, lock)
+        c.begin(x.trust, dict(slate, parent=canonical("wrong")), pool, holdout, lock, folder)
+    state = c.begin(x.trust, slate, pool, holdout, lock, folder)
     assert state["stage"] == "discovery"
     c.main(["entrant", slate["entries"][0]["adapter"], str(x.root / "entrant")])
     assert read(x.root / "entrant") == c.entrant(state, 0)
     with pytest.raises(ValueError, match="mode"):
-        c.nominate(x.trust, {}, None, None, None, holdout)
+        c.nominate(x.trust, {}, None, None, None, None)
     with pytest.raises((OSError, ValueError)):
-        c.compare(x.trust, x.root, holdout)
+        c.compare(x.trust, x.root)
     assert c.status(x.trust) == state
 
 
@@ -184,3 +204,283 @@ def test_promising_discovery_never_counts_as_confirmation(contest):
     result = closing(contest, state, "four_sales")
     assert result["review"]["result"]["qualifies"]["quality"]
     assert result["stage"] == "retained" and result["claims"] == []
+
+
+def test_faster_contender_can_beat_a_smaller_time_gain(contest):
+    result = screen_round(contest, "speed", ["wall_ms", "faster"])
+    assert result["stage"] == "confirmation"
+    assert result["finalist"] == canonical(["speed", 1])
+    slow, fast = result["standings"]
+    assert fast["savings_bps"] > slow["savings_bps"] >= 2000
+
+
+def test_unfunded_entrant_cannot_burn_discovery_cases(contest):
+    inputs = cohort(contest, "unfunded", 2)
+    folder = inputs[-1] / inputs[0]["entries"][1]["adapter"]
+    proof = folder / "reservation.json"
+    proof.rename(folder / "pending")
+    with pytest.raises(ValueError):
+        c.begin(contest.trust, *inputs)
+    with c.ledger(contest.trust) as (db, state):
+        assert state["stage"] == "ready"
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+    (folder / "pending").rename(proof)
+    assert c.begin(contest.trust, *inputs)["stage"] == "discovery"
+
+
+def test_nominated_finalist_needs_new_prepaid_holdout(contest):
+    slate, pool, holdout, lock, folder = cohort(contest, "separate")
+    draw = c.begin(contest.trust, slate, pool, holdout, lock, folder)
+    first = c.entrant(draw, 0)
+    path = folder / first["finalist"]
+    archive(path, first, contest.recorder, contest.billing, contest.reviewer)
+    state = c.compare(contest.trust, folder)
+    assert state["stage"] == "nominated" and not state["plan"]["cases"]
+    with pytest.raises(ValueError, match="wrong funding scope"):
+        c.confirm_draw(contest.trust, holdout, path)
+    with c.ledger(contest.trust) as (db, live):
+        assert live == state
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == sponsor.FAMILIES * 9
+    wrong = folder / "wrong"
+    prepay(wrong, contest.billing, state["offer"], slate["protocol"], canonical(state),
+           len(holdout), "confirmation", issuer=contest.issuer, payer=canonical("other payer"))
+    with pytest.raises(ValueError, match="changed funding account"):
+        c.confirm_draw(contest.trust, holdout, wrong)
+    assert c.status(contest.trust) == state
+
+
+def test_receipts_only_report_the_owner_after_closure(contest, capsys):
+    from lab_arena.signing import signing_key_document
+    from tools.miner_training import participant
+
+    x = contest
+    state = screen_round(x, "statement", ["wall_ms", "quality"])
+    with c.ledger(x.trust) as (db, _):
+        first = json.loads(db.execute("SELECT record FROM champion_events ORDER BY rowid LIMIT 1").fetchone()[0])
+    losing, winning = first["offers"]
+    with pytest.raises(ValueError, match="still open"):
+        c.statement(x.trust, winning, canonical(state))
+    outcome = closing(x, state, "quality")
+    capsys.readouterr()
+    loser = c.statement(x.trust, losing, canonical(outcome))
+    assert loser["outcome"] == "not_nominated"
+    assert [line["stage"] for line in loser["balances"]] == ["discovery"]
+    write(x.root / "key", signing_key_document(x.reviewer.public_key_der))
+    write(x.root / "winner", winning)
+    write(x.root / "other", losing)
+    screen_round(x, "later", ["none"])
+    c.main(["statement", str(x.root / "winner"), str(x.root / "1" / "result"), str(x.root / "export")])
+    doc = read(x.root / "export")
+    assert "cases" not in doc and "plan" not in doc and "standings" not in doc
+    assert all(o["sealed"]["hotkey"] not in json.dumps(doc) for o in first["offers"])
+    write(x.root / "verified", sign_document(x.reviewer, doc, hash_field=c.STATEMENT_HASH))
+    capsys.readouterr()
+    args = ["verify", str(x.root / "verified"), str(x.root / "winner"), str(x.root / "key"),
+            "--key-hash", x.reviewer.public_key_hash]
+    assert participant.main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["claims"] == ["quality"] and report["outcome"] == "champion" and report["round"] == 1
+    assert [row["stage"] for row in report["balances"]] == ["discovery", "confirmation"]
+    assert report["balances"][0]["billed_micros"] == 1152
+    assert report["balances"][0]["refunded_micros"] == 348
+    assert participant.main([*args[:-1], x.issuer.public_key_hash]) == 2
+    args[2] = str(x.root / "other")
+    assert participant.main(args) == 2
+
+
+def test_approval_is_limited_to_one_stage_and_frozen_cap(contest, monkeypatch, capsys):
+    import bittensor_wallet
+    from tools.miner_training import participant, receipts
+
+    x = contest
+    slate, pool, holdout, lock, records = cohort(x, "approval")
+    offer = slate["offers"][0]
+    folder = records / slate["entries"][0]["adapter"]
+    document = read(folder / "reservation.json")
+    terms = {k: document[k] for k in receipts.QUOTE_FIELDS.split()}
+    info = {k: terms[k] for k in ("prepaid_micros", "deposit", "claim", "payer_id", "hard_cap", "issued", "expires")}
+    from lab_arena.signing import signing_key_document
+    unsigned = c.quote(x.trust, offer, info, slate=slate, lock=lock)
+    assert unsigned == sponsor.unsigned(terms, receipts.QUOTE_HASH)
+    write(folder / "terms", sign_document(x.issuer, unsigned, hash_field=receipts.QUOTE_HASH))
+    write(folder / "unsigned", unsigned)
+    write(folder / "issuer", signing_key_document(x.issuer.public_key_der))
+    write(folder / "offer", offer)
+    inputs = [str(folder / "terms"), str(folder / "offer"), "--issuer-key", str(folder / "issuer"),
+              "--issuer-pin", x.issuer.public_key_hash]
+    assert participant.main(["quote", str(folder / "unsigned"), *inputs[1:]]) == 2
+    assert participant.main(["quote", *inputs[:-1], x.billing.public_key_hash]) == 2
+    assert participant.main(["quote", *inputs]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["attempts"] == 1152 and report["stage"] == "discovery"
+    assert all(report[k] == terms[k] for k in ("payer_id", "deposit", "claim", "hard_cap", "head", "issued"))
+    approved = folder / "approval"
+    args = ["consent", *inputs, str(approved), "--wallet", "miner", "--hotkey", "dev",
+            "--approve-sha256", report["quote_sha256"], "--max-micros"]
+    monkeypatch.setattr(bittensor_wallet, "Wallet", lambda **_: pytest.fail("unapproved wallet access"))
+    with monkeypatch.context() as clock:
+        clock.setattr(receipts.time, "time", lambda: terms["expires"])
+        assert participant.main([*args, "1500"]) == 2
+    assert participant.main([*args, "1499"]) == 2
+    assert participant.main([*args[:-2], canonical("other"), "--max-micros", "1500"]) == 2
+    assert not approved.exists()
+    monkeypatch.setattr(bittensor_wallet, "Wallet",
+                        lambda **_: SimpleNamespace(hotkey=Keypair.create_from_uri("//Alice")))
+    assert participant.main([*args, "1500"]) == 0
+    approved_doc = sign_document(x.billing, read(approved), hash_field=receipts.RESERVE_HASH)
+    (folder / "reservation.json").write_text(json.dumps(approved_doc))
+    assert c.begin(x.trust, slate, pool, holdout, lock, records)["stage"] == "discovery"
+
+
+def test_noncanonical_alias_of_same_signer_is_rejected():
+    from leadpoet_canonical.chain_source_v2 import ss58_encode_account_id
+
+    key = Keypair.create_from_uri("//Alice")
+    alias = ss58_encode_account_id(key.public_key, ss58_format=2)
+    protocol = canonical("round")
+    sealed = dict(hotkey=alias, commitment=canonical("alias"))
+    lease = sponsor.reservation(protocol, sealed, canonical("deposit"), 1500)
+    message = sponsor.offer_message(protocol, sealed, lease)
+    offer = dict(lease=lease, sealed=sealed, signature=key.sign(message.encode()).hex())
+    with pytest.raises(ValueError, match="noncanonical"):
+        sponsor.verify_offer(protocol, offer)
+
+
+def test_each_entrant_needs_an_independent_payer(contest):
+    slate, pool, holdout, lock, folder = cohort(contest, "funding", 2)
+    first = read(folder / slate["entries"][0]["adapter"] / "reservation.json")
+    prepay(folder / slate["entries"][1]["adapter"], contest.billing, slate["offers"][1],
+           slate["protocol"], canonical(lock), 192, "discovery", issuer=contest.issuer, payer=first["payer_id"])
+    with pytest.raises(ValueError, match="duplicate funding account"):
+        c.begin(contest.trust, slate, pool, holdout, lock, folder)
+    assert c.status(contest.trust)["stage"] == "ready"
+
+
+def test_shared_blind_archive_can_cover_two_head_bound_grade_manifests(contest):
+    from test_miner_champion_records import original, _resign
+    from tools.miner_training import receipts
+
+    inputs = cohort(contest, "cohort", 2)
+    state = c.begin(contest.trust, *inputs)
+    for i in range(2):
+        plan = c.entrant(state, i)
+        folder = inputs[-1] / plan["finalist"]
+        archive(folder, plan, contest.recorder, contest.billing, contest.reviewer)
+        _resign(folder / "grades.json", contest.reviewer, receipts.GRADES_HASH,
+                evidence=original(folder, b"one archive of all blinded jobs"))
+    assert c.compare(contest.trust, inputs[-1])["reason"] == "tie"
+
+
+
+def test_cancel_must_return_the_whole_remaining_balance(contest):
+    from test_miner_champion_records import _resign, settle
+    from tools.miner_training import receipts
+
+    x = contest
+    head = screen_round(x, "cancel", ["quality"])
+    folder = x.root / "1"
+    stop = sponsor.unsigned(dict(previous=canonical(head), incident=canonical("job aborted")), c.STOP_HASH)
+    signed = sign_document(x.issuer, stop, hash_field=c.STOP_HASH)
+    settle(folder, x.recorder, x.billing, {canonical("interrupted attempt"): 7})
+    bill = folder / "invoice.json"
+    refund = read(bill)["refunded_micros"]
+    _resign(bill, x.billing, receipts.BILL_HASH, refunded_micros=refund - 1)
+    with pytest.raises(ValueError, match="inconsistent bill"):
+        c.cancel(x.trust, signed, folder)
+    assert c.status(x.trust) == head
+    _resign(bill, x.billing, receipts.BILL_HASH, refunded_micros=refund)
+    closed = c.cancel(x.trust, signed, folder)
+    assert closed["champion"] == x.policy["genesis"]
+    with c.ledger(x.trust) as (db, _):
+        offer = json.loads(db.execute("SELECT record FROM champion_events ORDER BY rowid LIMIT 1").fetchone()[0])["offers"][0]
+    summary = c.statement(x.trust, offer, canonical(closed))
+    assert summary["outcome"] == "cancelled"
+    assert summary["balances"][1]["billed_micros"] == 7
+    assert summary["balances"][1]["refunded_micros"] == refund
+
+
+def test_permission_inversion_fails_even_if_balanced(contest):
+    slate, pool, holdout, _, _ = cohort(contest, "swapped")
+    for case in pool.values():
+        case["permitted"] = not case["permitted"]
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match="unbound workflow metadata"):
+            c.request(db, state, contest.trust, slate, pool, holdout)
+
+
+def test_relabeling_a_discovery_input_cannot_move_it_into_confirmation(contest):
+    slate, pool, holdout, _, _ = cohort(contest, "copied")
+    source = next(iter(pool.values()))
+    key = next(k for k, case in holdout.items() if case["permitted"] == source["permitted"])
+    changed = dict(holdout.pop(key), input_sha256=source["input_sha256"])
+    holdout[canonical(changed)] = changed
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match="overlapping confirmation pool"):
+            c.request(db, state, contest.trust, slate, pool, holdout)
+
+
+def test_efficiency_ranks_gains_above_small_sales_noise():
+    def report(name, signals, net, savings):
+        return dict(adapter=name, disposition="independent_review", signals=signals,
+                    worst_net_gain=net, sum_net_gain=4 * net, savings_bps=savings)
+
+    faster = report("fast", ["wall_ms"], 0, 4500)
+    little = report("minor", ["wall_ms"], 1, 2200)
+    sales = report("sales", ["quality"], 4, 0)
+    assert c.results.shortlist("plan", [little, faster])["review"] == "fast"
+    assert c.results.shortlist("plan", [faster, little, sales])["review"] == "sales"
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"stake": 74999.99}, "below_minimum"),
+    ({"permit": False}, "validator_required"),
+    ({"network": "test"}, "wrong chain"),
+])
+def test_validator_must_qualify_for_new_scoring_work(contest, changes, reason):
+    with pytest.raises(ValueError, match=reason):
+        assignment(contest.issuer, "discovery", canonical("lock"), **changes)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"names": ("Eve", "Bob", "Charlie")}, "unregistered miner"),
+    ({"owners": ("Ferdie", "Eve", "Ferdie")}, "own miner"),
+    ({"owners": ("Dave", "Dave", "Ferdie")}, "duplicate miner owner"),
+])
+def test_ineligible_assignment_cannot_draw_or_consume_payment(contest, changes, reason):
+    slate, pool, holdout, lock, records = cohort(contest, "stake", 2)
+    path = records / "assignment.json"
+    original = path.read_bytes()
+    invalid = assignment(contest.issuer, "discovery", canonical(lock), **changes)
+    path.write_text(json.dumps(invalid))
+    with pytest.raises(ValueError, match=reason):
+        c.begin(contest.trust, slate, pool, holdout, lock, records)
+    with c.ledger(contest.trust) as (db, state):
+        assert state["stage"] == "ready"
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+    path.write_bytes(original)
+    assert c.begin(contest.trust, slate, pool, holdout, lock, records)["assignment"]["block"] == 100
+
+
+def test_assignment_rejects_expired_unaccepted_or_wrong_stage_proofs(contest, monkeypatch):
+    from test_miner_champion_records import _resign
+    from tools.miner_training import access
+
+    slate, pool, holdout, lock, records = cohort(contest, "access")
+    path = records / "assignment.json"
+    doc = read(path)
+    args = "discovery", canonical(lock), slate["offers"]
+    with monkeypatch.context() as clock:
+        clock.setattr(access.time, "time", lambda: doc["issued"] + custody.FRESH_SECONDS)
+        with pytest.raises(ValueError, match="stale"):
+            access.verify(doc, contest.trust, *args)
+    with pytest.raises(ValueError, match="wrong assignment"):
+        access.verify(doc, contest.trust, "confirmation", canonical(lock), slate["offers"])
+    with pytest.raises(ValueError, match="wrong assignment"):
+        access.verify(doc, contest.trust, "discovery", canonical("unrelated"), slate["offers"])
+    with pytest.raises(ValueError, match="prior miner conflict"):
+        access.verify(doc, contest.trust, *args, prior_owners={doc["validator"]: "other"})
+    bad = _resign(path, contest.issuer, access.ASSIGNMENT_HASH, acceptance="00" * 64)
+    with pytest.raises(ValueError, match="invalid validator acceptance"):
+        access.verify(bad, contest.trust, *args)

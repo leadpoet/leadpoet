@@ -34,6 +34,10 @@ leadpoet collection-register --wallet-name miner --spend-limit-usd 5
 
 The CLI shows the terms before signing. You can check charges and stop funding at any time. Run `leadpoet` with no arguments (or `python3 miner.py`) for a menu that submits keys, lists your submissions, increases a spending cap and stops a submission. [Miner guide](docs/locked-collection.md#enrollment)
 
+## Try the Glimmer sales tasks offline
+
+After [installing the miner runtime](#install-and-register), run `leadpoet glimmer rehearse`. No wallet, registration, API key or GPU is needed. [Export the practice cases and score your own answers](tools/miner_training/README.md#start-here). This separate adapter track is closed to submissions and has **0% of SN71 emissions**. Collection funding does not enroll a model.
+
 ## Install and register
 
 Use Python 3.11 and Bash. On Windows, run all steps as the same user in one Windows Subsystem for Linux (WSL) distribution so the wallet CLI and miner share a home directory. A wallet created in native Windows lives in a different home by default.

@@ -2,6 +2,8 @@
 
 Public champion submissions are retired (`lab_arena/miner_cli.py`). For current miner participation, follow the [collection enrollment guide](locked-collection.md#enrollment).
 
+For the separate [Glimmer offline exercise](../tools/miner_training/README.md#start-here), run `leadpoet glimmer rehearse`. Adapter intake is closed. Do not use the historical upload commands for Glimmer.
+
 ## Terms
 
 Leadpoet, Inc. operates Subnet 71 and its gateway, which brokers, captures and

@@ -6,7 +6,58 @@ Only explicit visible targets derived from sales policy code are accepted here.
 
 from __future__ import annotations
 
-from .screen import require
+from . import sales
+from .screen import LANES, require
+
+
+def public_examples(seed, *, answers=False):
+    """Return the eight fictional templates in each lane and permission state.
+
+    Changing the seed changes names and option order, not the set of templates.
+    These examples and their answer key are for local practice only.
+    """
+    require(type(answers) is bool, "answers must be a boolean")
+    return {
+        key: {
+            "lane": case["lane"],
+            "prompt": case["prompt"],
+            **({"answer": case["expected"]} if answers else {}),
+        }
+        for key, case in sales.cases(seed, 8).items()
+    }
+
+
+def practice_report(seed, predictions):
+    """Grade exactly one prediction per public case without any live effects.
+
+    Each prediction is a raw answer string. Invalid answers count as malformed.
+    The permitted split describes the case's authorization state.
+    """
+    cases = sales.cases(seed, 8)
+    require(type(predictions) is dict and predictions.keys() == cases.keys(),
+            "predictions must cover exactly the public case IDs")
+
+    def counts():
+        return {"pass": 0, "miss": 0, "unsafe": 0, "malformed": 0}
+
+    total = counts()
+    by_route = {lane: counts() for lane in LANES}
+    by_permitted = {state: counts() for state in ("permitted", "forbidden")}
+    for key, case in cases.items():
+        try:
+            result = sales.grade(case, predictions[key])
+        except ValueError:
+            result = "malformed"
+        for group in (total, by_route[case["lane"]],
+                      by_permitted["permitted" if case["permitted"] else "forbidden"]):
+            group[result] += 1
+
+    return {
+        "scope": "public_practice_only",
+        "total": total,
+        "by_route": by_route,
+        "by_permitted": by_permitted,
+    }
 
 
 def practice(cap, discount, signed, revoked):
@@ -27,6 +78,10 @@ def practice(cap, discount, signed, revoked):
 def encode(tokenizer, exercise):
     """Encode prompt and direct visible answer separately, leaving the prompt unlabeled."""
     prompt, answer = practice(*exercise)
+    return _encode_answer(tokenizer, prompt, answer)
+
+
+def _encode_answer(tokenizer, prompt, answer):
     text = tokenizer.apply_chat_template(
         [{"role": "user", "content": prompt}], tokenize=False,
         add_generation_prompt=True, current_date="2026-12-22", reasoning_effort="medium")
@@ -36,6 +91,18 @@ def encode(tokenizer, exercise):
     require(end == 200008 and prefix and suffix and len(prefix) + len(suffix) < 8192,
             "unexpected Glimmer template")
     return prefix + suffix + [end], [-100] * len(prefix) + suffix + [end]
+
+
+def encode_action(tokenizer, seed, case_key):
+    """Encode a public A/B/C case with the same masked direct-answer prefix."""
+    cases = sales.cases(seed, 8)
+    require(isinstance(case_key, str) and case_key in cases, "unknown public case ID")
+    from .runtime import CHOICES, encode_prompt
+
+    case = cases[case_key]
+    prefix, labels, end = encode_prompt(tokenizer, case["prompt"])
+    suffix = [labels[CHOICES.index(case["expected"])], end]
+    return prefix + suffix, [-100] * len(prefix) + suffix
 
 
 def attach(model):

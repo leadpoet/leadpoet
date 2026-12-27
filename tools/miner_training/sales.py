@@ -11,6 +11,7 @@ import re
 from .screen import LANES, canonical
 
 
+PUBLIC_SEED = "sn71-public-v1"
 MAX_FAMILIES = 128
 _LETTERS = ("A", "B", "C")
 _ANSWER = re.compile(r"\s*([ABC])\s*")

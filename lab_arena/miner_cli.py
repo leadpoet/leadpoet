@@ -41,6 +41,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Fund SN71 sales-workflow collection and inspect your spending.")
     commands = parser.add_subparsers(dest="command", required=True)
     collection_cli.add_commands(commands, _common_arguments)
+    commands.add_parser(
+        "glimmer", help="Practice Glimmer sales actions offline and check a local adapter. Entries closed.",
+    )
     source = commands.add_parser(
         "submit-model",
         aliases=["submit-source"],
@@ -159,6 +162,9 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help")):
         argv = ["interactive", *argv]  # the menu, with any wallet options
+    if argv[0] == "glimmer":
+        from tools.miner_training import participant
+        return participant.main(argv[1:], prog="leadpoet glimmer")
     args = build_parser().parse_args(argv)
     public_gateway = args.api_base_url.strip().lower().rstrip("/") in {PUBLIC_GATEWAY, PUBLIC_GATEWAY + ":443"}
     if public_gateway and args.command in {"submit-model", "submit-source", "retry-credit-failures"}:

@@ -117,7 +117,7 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch, bounded):
         consume(doc, lambda *args: dict(authorized=True, request_hash="wrong", boot="boot"))
 
 
-@pytest.mark.parametrize("failure", [None, "uncertain", "wrong_rate", "duplicate_generation", "first_call"])
+@pytest.mark.parametrize("failure", [None, "uncertain", "wrong_rate", "duplicate_generation", "first_call", "stop"])
 @pytest.mark.parametrize("revised", [False, True])
 def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monkeypatch, failure, revised):
     experiment = spec.load(spec.plan(public_actions=revised)[0])
@@ -150,6 +150,8 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
         broker.record_exchange(f"eval-{index}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
                                200, 25, "gen-" + str(0 if failure == "duplicate_generation" else index), wire, raw,
                                vault_receipt={"signature": f"private-{index}"})
+        if failure == "stop":
+            raise SystemExit(19)
         return response
 
     def usage(adapter):
@@ -160,6 +162,24 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
     monkeypatch.setattr(worker.CollectionBroker, "ranked_evaluation_call", routed)
     monkeypatch.setattr(worker.CollectionBroker, "usage", usage)
     args = (experiment, None, intake, None, objects, None, {}, lambda _: SimpleNamespace(coldkey="owner"), lambda: 1)
+    if failure == "stop":
+        from lab_arena.collection_journal import WorkflowJournal
+
+        with pytest.raises(SystemExit) as stop:
+            worker.execute(*args)
+        assert stop.value.code == 19 and not completed
+        pointer = f"collection/{job['batch_id']}/{job['job_id']}/saved/wire-eval-0.json"
+        assert pointer in objects and len(objects) == 2
+        wire = ranked_campaign.wire_bytes({"model": model, "messages": ["start"]})
+        journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+        doc = journal.read_campaign_exchange("eval-0", sha256(wire).hexdigest())
+        assert doc["request_utf8"].encode() == wire
+        assert doc["body_utf8"] == json.dumps({"action": "verify"})
+        assert doc["vault_receipt"] == {"signature": "private-0"}
+        assert doc["miner_cost_microusd"] == 25 and doc["provider_generation_id"] == "gen-0"
+        with pytest.raises(ValueError):
+            journal.read_campaign_exchange("eval-0", "1" * 64)
+        return
     if failure:
         with pytest.raises(RuntimeError if failure == "first_call" else ValueError):
             worker.execute(*args)
@@ -172,18 +192,22 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
             assert b"provider response must stay private" not in artifact
             assert completed[0][4] == "sha256:" + sha256(artifact).hexdigest()
         if failure == "uncertain":
-            [artifact] = objects.values()
+            [artifact] = [v for k, v in objects.items() if "/ranked-interruption-" in k]
             assert [turn.get("vault_receipt") for turn in json.loads(artifact)["exchanges"]] == [
                 {"signature": "private-0"}, {"signature": "private-1"}
             ]
         return
     assert worker.execute(*args) == 1
-    assert all(b"private-" not in data for data in objects.values())
+    [graded] = [v for k, v in objects.items() if "/ranked-evaluation-" in k]
+    assert len(objects) == 5 and b"private-" not in graded
+    assert sha256(graded).hexdigest() == completed[0][4].removeprefix("sha256:")
+    assert all(b"private-" not in v for k, v in objects.items() if "/wire-eval-" not in k)
     assert len(completed) == 1 and completed[0][2] == "accepted"
     assert completed[0][3]["training_status"] == "evaluation_only"
     report = worker.report_jobs(None, [dict(job, status="accepted", artifact_sha256=completed[0][4])],
                                 objects, public_actions=revised)
     result = report["models"][model]
+    assert "private-" not in json.dumps(report)
     assert report["matched_cases_verified"] == 0
     assert all(delta is None for delta in report["accepted_lead_difference_vs_mini"].values())
     assert (result["accepted_leads"], result["lead_slots_graded"], result["settled_microusd_on_verified"]) == (3, 20, 50)

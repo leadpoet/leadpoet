@@ -94,6 +94,8 @@ def run_worker(monkeypatch, job, failure=None, experiment=EXPERIMENT):
         generation = "gen-0" if failure == "duplicate_generation" else recorded["id"]
         broker.record_exchange(f"eval-{turn}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
                                200, 25, generation, wire, raw, vault_receipt={"signature": f"private-{turn}"})
+        if failure == "stop" and turn == 1:
+            raise KeyboardInterrupt
         if failure == "receipt" and turn == 1:
             raise RuntimeError("receipt unavailable")
         return reply_for(body["model"], turn, content)
@@ -149,7 +151,8 @@ def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, s
     assert completed[0][3] == {"training_status": "evaluation_only", "payment_rule": EXPERIMENT.raw["payment_rule"]}
     assert timeouts == [worker.CALL_TIMEOUT_SECONDS] * 2
     assert worker.CALL_TIMEOUT_SECONDS <= provider_inference.MAX_TIMEOUT_SECONDS
-    [key] = objects
+    [key] = [k for k in objects if "/p-panel-evaluation-" in k]
+    assert len(objects) == 5
     assert key.startswith(f"collection/{EXPERIMENT.batch_id}/{job['job_id']}/p-panel-evaluation-")
     assert b"private-" not in objects[key]
     stored = json.loads(objects[key])
@@ -228,7 +231,7 @@ def test_worker_fails_the_lease_and_keeps_the_paid_exchanges(monkeypatch, failur
     if not evidence:
         assert completed[0][4] is None and not objects
         return
-    [key] = objects
+    [key] = [k for k in objects if "/p-panel-interruption-" in k]
     assert key.startswith(f"collection/{EXPERIMENT.batch_id}/job-0/p-panel-interruption-")
     assert completed[0][4] == "sha256:" + sha256(objects[key]).hexdigest()
     report = worker.report_jobs("root", [dict(job, status="failed", artifact_sha256=completed[0][4])],
@@ -437,9 +440,10 @@ def test_the_printed_summary_never_shows_an_outcome():
     assert summary["arms"][MINI]["status"] == {"failed": 1}
 
 
-@pytest.mark.parametrize("case", ["unpriced", "opaque", "wrong_identity"])
-def test_unpriced_panel_response_keeps_only_verified_private_evidence(monkeypatch, case):
+@pytest.mark.parametrize("case", ["unpriced", "opaque", "wrong_identity", "receipt_outage", "storage_outage"])
+def test_panel_preserves_original_before_billing_without_certifying_failures(monkeypatch, case):
     from lab_arena import broker as provider, collection_vault
+    from lab_arena.collection_journal import WorkflowJournal
     from lab_arena.collection_workflow import read_artifact
 
     job = lease(0)
@@ -454,22 +458,44 @@ def test_unpriced_panel_response_keeps_only_verified_private_evidence(monkeypatc
     monkeypatch.setattr(worker.CollectionBroker, "_reserve_for_call",
                         lambda self, req, p, amount, h, t: ({"status": "reserved"}, t))
     ledger = []
-    monkeypatch.setattr(worker.CollectionBroker, "_record_call",
-                        lambda self, req, scoped, **fields: ledger.append(fields))
+    paid = case in ("receipt_outage", "storage_outage")
+    pointer = f"collection/{job['batch_id']}/{job['job_id']}/saved/wire-eval-0.json"
+    if case == "storage_outage":
+        put = objects.put
+
+        def lose_pointer(key, data):
+            if key == pointer:
+                raise OSError("pointer unavailable")
+            put(key, data)
+
+        monkeypatch.setattr(objects, "put", lose_pointer)
+
+    def record(self, req, scoped, **fields):
+        ledger.append(fields)
+        if case == "receipt_outage":
+            assert pointer in objects
+            raise OSError("lost receipt")
+
+    monkeypatch.setattr(worker.CollectionBroker, "_record_call", record)
     monkeypatch.setattr(worker.CollectionBroker, "usage", lambda _: {
         "settled_microusd": 0, "reserved_or_uncertain_microusd": 25000, "inflight_calls": 0,
     })
     monkeypatch.setattr(collection_vault, "client", lambda: object())
     monkeypatch.setattr(collection_vault, "StandingRequest", lambda *a, **kw: SimpleNamespace(post_started_ms=None))
     sent = {}
+    methods = []
 
     def send(**request):
+        methods.append(request["method"])
         if request["method"] == "GET":
             assert request["url"].startswith("https://openrouter.ai/api/v1/generation?")
             return provider.ProviderResponse(404, {}, b"{}")
         assert request["method"] == "POST"
         reply = reply_for(model, 0, FINAL)
-        reply.pop("usage")
+        if paid:
+            reply["usage"]["cost"] = "0.000025"
+        else:
+            reply.pop("usage")
         revision = "other" if case == "wrong_identity" else REVISIONS[model]
         reply["openrouter_metadata"] = {"endpoints": {"available": [
             {"selected": True, "model": revision, "provider": "provider", "tag": route},
@@ -480,6 +506,25 @@ def test_unpriced_panel_response_keeps_only_verified_private_evidence(monkeypatc
         return provider.ProviderResponse(200, {}, sent["response"])
     monkeypatch.setattr(collection_vault, "VaultTransport", lambda _: SimpleNamespace(send=send))
 
+    if paid:
+        with pytest.raises(OSError if case == "receipt_outage" else collection_broker.CollectionCallError):
+            worker.execute(*args)
+        assert methods == ["POST"] and len(ledger) == len(completed) == 1
+        assert ledger[0]["p_cost"] == 25 and completed[0][2:4] == ("failed", {})
+        journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+        request_hash = sha256(sent["wire"]).hexdigest()
+        if case == "receipt_outage":
+            doc = journal.read_campaign_exchange("eval-0", request_hash)
+            assert doc["body_utf8"].encode() == sent["response"] and doc["miner_cost_microusd"] == 25
+        else:
+            import base64
+
+            assert pointer not in objects
+            doc = journal.read_interrupted_call("eval-0", request_hash)
+            assert not doc["complete"] and base64.b64decode(doc["body_b64"]) == sent["response"]
+        assert doc["response_sha256"] == ledger[0]["p_hash"]
+        assert not any("/p-panel-evaluation-" in key for key in objects)
+        return
     with pytest.raises(collection_broker.CollectionCallError):
         worker.execute(*args)
     assert len(ledger) == 1 and ledger[0]["p_cost"] is None and ledger[0]["p_provider_id"] == "gen-0"
@@ -489,7 +534,6 @@ def test_unpriced_panel_response_keeps_only_verified_private_evidence(monkeypatc
     assert artifact["grade"] is None and not artifact["exchanges"]
     assert artifact["usage"]["reserved_or_uncertain_microusd"] == 25000
     assert not any("/p-panel-evaluation-" in key for key in objects)
-    pointer = f"collection/{job['batch_id']}/{job['job_id']}/saved/wire-eval-0.json"
     if case != "unpriced":
         assert pointer not in objects and all(b"opaque-provider-only" not in value for value in objects.values())
         return
@@ -502,13 +546,87 @@ def test_unpriced_panel_response_keeps_only_verified_private_evidence(monkeypatc
     assert saved["miner_cost_microusd"] is None and saved["provider_generation_id"] == "gen-0"
 
 
+def test_panel_shutdown_before_receipt_retains_only_original_turns(monkeypatch):
+    from lab_arena.collection_journal import WorkflowJournal
+
+    job = lease(0)
+    args, completed, objects, calls = run_worker(monkeypatch, job, failure="stop")
+    with pytest.raises(KeyboardInterrupt):
+        worker.execute(*args)
+    assert not completed and len(calls) == 2 and len(objects) == 4
+    journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+    for index, content in enumerate((LOOKUP, FINAL)):
+        kind = f"wire-eval-{index}"
+        pointer = f"collection/{job['batch_id']}/{job['job_id']}/saved/{kind}.json"
+        doc = json.loads(objects[json.loads(objects[pointer])["key"]])
+        req_hash = sha256(doc["request_utf8"].encode()).hexdigest()
+        assert journal.read_campaign_exchange(f"eval-{index}", req_hash) == doc
+        assert doc["body_utf8"] == json.dumps(reply_for(job["model"], index, content))
+        assert doc["miner_cost_microusd"] == 25
+        assert doc["vault_receipt"] == {"signature": f"private-{index}"}
+
+
+def test_private_campaign_reader_checks_identity_and_hashes_even_with_a_new_pointer(monkeypatch):
+    from lab_arena.collection_journal import WorkflowJournal
+
+    job = lease(0)
+    args, _, objects, _ = run_worker(monkeypatch, job, failure="stop")
+    with pytest.raises(KeyboardInterrupt):
+        worker.execute(*args)
+    journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+    pointer = f"collection/{job['batch_id']}/{job['job_id']}/saved/wire-eval-0.json"
+    original = json.loads(objects[json.loads(objects[pointer])["key"]])
+    for invalid in ("eval-00", "eval-../1", "eval-1/judge", "turn-0", None):
+        with pytest.raises(ValueError, match="request ID"):
+            journal.read_campaign_exchange(invalid, original["request_sha256"])
+    for edit in (dict(request_id="eval-1"), dict(run_id="another-job"), dict(request_utf8="{}"),
+                 dict(body_utf8="{}"), dict(http_status=500), dict(miner_cost_microusd=True),
+                 dict(miner_cost_microusd=-1), dict(provider_generation_id=123)):
+        journal.save("wire-eval-0", {**original, **edit})
+        with pytest.raises(ValueError):
+            journal.read_campaign_exchange("eval-0", original["request_sha256"])
+
+
+@pytest.mark.parametrize("fault", ["object", "pointer", "readback", "lost_reply"])
+def test_corrupt_panel_checkpoint_cannot_be_replayed_or_scored(monkeypatch, fault):
+    job = lease(0)
+    args, completed, objects, calls = run_worker(monkeypatch, job)
+    put, read = objects.put, objects.get_bounded
+    pointer = f"collection/{job['batch_id']}/{job['job_id']}/saved/wire-eval-0.json"
+
+    def save(key, data):
+        if (fault == "object" and "/wire-eval-0-" in key) or (fault == "pointer" and key == pointer):
+            raise OSError("private checkpoint unavailable")
+        put(key, data)
+        if fault == "lost_reply" and key == pointer:
+            raise OSError("lost pointer confirmation")
+
+    monkeypatch.setattr(objects, "put", save)
+    if fault == "readback":
+        monkeypatch.setattr(objects, "get_bounded",
+                            lambda key, limit: b"corrupt" if key == pointer else read(key, limit))
+    with pytest.raises(ValueError if fault == "readback" else OSError):
+        worker.execute(*args)
+    assert len(calls) == len(completed) == 1 and completed[0][2:4] == ("failed", {})
+    assert not any("/p-panel-evaluation-" in key for key in objects)
+    [failure] = [json.loads(data) for key, data in objects.items() if "/p-panel-interruption-" in key]
+    assert not failure["exchanges"] and failure["grade"] is None
+    if fault == "object":
+        assert "unindexed" not in failure
+    else:
+        ref = failure["unindexed"]["wire-eval-0"]
+        assert ref["sha256"] == "sha256:" + sha256(objects[ref["key"]]).hexdigest()
+        assert json.loads(objects[ref["key"]])["vault_receipt"] == {"signature": "private-0"}
+        assert completed[0][4] != ref["sha256"]
+
+
 def test_panel_receipt_failure_keeps_each_signed_turn_private(monkeypatch):
     job = lease(0)
     args, completed, objects, _ = run_worker(monkeypatch, job, failure="receipt")
     with pytest.raises(RuntimeError, match="receipt unavailable"):
         worker.execute(*args)
     assert completed[0][2:4] == ("failed", {})
-    [key] = objects
+    [key] = [k for k in objects if "/p-panel-interruption-" in k]
     assert "/p-panel-interruption-" in key
     artifact = json.loads(objects[key])
     assert artifact["grade"] is None

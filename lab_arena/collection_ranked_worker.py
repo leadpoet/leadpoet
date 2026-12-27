@@ -12,7 +12,7 @@ from lab_arena.collection_ranked_spec import batch_id
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_evaluation_costs import failed_summary
 from lab_arena.collection_experiment import finish_pool_job
-from lab_arena.collection_journal import CampaignExchanges, interrupted_usage
+from lab_arena.collection_journal import CampaignExchanges, WorkflowJournal
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -323,6 +323,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         return 0
     campaign_calls = CampaignExchanges()
     exchanges = campaign_calls.turns
+    journal = None
     grade = None
     ref = None
     adapter = None
@@ -365,14 +366,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         fixture = native.load_case(harness, case["market"], case["seed"], bounded_actions=bounded, strict_schema=strict_schema)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
-        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response, *, vault_receipt=None):
-            if (req != f"eval-{len(exchanges)}" or status != 200 or type(cost) is not int or cost < 0
-                    or not generation or sha256(wire).hexdigest() != req_hash
-                    or sha256(response).hexdigest() != resp_hash):
-                raise ValueError("invalid original ranked exchange")
-            campaign_calls.append(req, req_hash, resp_hash, cost, generation, response, vault_receipt)
-
-        adapter.record_exchange = capture
+        journal = WorkflowJournal(objects, spec.batch_id, job["job_id"])
+        adapter.record_exchange = partial(campaign_calls.record, journal)
         episode_seconds = spec.raw.get("settings", {}).get(
             "seconds_per_campaign", ranked_campaign.SECONDS_PER_EPISODE
         )
@@ -434,12 +429,9 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     except Exception:
         evidence = None
         try:
-            usage = interrupted_usage(adapter)
-            if exchanges or usage:
-                evidence = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-interruption",
-                                          {"slot": job.get("slot"), "grade": grade,
-                                           "exchanges": campaign_calls.interrupted(),
-                                           "usage": usage})
+            failure = campaign_calls.evaluation_interruption(journal, adapter, job.get("slot"), grade)
+            if failure is not None:
+                evidence = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-interruption", failure)
         finally:
             finish_pool_job(intake, database, job, "failed", {}, evidence["sha256"] if evidence else None, epoch)
             if on_settled:

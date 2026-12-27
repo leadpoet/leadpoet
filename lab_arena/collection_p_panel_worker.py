@@ -18,7 +18,7 @@ from lab_arena import p_panel_cases as cases
 from lab_arena import p_panel_rescore as rescore_rules
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import finish_pool_job
-from lab_arena.collection_journal import CampaignExchanges, interrupted_usage
+from lab_arena.collection_journal import CampaignExchanges, WorkflowJournal
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -342,6 +342,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         return 0
     campaign_calls = CampaignExchanges()
     exchanges = campaign_calls.turns
+    journal = None
     grade = None
     ref = None
     adapter = None
@@ -350,29 +351,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         unit, model, protocol, off = _verified_draw(spec, job, owner_lookup)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
-        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response, *, vault_receipt=None):
-            if (req != f"eval-{len(exchanges)}" or status != 200
-                    or (cost is not None and (type(cost) is not int or cost < 0))
-                    or not generation or sha256(wire).hexdigest() != req_hash
-                    or sha256(response).hexdigest() != resp_hash):
-                raise ValueError("invalid original P-panel exchange")
-            if cost is None:
-                from lab_arena.collection_checkpoint import require_private_evidence
-                from lab_arena.collection_worker import _save_recovery_pointer
-
-                # Billing still refuses the turn. Keep its permitted wire evidence outside the priced replay.
-                require_private_evidence({"operation_id": "openrouter.chat", "effective_parameters": json.loads(wire)})
-                require_private_evidence(json.loads(response))
-                _save_recovery_pointer(objects, store_artifact, spec.batch_id, job["job_id"], f"wire-{req}", {
-                    "run_id": job["job_id"], "request_id": req, "request_sha256": req_hash,
-                    "response_sha256": resp_hash, "http_status": status, "miner_cost_microusd": None,
-                    "provider_generation_id": generation, "request_utf8": wire.decode(), "body_utf8": response.decode(),
-                    "vault_receipt": vault_receipt,
-                })
-                return
-            campaign_calls.append(req, req_hash, resp_hash, cost, generation, response, vault_receipt)
-
-        adapter.record_exchange = capture
+        journal = WorkflowJournal(objects, spec.batch_id, job["job_id"])
+        adapter.record_exchange = partial(campaign_calls.record, journal)
 
         broker_ns = 0
 
@@ -407,12 +387,9 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     except Exception:
         evidence = None
         try:
-            usage = interrupted_usage(adapter)
-            if exchanges or usage:
-                evidence = store_artifact(objects, spec.batch_id, job["job_id"], INTERRUPTION_KIND,
-                                          {"slot": job.get("slot"), "grade": grade,
-                                           "exchanges": campaign_calls.interrupted(),
-                                           "usage": usage})
+            failure = campaign_calls.evaluation_interruption(journal, adapter, job.get("slot"), grade)
+            if failure is not None:
+                evidence = store_artifact(objects, spec.batch_id, job["job_id"], INTERRUPTION_KIND, failure)
         finally:
             finish_pool_job(intake, database, job, "failed", {}, evidence["sha256"] if evidence else None, epoch)
             if on_settled:

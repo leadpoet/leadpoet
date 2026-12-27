@@ -22,6 +22,7 @@ BILL_HASH = "glimmer_sales_settlement_hash"
 REFUND_HASH = "glimmer_workflow_refund_hash"
 LINES = ("benchmark_gpu", "verification_gpu", "buyers", "tools", "adjudication")
 JUDGE = "openrouter"
+JUDGE_HASH = "glimmer_sales_judge_manifest_hash"
 MAX_READS = 450 * len(sales1000.SLOTS) * 2
 TERMS = dict(scope=DOMAIN, payer="miner", control="validator", emission_bps=0,
              validator_overhead=["cpu", "storage", "bandwidth"], subsidy_micros=0,
@@ -228,7 +229,15 @@ def _service_calls(directory, line, deposit):
     return refs
 
 
-def verify_bill(grant, statement, directory, trust, batch, judge_cost, references):
+def judge_manifest(grant, batch, archive, judge_cost, rows):
+    """Expected reconciliation. Only the independent reviewer can attest it."""
+    return dict(funding=grant[FUND_HASH], deposit=grant["funding"][JUDGE]["deposit"],
+                batch=batch, archive=archive, billed_micros=judge_cost,
+                calls={key: canonical(row) for key, row in rows.items()},
+                resolved_failures=sorted(key for key, row in rows.items() if row["status"] == "failed"))
+
+
+def verify_bill(grant, statement, directory, trust, batch, judge_cost, rows):
     """Final itemized bill. Missing, uncertain or over-cap lines stay held."""
     fields(statement, "funding batch archive lines " + BILL_HASH + " signature")
     authority(statement, BILL_HASH, trust)
@@ -237,7 +246,7 @@ def verify_bill(grant, statement, directory, trust, batch, judge_cost, reference
     fields(statement["lines"], " ".join(grant["funding"]))
     if batch is None:
         require(statement["archive"] is None and statement["lines"][JUDGE]["status"] == "unused"
-                and not references, "unqueued settlement")
+                and not rows, "unqueued settlement")
     else:
         digest(batch)
         digest(statement["archive"])
@@ -252,9 +261,18 @@ def verify_bill(grant, statement, directory, trust, batch, judge_cost, reference
                 "wrong account or excess charge")
         evidence(directory, line["invoice"])
         if name == JUDGE:
-            # The original judge archive is reconciled call by call in evaluation.exchanges.
             require(billed == judge_cost, "judge invoice mismatch")
-            evidence(directory, line["attempts"])
+            manifest = _json(evidence(directory, line["attempts"]))
+            sponsor.authority(manifest, JUDGE_HASH, {**trust, JUDGE_HASH: trust[sponsor.RETURN_HASH]})
+            expected = judge_manifest(grant, batch, statement["archive"], judge_cost, rows)
+            require(manifest[JUDGE_HASH] == sponsor.unsigned(expected, JUDGE_HASH)[JUDGE_HASH],
+                    "judge attempts or resolved failures disagree")
+            for row in rows.values():
+                if row["status"] != "cancelled":
+                    evidence(directory, row["receipt"])
+                    receipts.append(row["receipt"])
+                if row["generation"] is not None:
+                    receipts.append(invocation_id(JUDGE, row["generation"]))
         else:
             receipts.extend(_service_calls(directory, line, deposit["deposit"]))
         receipts.extend((line["invoice"], line["attempts"]))
@@ -265,12 +283,12 @@ def verify_bill(grant, statement, directory, trust, batch, judge_cost, reference
     return spent, receipts
 
 
-def close(grant, statement, directory, trust, batch, judge_cost, references):
+def close(grant, statement, directory, trust, batch, judge_cost, rows):
     key = grant[FUND_HASH]
-    spent, receipts = verify_bill(grant, statement, directory, trust, batch, judge_cost, references)
+    spent, receipts = verify_bill(grant, statement, directory, trust, batch, judge_cost, rows)
     with journal() as db:
         require(held(db, grant) == batch, "wrong queue")
-        consume(db, key, [*receipts, *references])
+        consume(db, key, receipts)
         db.execute("UPDATE holds SET final=? WHERE id=?", (json.dumps(statement), key))
     total = grant["consent"]["terms"]["total_micros"]
     return dict(**sales1000.HOLD, funding=key, billed_micros=spent,

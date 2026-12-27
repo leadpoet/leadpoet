@@ -42,11 +42,25 @@ def comparison(tmp_path, funded, monkeypatch):
                             billed_micros=1, generation=response["id"], raw=json.dumps(response),
                             receipt=x.original("receipt" + token)))
 
-    def settle(cost=1, status="complete"):
+    def settle(cost=1, status="complete", *, manifest_fault=None):
         archive.write_text("".join(json.dumps(row) + "\n" for row in records))
-        bill = x.statement(key, cost)
+        bill = x.statement(key, cost, rows={r["request"]: r for r in records},
+                           archive=sha256(archive.read_bytes()).hexdigest())
         bill["lines"][funding.JUDGE]["status"] = status
-        bill["archive"] = sha256(archive.read_bytes()).hexdigest()
+        if manifest_fault:
+            line = bill["lines"][funding.JUDGE]
+            original = json.loads((x.directory / line["attempts"]).read_bytes())
+            body = {k: v for k, v in original.items() if k not in (funding.JUDGE_HASH, "signature")}
+            if manifest_fault == "no_resolution":
+                body["resolved_failures"] = []
+            elif manifest_fault == "different_call":
+                body["calls"][records[0]["request"]] = canonical("another call")
+            elif manifest_fault == "archive":
+                body["archive"] = canonical("different archive")
+            signer = x.signer if manifest_fault == "wrong_key" else x.reviewer
+            line["attempts"] = x.original(json.dumps(x.signed(body, funding.JUDGE_HASH, signer)))
+            if manifest_fault == "opaque":
+                line["attempts"] = x.original("no individual proof")
         bill = resign_bill(x, bill)
         result = ev.settle(x.grant, bill, x.directory, x.trust, queue, archive)
         return result, lambda: ev.score(inputs, x.grant, x.policy, bill, archive, x.directory)
@@ -116,6 +130,25 @@ def test_charge_failed_generation_but_never_score_it(comparison):
     assert result["billed_micros"] == 1 + 3 * (len(comparison.grant["funding"]) - 1)
     with pytest.raises(ValueError, match="failed evaluation"):
         score()
+
+
+@pytest.mark.parametrize("raw", ['{"model":"unapproved/reader",',
+                                 '{"usage":{"cost":0.000002,"is_byok":false},', '{"id":"different",'])
+def test_partial_billing_fields_cannot_disappear_on_transport_failure(comparison, raw):
+    a, b = comparison.rows
+    a.update(status="failed", raw=raw, billed_micros=0, generation=None, resolved_micros="0")
+    b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
+    with pytest.raises(ValueError):
+        comparison.settle(cost=0, status="failed", manifest_fault="no_resolution")
+    with funding.journal() as db:
+        assert funding.held(db, comparison.grant) == comparison.key
+
+
+@pytest.mark.parametrize("fault", ["opaque", "archive", "different_call", "wrong_key"])
+def test_judge_attempt_manifest_is_independent_and_exact(comparison, fault):
+    with pytest.raises(ValueError):
+        comparison.settle(manifest_fault=fault)
+    assert comparison.settle()[0]["billed_micros"] > 0
 
 
 def test_shutdown_before_judging_still_accounts_for_gpu(funded):

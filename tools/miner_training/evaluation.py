@@ -88,7 +88,7 @@ def _charge_micros(row, request):
     return actual
 
 
-def exchanges(batch, path, archive_hash, evidence):
+def exchanges(batch, path, archive_hash):
     """Require the original settlement-bound responses, including failed attempts.
 
     A stopped broker accounts for unsent requests explicitly. A timeout without
@@ -96,7 +96,7 @@ def exchanges(batch, path, archive_hash, evidence):
     """
     raw = read_regular_file(path, LIMIT)
     require(sha256(raw).hexdigest() == digest(archive_hash), "changed judge archive")
-    rows, references, cost = {}, [], Decimal(0)
+    rows, cost = {}, Decimal(0)
     for line in raw.splitlines():
         row = _json(line)
         keys = "request endpoint status raw billed_micros generation receipt"
@@ -113,15 +113,8 @@ def exchanges(batch, path, archive_hash, evidence):
         if status == "cancelled":
             require(not billed and not row["raw"] and row["generation"] is None
                     and row["receipt"] is None, "billed unsent request")
-        else:
-            # Independent verifier retains the route, privacy and charge proof,
-            # including affirmative no-charge evidence on a network timeout.
-            funding.evidence(evidence, row["receipt"])
-            references.append(row["receipt"])
         if billed:
             require(row["generation"] is not None, "missing billed generation")
-        if row["generation"] is not None:
-            references.append(funding.invocation_id(funding.JUDGE, row["generation"]))
         actual = 0 if status == "cancelled" else _charge_micros(row, request)
         require(Decimal(actual).to_integral_value(rounding=ROUND_CEILING) == billed, "provider usage mismatch")
         rows[key] = row
@@ -129,23 +122,23 @@ def exchanges(batch, path, archive_hash, evidence):
             ctx.prec = 48
             cost += actual
     require(rows.keys() == batch["requests"].keys(), "incomplete judge receipts")
-    return rows, int(cost.to_integral_value(rounding=ROUND_CEILING)), references
+    return rows, int(cost.to_integral_value(rounding=ROUND_CEILING))
 
 
 def settle(grant, bill, evidence, trust, queue_path=None, archive_path=None):
     """Allow a shutdown before judging, never silently drop an issued batch."""
     require((queue_path is None) == (archive_path is None), "need both queue and archive")
     if queue_path is None:
-        batch_hash, cost, references = None, 0, []
+        batch_hash, cost, rows = None, 0, {}
     else:
         batch = _json(read_regular_file(queue_path, LIMIT))
         batch_hash = canonical(batch)
         with funding.journal() as db:
             require(funding.held(db, grant) == batch_hash, "changed queue")
-        rows, cost, references = exchanges(batch, archive_path, bill["archive"], evidence)
+        rows, cost = exchanges(batch, archive_path, bill["archive"])
         if any(row["status"] != "complete" for row in rows.values()):
             require(bill["lines"][funding.JUDGE]["status"] == "failed", "unfinished judges")
-    return funding.close(grant, bill, evidence, trust, batch_hash, cost, references)
+    return funding.close(grant, bill, evidence, trust, batch_hash, cost, rows)
 
 
 def score(args, grant, policy, bill, archive_path, evidence):
@@ -158,8 +151,8 @@ def score(args, grant, policy, bill, archive_path, evidence):
             and all(line["status"] != "failed" for line in lines.values()), "failed evaluation")
     batch, occurrences = batch_for(*args, grant, policy)
     require(canonical(batch) == row[0], "different judge batch")
-    rows, cost, references = exchanges(batch, archive_path, bill["archive"], evidence)
-    funding.verify_bill(grant, bill, evidence, read(shadow.TRUST), row[0], cost, references)
+    rows, cost = exchanges(batch, archive_path, bill["archive"])
+    funding.verify_bill(grant, bill, evidence, read(shadow.TRUST), row[0], cost, rows)
     votes = [judging.vote(batch["requests"][key], _json(rec["raw"])) for key, rec in rows.items()]
     panel = {slot: [v for v in votes if v["packet"] in tokens] for slot, tokens in occurrences.items()}
     result = sales.replay(*args, panel=panel)

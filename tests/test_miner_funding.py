@@ -38,12 +38,13 @@ def funded(tmp_path, monkeypatch, sample):
         "judge_per_call_micros": 2,
     }
     signer = LocalSigner.generate()
+    reviewer = LocalSigner.generate()
     def pin_key(key):
         return dict(der=key.public_key_der.hex(), hash=key.public_key_hash)
 
     trust = {
         sponsor.LEASE_HASH: pin_key(LocalSigner.generate()),
-        sponsor.RETURN_HASH: pin_key(LocalSigner.generate()),
+        sponsor.RETURN_HASH: pin_key(reviewer),
         f.FUND_HASH: pin_key(signer),
         "sales_slate": pin, "sales_policy": canonical(policy), "sales_clearance": sha256(b"clearance").hexdigest(),
     }
@@ -80,7 +81,7 @@ def funded(tmp_path, monkeypatch, sample):
     grant = grant_for()
     plan = f.sales1000.prepare(slate, pin, slate["offers"][0]["lease"])
 
-    def statement(batch, judge_cost=0, grant=None, key=signer, status="complete"):
+    def statement(batch, judge_cost=0, grant=None, key=signer, status="complete", *, rows=None, archive=None):
         """Sign an itemized synthetic closed bill for the selected grant."""
         selected = initial_grant if grant is None else grant
         lines = {}
@@ -97,22 +98,37 @@ def funded(tmp_path, monkeypatch, sample):
                                invoice=original(f"{selected[f.FUND_HASH]}/{batch}/{name}/invoice"),
                                attempts=original(json.dumps(manifest)),
                                account=deposit["account"], billed_micros=billed, status=status)
-        return signed(dict(funding=selected[f.FUND_HASH], batch=batch, archive=canonical(["archive", batch]),
+        if archive is None and batch is not None:
+            archive = canonical(["archive", batch])
+        if rows is None:
+            rows = judge_rows(batch, judge_cost)
+            original(json.dumps(["receipt", batch], separators=(",", ":")))
+        manifest = f.judge_manifest(selected, batch, archive, judge_cost, rows)
+        lines[f.JUDGE]["attempts"] = original(json.dumps(signed(manifest, f.JUDGE_HASH, reviewer)))
+        return signed(dict(funding=selected[f.FUND_HASH], batch=batch, archive=archive,
                            lines=lines), f.BILL_HASH, key)
 
     initial_grant = grant
     return SimpleNamespace(grant=grant, slate=slate, policy=policy, trust=trust, directory=directory,
                            signer=signer, plan=plan, spool=spool, ledger=ledger, original=original,
-                           signed=signed, grant_for=grant_for, statement=statement)
+                           signed=signed, grant_for=grant_for, statement=statement, reviewer=reviewer)
 
 
 def reserve(x, grant=None):
     return f.reserve(x.grant if grant is None else grant, x.slate, x.policy, x.directory, x.trust)
 
 
-def close(x, bill, batch, grant=None, judge_cost=0, generations=()):
+def judge_rows(batch, cost):
+    if batch is None:
+        return {}
+    key = canonical(["judge", batch])
+    return {key: dict(request=key, raw="synthetic", status="complete", endpoint="first", billed_micros=cost,
+                      receipt=canonical(["receipt", batch]), generation=canonical(["generation", batch]))}
+
+
+def close(x, bill, batch, grant=None, judge_cost=0):
     return f.close(x.grant if grant is None else grant, bill, x.directory, x.trust,
-                   batch, judge_cost, generations)
+                   batch, judge_cost, judge_rows(batch, judge_cost))
 
 
 def resign_grant(x, grant):
@@ -135,8 +151,7 @@ def test_prepaid_comparison_and_final_bill(funded):
     assert not hold["authorized"] and hold["reserved_micros"] == terms["total_micros"]
     batch = canonical("batch")
     f.queue_once(x.grant, batch)
-    result = close(x, x.statement(batch, judge_cost=7), batch, judge_cost=7,
-                   generations=[canonical("generation")])
+    result = close(x, x.statement(batch, judge_cost=7), batch, judge_cost=7)
     assert result["billed_micros"] + result["refunded_micros"] == terms["total_micros"]
     assert result["unused_micros"] == result["refunded_micros"]
     assert not result["authorized"] and result["billed_micros"] == 7 + 3 * (len(x.grant["funding"]) - 1)

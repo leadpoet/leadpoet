@@ -127,8 +127,15 @@ def journal():
                 "untrusted accounting path")
     require(file.is_file() and file.stat().st_nlink == 1, "invalid ledger")
     with closing(sqlite3.connect(file.as_uri() + "?mode=rw", uri=True)) as db, db:
-        db.execute("PRAGMA synchronous=FULL")
-        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                raise
+            # No write has begun. The other issuer may already be advancing
+            # this round, so recheck the ledger before retrying the same request.
+            raise ValueError("ledger busy, recheck status before retrying") from exc
         db.execute("""CREATE TABLE IF NOT EXISTS holds (
             id TEXT PRIMARY KEY, lease TEXT UNIQUE, plan TEXT UNIQUE, grant_json TEXT,
             queue TEXT, final TEXT)""")

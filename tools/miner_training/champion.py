@@ -45,6 +45,8 @@ def ledger(trust):
         db.execute("""CREATE TABLE IF NOT EXISTS champion_events (
             previous TEXT PRIMARY KEY, digest TEXT UNIQUE, record TEXT NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS retired (id TEXT PRIMARY KEY)")
+        db.execute("""CREATE TABLE IF NOT EXISTS champion_registry (
+            identity TEXT PRIMARY KEY, owner TEXT NOT NULL, cumulative INTEGER NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS champion_launches (
             reservation TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, record TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS champion_sources (
@@ -76,6 +78,12 @@ def verify(document, kind, issuer, trust):
 
 
 def request(db, state, trust, slate, pool, holdout, records, mode="workflows", *, assets=None):
+    """Prepare the lock without registering sources or drawing cases."""
+    lock, _ = _lock(db, state, trust, slate, pool, holdout, records, mode, assets)
+    return lock
+
+
+def _lock(db, state, trust, slate, pool, holdout, records, mode, assets):
     """Bind the complete admitted cohort and both task pools before either draw."""
     require(state["stage"] in ("ready", "retained", "replaced", "cancelled"), "round in progress")
     require(mode in ("workflows", "action_probe"), "wrong discovery mode")
@@ -106,10 +114,11 @@ def request(db, state, trust, slate, pool, holdout, records, mode="workflows", *
     review = baseline["pool_review"]
     require(review["mode"] == mode and review["discovery"] == discovery
             and review["confirmation"] == confirmation_pin, "unreviewed pool or mode")
-    draw.check_sources(sources, pool, holdout, retired)
+    registered = db.execute("SELECT identity,owner,cumulative FROM champion_registry")
+    additions = draw.check_sources(sources, pool, holdout, registered)
     return sponsor.unsigned(dict(scope=RULES, previous=canonical(state), slate=canonical(slate),
                                  build=sponsor.build_digest(), mode=mode, discovery=discovery,
-                                 confirmation=confirmation_pin, baseline=baseline), ROUND_HASH)
+                                 confirmation=confirmation_pin, baseline=baseline), ROUND_HASH), additions
 
 
 def identifiers(pool, selected):
@@ -124,14 +133,12 @@ def identifiers(pool, selected):
     return ids
 
 
-def sample(db, pool, pin, count, context, *, sources, stage, workflows=True):
+def sample(db, pool, pin, count, context, *, workflows=True):
     """Take the draw once, after lock. Retire even if a later run is cancelled."""
     seed = canonical([RULES, context, secrets.token_hex(32)])
     used = {r[0] for r in db.execute("SELECT id FROM retired")}
     cases = draw.select(pool, pin, seed, count, used, workflows=workflows)
-    families = {case["family"] for case in cases.values()}
-    exposures = draw.source_ids(sources, stage, families)
-    retired = identifiers(pool, cases) | (exposures - used)
+    retired = identifiers(pool, cases)
     db.executemany("INSERT INTO retired VALUES (?)", ((key,) for key in retired))
     return seed, cases
 
@@ -164,7 +171,7 @@ def begin(trust, slate, pool, holdout, lock, records, *, assets=None):
     verify(lock, ROUND_HASH, sponsor.LEASE_HASH, trust)
     assets = Path(records if assets is None else assets).absolute()
     with ledger(trust) as (db, state):
-        expected = request(db, state, trust, slate, pool, holdout, records, lock["mode"], assets=assets)
+        expected, additions = _lock(db, state, trust, slate, pool, holdout, records, lock["mode"], assets)
         require({k: v for k, v in lock.items() if k != "signature"} == expected, "wrong round lock")
         funding.consume(db, lock[ROUND_HASH], [slate["protocol"], *(o["lease"] for o in slate["offers"])])
         admissions = {
@@ -183,9 +190,10 @@ def begin(trust, slate, pool, holdout, lock, records, *, assets=None):
             for entry, offer in zip(slate["entries"], slate["offers"], strict=True)))
         assigned = access.verify(_json(read_regular_file(records / "assignment.json")), trust, "discovery",
                                  canonical(lock), slate["offers"])
+        db.executemany("INSERT INTO champion_registry VALUES (?,?,?)",
+                       ((key, *binding) for key, binding in additions.items()))
         seed, cases = sample(db, pool, lock["discovery"], sponsor.FAMILIES, lock[ROUND_HASH],
-                             sources=receipts.baseline_originals(records, lock["baseline"]),
-                             stage="discovery", workflows=lock["mode"] == "workflows")
+                             workflows=lock["mode"] == "workflows")
         plan = dict(base=BASE, cases=cases, sealed=[o["sealed"] for o in slate["offers"]],
                     **{key: slate[key] for key in ("parent", "reference", "protocol", "entries")})
         validate_plan(plan, canonical(plan))
@@ -466,11 +474,10 @@ def confirm_draw(trust, pool, folder):
                                state["plan"]["protocol"], "confirmation", count * 6,
                                state["baseline"]["limits"])
         require(grant["payer_id"] == state["payer_id"], "changed funding account")
-        sources = receipts.baseline_originals(folder, state["baseline"])
+        receipts.baseline_originals(folder, state["baseline"])
         assigned = access.verify(_json(read_regular_file(folder / "assignment.json")), trust, "confirmation",
                                  head, [state["offer"]], prior_owners=state["owners"])
-        seed, cases = sample(db, pool, state["pool"], count, head,
-                             sources=sources, stage="confirmation")
+        seed, cases = sample(db, pool, state["pool"], count, head)
         fresh = dict(state["plan"], cases=cases)
         validate_plan(fresh, canonical(fresh))
         return append(db, state, "confirmation", seed=seed, plan=fresh, build=state["build"],

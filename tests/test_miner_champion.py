@@ -375,6 +375,25 @@ def test_cancellation_cannot_buy_another_draw_for_exposed_work(contest):
     assert x.inspections[-1] == x.inspections[-2]
 
 
+def test_busy_ledger_stops_before_draw_and_retries_same_lock(contest, monkeypatch):
+    import sqlite3
+
+    x = contest
+    inputs = cohort(x, "contention")
+    connect = sqlite3.connect
+    with c.ledger(x.trust) as (db, state):
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "timeout": 0}))
+            with pytest.raises(ValueError, match="ledger busy"):
+                c.begin(x.trust, *inputs)
+        assert state["stage"] == "ready"
+        for table in ("used", "retired", "champion_registry", "champion_events"):
+            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    assert c.begin(x.trust, *inputs)["stage"] == "discovery"
+    with pytest.raises(ValueError, match="round in progress"):
+        c.begin(x.trust, *inputs)
+
+
 def test_no_redraw_or_reuse_after_cancellation(contest):
     x = contest
     inputs = cohort(x, "one")
@@ -383,7 +402,7 @@ def test_no_redraw_or_reuse_after_cancellation(contest):
         try:
             return c.begin(x.trust, *inputs)["stage"]
         except ValueError as exc:
-            assert "round in progress" in str(exc)
+            assert "round in progress" in str(exc) or "ledger busy" in str(exc)
             return "blocked"
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -469,7 +488,7 @@ def reviewed_request(x, inputs, sources):
     from test_miner_champion_records import _resign, original
 
     slate, pool, holdout, lock, folder = inputs
-    review = lock["baseline"]["pool_review"].copy()
+    review = dict(lock["baseline"]["pool_review"], confirmation=canonical(holdout))
     if sources is None:
         del review["sources"]
     else:
@@ -511,7 +530,7 @@ def test_lock_requires_disjoint_reviewed_sources(contest, fault, reason):
         reviewed_request(contest, inputs, sources)
     with c.ledger(contest.trust) as (db, state):
         assert state["stage"] == "ready"
-        for table in ("used", "retired"):
+        for table in ("used", "retired", "champion_registry"):
             assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 
@@ -541,6 +560,37 @@ def test_shared_seller_with_independent_events_in_one_split(contest):
     assert request["baseline"]["pool_review"]["sources"] != inputs[3]["baseline"]["pool_review"]["sources"]
 
 
+def test_unexposed_confirmation_stays_available_only_in_its_original_split(contest):
+    from test_miner_champion_records import settle
+
+    x = contest
+    initial = cohort(x, "private")
+    sources = source_map(initial[1], initial[2])
+    state = c.begin(x.trust, *initial)
+    settle(initial[-1] / state["plan"]["entries"][0]["adapter"], x.recorder, x.billing, {})
+    stop = sign_document(x.issuer, sponsor.unsigned(
+        dict(previous=canonical(state), incident=canonical("cancel")), c.STOP_HASH), hash_field=c.STOP_HASH)
+    closed = c.cancel(x.trust, stop, initial[-1])
+    later = cohort(x, "next")
+    fresh = source_map(later[1], later[2])
+    hidden, context = next(iter(sources["confirmation"].items()))
+    target = next(iter(fresh["discovery"]))
+    for field in context:
+        changed = dict(fresh["discovery"][target], **{field: context[field]})
+        with pytest.raises(ValueError, match="previously registered source"):
+            reviewed_request(x, later, {**fresh, "discovery": {**fresh["discovery"], target: changed}})
+    with pytest.raises(ValueError, match="previously registered source"):
+        reviewed_request(x, later, {**fresh, "training": {hidden: context}})
+    # Sealed tasks may return unchanged, including contexts shared by fresh families.
+    same = (later[0], later[1], initial[2], *later[3:])
+    reused = dict(fresh, confirmation=sources["confirmation"])
+    assert reviewed_request(x, same, reused)["previous"] == canonical(closed)
+    changes = dict(context, event=canonical("switched event"))
+    with pytest.raises(ValueError, match="previously registered source"):
+        reviewed_request(x, same, {**reused, "confirmation": {**reused["confirmation"], hidden: changes}})
+    assert c.status(x.trust) == closed
+
+
 def test_cancelled_draw_still_excludes_relabelled_sources(contest, monkeypatch):
     import test_miner_champion_records as records
 
@@ -561,8 +611,12 @@ def test_cancelled_draw_still_excludes_relabelled_sources(contest, monkeypatch):
     stop = sign_document(x.issuer, sponsor.unsigned(
         dict(previous=canonical(state), incident=canonical("stopped")), c.STOP_HASH), hash_field=c.STOP_HASH)
     closed = c.cancel(x.trust, stop, initial[-1])
-    later = cohort(x, "rewritten")
-    sources = source_map(later[1], later[2])
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "source_map", with_training)
+        later = cohort(x, "rewritten")
+    sources = with_training(later[1], later[2])
+    with pytest.raises(ValueError, match="missing non-scoring inventory"):
+        reviewed_request(x, later, dict(sources, training={}))
     for stage, previous, keys in ((1, source, ("event", "decision_group")), (2, source, tuple(source)),
                                   (1, training, tuple(training)), (2, training, tuple(training))):
         fresh = next(iter(later[stage].values()))["family"]
@@ -571,7 +625,7 @@ def test_cancelled_draw_still_excludes_relabelled_sources(contest, monkeypatch):
             modified = dict(sources[split][fresh], **{key: previous[key]})
             altered = dict(sources)
             altered[split] = {**sources[split], fresh: modified}
-            with pytest.raises(ValueError, match="previously exposed source"):
+            with pytest.raises(ValueError, match="previously registered source|shared source"):
                 reviewed_request(x, later, altered)
             assert c.status(x.trust) == closed
     assert reviewed_request(x, later, sources)["previous"] == canonical(closed)
@@ -679,7 +733,9 @@ def test_nominated_finalist_needs_new_prepaid_holdout(contest):
         retired = {row[0] for row in db.execute("SELECT id FROM retired")}
         expected = c.identifiers(pool, pool)
         assert len(expected) == sponsor.FAMILIES * 25 and expected <= retired
-        assert len(retired - expected) == sponsor.FAMILIES * 14
+        assert retired == expected
+        assert db.execute("SELECT COUNT(*) FROM champion_registry").fetchone()[0] == (
+            sponsor.FAMILIES + contest.policy["families"]) * 7
         assert pool.keys() <= retired and holdout.keys().isdisjoint(retired)
     wrong = folder / "wrong"
     prepay(wrong, contest.billing, state["offer"], slate["protocol"], canonical(state),
@@ -995,7 +1051,7 @@ def test_launch_is_single_writer_and_requires_custody_signature(contest):
             c.launch(x.trust, folder, signed)
             return "registered"
         except ValueError as exc:
-            assert "already registered" in str(exc)
+            assert "already registered" in str(exc) or "ledger busy" in str(exc)
             return "blocked"
 
     with ThreadPoolExecutor(max_workers=2) as pool:

@@ -3,7 +3,7 @@
 import math
 from pathlib import Path
 
-from . import custody, replay
+from . import confirmation, custody, replay
 from .adapter import read_regular_file
 from .benchmark import schedule
 from .intake import _json
@@ -127,9 +127,9 @@ def _pass(work, folder, panel, repeat, root, earliest, verifier):
         receipt = canonical([request, response])
         require(receipt == record["receipts"][i], "altered capture")
         receipts.append(receipt)
-        elapsed = response["raw"]["elapsed_ns"]
-        require(type(elapsed) is int and type(response["elapsed_ns"]) is int and
-                0 < elapsed <= response["elapsed_ns"], "invalid timing")
+        # Rank, cap and allocate by the full call measured by the harness.
+        elapsed, inner = response["elapsed_ns"], response["raw"]["elapsed_ns"]
+        require(type(elapsed) is int and type(inner) is int and 0 < inner <= elapsed, "invalid timing")
         answer, tokens = _observation(response["raw"], arm, lane, prompt)
         verifier(prompt, response["raw"]["trace"])
         ids = response["raw"]["trace"]["input_ids"]
@@ -192,7 +192,7 @@ def handoff(ticket, returned):
                 settlement=returned["settlement"])
 
 
-def _candidate(plan, panel, item, work, ticket, returned, spool, verifier):
+def _candidate(plan, panel, item, work, ticket, returned, spool, verifier, *, limits=None):
     require(work == job(plan, panel, item, work["lease"]), "work substituted")
     folder = Path(spool) / work["lease"]["lease"]
     expected = closing(work, folder, returned["settlement"], ticket, verifier)
@@ -205,6 +205,8 @@ def _candidate(plan, panel, item, work, ticket, returned, spool, verifier):
     earliest = work["lease"]["issued"]
     for repeat, root in enumerate(expected["roots"]):
         rows, latency, prefill, earliest = _pass(work, folder, panel, repeat, root, earliest, verifier)
+        if limits is not None:
+            confirmation.check_usage(rows, limits)
         evidence = dict(plan=canonical(plan), adapter=work["models"]["adapter"], rows=rows)
         metrics = _metrics(rows, latency, prefill, returned["settlement"]["billed_micros"])
         if is_practice(panel):
@@ -257,14 +259,18 @@ def standings(bundle, directory, spool, trust, assets, *, admissions=None):
     for item in offers:
         root = Path(directory) / item["lease"]
         work, ticket, returned = read_probe(root, trust)
+        limits = None
         if admissions is not None:
-            check_admission(work, admissions[work["models"]["adapter"]])
+            grant = admissions[work["models"]["adapter"]]
+            check_admission(work, grant)
+            limits = grant["limits"]
+            confirmation.check_limits(limits)
         leases.append(work["lease"])
         for key, known in evidence.items():
             source = returned["settlement"] if key in ("invoice", "teardown") else work["lease"]
             require(source[key] not in known, f"reused {key}")
             known.add(source[key])
-        candidate = _candidate(plan, panel, item, work, ticket, returned, spool, verifier)
+        candidate = _candidate(plan, panel, item, work, ticket, returned, spool, verifier, limits=limits)
         if admissions is not None:
             candidate["handoff"] = handoff(ticket, returned)
         reports.append(candidate)

@@ -160,7 +160,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     write(holdout, fixture_pool(12, "fresh"))
     lock = tmp_path / "lock"
     records = tmp_path / "records"
-    baseline(records, x.reviewer, screen.read(slate))
+    baseline(records, x.reviewer, screen.read(slate), screen.read(discovery), screen.read(holdout))
     operator("lock", slate, discovery, holdout, records, tmp_path / "request")
     signed(tmp_path / "request", lock, x.issuer, c.ROUND_HASH)
 
@@ -176,6 +176,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
         signed(folder / "unsigned", terms, x.issuer, receipts.QUOTE_HASH)
         quote = miner("glimmer", "quote", terms, offer_path, *issuer_flags)
         assert quote["stage"] == stage and quote["attempts"] == 6 * count
+        assert quote["limits"] == screen.read(lock)["baseline"]["limits"]
         approved_quotes.append(quote["quote_sha256"])
         miner("glimmer", "consent", terms, offer_path, folder / "consent", *issuer_flags,
               "--approve-sha256", quote["quote_sha256"], "--max-micros", info["prepaid_micros"],
@@ -207,4 +208,5 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
                      "--key-hash", x.reviewer.public_key_hash)
     assert verified["outcome"] == "champion" and verified["claims"] == ["quality"]
     assert verified["closure"] == screen.canonical(closed)
+    assert verified["limits"] == closed["review"]["result"]["limits"] == screen.read(lock)["baseline"]["limits"]
     assert [line["quote_sha256"] for line in verified["balances"]] == approved_quotes

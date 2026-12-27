@@ -229,7 +229,7 @@ def _prepare_champion_discovery(f, monkeypatch):
         nominated = f.tmp_path / "champion-nomination"
         write(f.assets / "slate", f.slate)
         records = f.tmp_path / "billing"
-        baseline(records, f.custodian, f.slate)
+        baseline(records, f.custodian, f.slate, read(pool), read(confirmation_pool), "action_probe")
         call("lock", f.assets / "slate", pool, confirmation_pool, records, unsigned, "--mode", "action_probe")
         write(signed, sign_document(f.sponsor, read(unsigned), hash_field=champion.ROUND_HASH))
         prepay(records / f.reveal["adapter"], verifier, f.item, f.protocol, canonical(read(signed)),
@@ -275,6 +275,12 @@ def _check_champion_discovery(f, expected, monkeypatch, capsys):
         with pytest.raises(ValueError, match="registered launch"):
             call("nominate", f.bundle, f.directory, f.spool, f.assets, records, nominated)
         release(info.launch)
+        if expected == "independent_review":
+            admissions = read(drawn)["admissions"]
+            admissions[f.reveal["adapter"]]["limits"]["tokens"] = 1
+            with pytest.raises(ValueError, match="workflow limit exceeded"):
+                results.standings(read(f.bundle), f.directory, f.spool, read(shadow.TRUST), f.assets,
+                                  admissions=admissions)
         if expected == "cancelled":
             _cancel_completed_probe(f, info, call)
             return
@@ -379,6 +385,8 @@ def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_control
         assert result["metrics"]["candidate"]["correct"] == 192
         assert result["metrics"]["candidate"]["input_tokens"] == 192
         assert result["metrics"]["candidate"]["output_tokens"] == 128
+        # The signed call took 10,000 ns even though the inner timer reports 9,000 ns.
+        assert result["metrics"]["candidate"]["p50_ms"] == .010
         assert result["metrics"]["candidate"]["miner_micros_per_correct"] == pytest.approx(150 / 192)
     _check_champion_discovery(f, expected, monkeypatch, capsys)
     changed = f.spool / f.lease_id / "0" / "6.response"

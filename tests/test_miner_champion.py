@@ -57,7 +57,7 @@ def cohort(x, name, size=1):
     pool = fixture_pool(sponsor.FAMILIES, name + "-discovery")
     holdout = fixture_pool(x.policy["families"], name + "-confirmation")
     folder = x.root / name
-    baseline(folder, x.reviewer, slate)
+    baseline(folder, x.reviewer, slate, pool, holdout)
     with c.ledger(x.trust) as (db, state):
         request = c.request(db, state, x.trust, slate, pool, holdout, folder)
     lock = sign_document(x.issuer, request, hash_field=c.ROUND_HASH)
@@ -220,7 +220,8 @@ def test_bad_or_stale_review_keeps_signed_round_open(contest):
     assert c.status(x.trust) == state
 
 
-@pytest.mark.parametrize("fault", ["unreviewed", "other_base", "other_settings", "other_protocol", "changed_report"])
+@pytest.mark.parametrize("fault", ["unreviewed", "other_base", "other_settings", "other_protocol",
+                                   "other_limits", "changed_report"])
 def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
     from test_miner_champion_records import _resign
     from tools.miner_training import receipts
@@ -233,6 +234,7 @@ def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
     else:
         signer = contest.issuer if fault == "unreviewed" else contest.reviewer
         changes = dict(unreviewed={}, other_base=dict(base="unmeasured"),
+                       other_limits=dict(limits=dict(tokens=126, wall_ms=125)),
                        other_settings=dict(settings={lane: canonical(lane) for lane in ("decision", "chat", "auto")}),
                        other_protocol=dict(protocol=canonical("old")))[fault]
         _resign(path, signer, receipts.BASELINE_HASH, **changes)
@@ -244,10 +246,47 @@ def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
         assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
 
 
-def test_confirmation_needs_the_original_baseline_report(contest):
+@pytest.mark.parametrize("stage", ["discovery", "confirmation"])
+def test_issuer_cannot_lock_a_different_valid_pool_after_independent_review(contest, stage):
+    slate, pool, holdout, _, records = cohort(contest, "reviewed")
+    if stage == "discovery":
+        pool = fixture_pool(sponsor.FAMILIES, "other discovery")
+    else:
+        holdout = fixture_pool(contest.policy["families"], "other confirmation")
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match="unreviewed pool"):
+            c.request(db, state, contest.trust, slate, pool, holdout, records)
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("fault", ["mode", "calibration", "report"])
+def test_pool_review_needs_matching_scope_and_separate_original(contest, fault):
+    from test_miner_champion_records import _resign
+    from tools.miner_training import receipts
+
+    slate, pool, holdout, lock, folder = cohort(contest, "source")
+    review = lock["baseline"]["pool_review"].copy()
+    if fault == "report":
+        (folder / "evidence" / review["evidence"]).write_bytes(b"other source review")
+    else:
+        if fault == "mode":
+            review["mode"] = "action_probe"
+        else:
+            review["evidence"] = lock["baseline"]["evidence"]
+        _resign(folder / "baseline.json", contest.reviewer, receipts.BASELINE_HASH, pool_review=review)
+    reason = {"mode": "unreviewed pool", "calibration": "separate pool review", "report": "original"}[fault]
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match=reason):
+            c.request(db, state, contest.trust, slate, pool, holdout, folder)
+
+
+@pytest.mark.parametrize("kind", ["calibration", "pool_review"])
+def test_confirmation_needs_the_original_baseline_report(contest, kind):
     state = screen_round(contest, "original", ["quality"])
     folder, review = closing_request(contest, state, "quality")
-    (folder / "evidence" / state["baseline"]["evidence"]).write_bytes(b"changed")
+    report = state["baseline"] if kind == "calibration" else state["baseline"]["pool_review"]
+    (folder / "evidence" / report["evidence"]).write_bytes(b"changed")
     with pytest.raises(ValueError, match="original"):
         c.finish(contest.trust, folder, review)
     assert c.status(contest.trust) == state
@@ -726,3 +765,35 @@ def test_sales_gains_lead_efficiency_signals_on_equal_minimum():
         assert c.results.shortlist("plan", entries)["review"] == "sales"
         assert c.results.shortlist("plan", [*entries, balanced])["review"] == "balanced"
     assert c.results.shortlist("plan", [first, dict(first, adapter="equal")])["review"] is None
+
+
+def test_wrong_signed_job_limits_never_retire_the_draw(contest):
+    x = contest
+    inputs = cohort(x, "limits")
+    slate, _, _, lock, root = inputs
+    folder = root / slate["entries"][0]["adapter"]
+    prepay(folder, x.billing, slate["offers"][0], slate["protocol"], canonical(lock),
+           192, "discovery", issuer=x.issuer, limits=dict(tokens=126, wall_ms=125))
+    with pytest.raises(ValueError, match="wrong funding scope"):
+        c.begin(x.trust, *inputs)
+    with c.ledger(x.trust) as (db, state):
+        assert state["stage"] == "ready"
+        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
+
+
+def test_custodian_cannot_change_the_approved_limits_at_launch(contest):
+    x = contest
+    state = screen_round(x, "launch-limits", ["quality"])
+    folder = x.root / str(state["round"])
+    observation = access.launch(fixture_chain(), state["assignment"])
+    request = c.launch_request(x.trust, folder, observation)
+    assert request["limits"] == state["baseline"]["limits"]
+    body = {k: v for k, v in request.items() if k != c.LAUNCH_HASH}
+    body["limits"]["wall_ms"] += 1
+    changed = sign_document(x.recorder, sponsor.unsigned(body, c.LAUNCH_HASH), hash_field=c.LAUNCH_HASH)
+    with pytest.raises(ValueError, match="wrong launch scope"):
+        c.launch(x.trust, folder, changed)
+    with c.ledger(x.trust) as (db, live):
+        assert live == state
+        assert c.registered_launch(db, x.trust, state["reservation"]) is None

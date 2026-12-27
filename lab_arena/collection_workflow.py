@@ -866,7 +866,8 @@ def export_row(row, assessment, mode):
     )
 
 
-def store_artifact(objects, batch_id, run_id, kind, value):
+def store_artifact(objects, batch_id, run_id, kind, value, *, verify_only=False):
+    """Read back the exact bytes. After an uncertain write, verify without a second PUT."""
     if not all(
         re.fullmatch(r"[A-Za-z0-9_-]{1,128}", s) for s in [batch_id, run_id, kind]
     ):
@@ -874,7 +875,8 @@ def store_artifact(objects, batch_id, run_id, kind, value):
     data = _encode(value).encode()
     identity = hashlib.sha256(data).hexdigest()
     key = f"collection/{batch_id}/{run_id}/{kind}-{identity}.json"
-    objects.put(key, data)
+    if not verify_only:
+        objects.put(key, data)
     if objects.get_bounded(key, len(data)) != data:
         raise RuntimeError("stored collection artifact did not verify")
     return {"key": key, "sha256": "sha256:" + identity}

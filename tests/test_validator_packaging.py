@@ -70,6 +70,8 @@ def distributions(tmp_path_factory):
 @pytest.mark.parametrize("origin", ["source", "sdist"])
 def test_wheel_dependencies_match_requirements(distributions, origin):
     with zipfile.ZipFile(distributions[origin]) as archive:
+        guide = "tools/miner_training/README.md"
+        assert archive.read(guide) == (ROOT / guide).read_bytes()
         for name in ("__init__.py", "admission.py", "transport.py"):
             assert "arena_reviewer_runtime/" + name in archive.namelist()
         metadata_path = next(n for n in archive.namelist() if n.endswith("/METADATA"))

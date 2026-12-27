@@ -17,6 +17,7 @@ class _CloudFormationLoader(yaml.SafeLoader):
     pass
 
 
+_CloudFormationLoader.add_constructor("!Ref", lambda loader, node: {"Ref": loader.construct_scalar(node)})
 _CloudFormationLoader.add_multi_constructor("!", lambda loader, tag, node: None)
 
 
@@ -38,18 +39,27 @@ def test_no_template_opens_ssh_or_postgres_to_the_internet(path):
     for rule in _ingress_rules(_load(path)):
         source = rule.get("CidrIp") or rule.get("CidrIpv6")
         low, high = rule.get("FromPort"), rule.get("ToPort")
-        if source not in PUBLIC:
+        if not isinstance(source, str) or source not in PUBLIC:
             continue
         if not isinstance(low, int) or not isinstance(high, int):
             pytest.fail(f"{path.name}: public ingress without fixed ports")
         assert not any(low <= port <= high for port in ADMIN_PORTS), f"{path.name}: {rule}"
 
 
-def test_production_database_is_retained_and_deletion_protected():
+def test_production_database_is_private_encrypted_and_recoverable():
     template = _load(ROOT / "deploy" / "aws" / "subnet-database-foundation.yml")
     databases = [r for r in template["Resources"].values() if r.get("Type") == "AWS::RDS::DBInstance"]
     assert databases
     for database in databases:
         assert database.get("DeletionPolicy") == "Retain"
         assert database.get("UpdateReplacePolicy") == "Retain"
-        assert database["Properties"].get("DeletionProtection") is True
+        props = database["Properties"]
+        assert props["DeletionProtection"] is True
+        assert props["PubliclyAccessible"] is False
+        assert props["StorageEncrypted"] is True
+        assert props["ManageMasterUserPassword"] is True
+        assert "MasterUserPassword" not in props
+        assert props["BackupRetentionPeriod"] >= 14
+        group = template["Resources"][props["DBParameterGroupName"]["Ref"]]
+        assert group["Type"] == "AWS::RDS::DBParameterGroup"
+        assert str(group["Properties"]["Parameters"]["rds.force_ssl"]) == "1"

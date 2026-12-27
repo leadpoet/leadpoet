@@ -1,6 +1,7 @@
 # Open Source Agent Competition operator guide
 
 This guide keeps the operator procedures and traps that code cannot show.
+For agent workflow regressions, use [offline replays](../tools/agent_eval/README.md).
 Round mechanics are owned by `lab_arena/service.py`, `lab_arena/contracts.py`
 and `lab_arena/wiring.py`.
 
@@ -19,7 +20,8 @@ consent covers source disclosure.
 
 Migration `365-lab-arena-trajectories.sql` adds one private table,
 `lab_arena_trajectory_events`. Use the existing private gateway database
-access for operator reads. These events are diagnostics, not scoring evidence
+access for operator reads. See [telemetry and redaction](../TELEMETRY.md).
+These events are diagnostics, not scoring evidence
 or validator attestations.
 
 ## Capture summary reader
@@ -47,7 +49,7 @@ profiles and method/path override headers return 403. Explicit `public` profiles
 are allowed. Both the normalized URI and original request target must match.
 This is an HTTP boundary, not a claim of database-level one-function isolation.
 The backend must remain loopback-only and its internal role JWT must remain
-private (`deploy/aws/subnet-api/README.md`).
+private ([subnet API access](../deploy/aws/subnet-api/README.md)).
 
 To add a reader, apply the exact committed migration through the owner path,
 deploy the renderer's exact POST allowlist with it, and read back the

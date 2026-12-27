@@ -10,6 +10,8 @@ Behaviour is owned by `lab_arena/tool_market/` and `gateway/api/tool_market.py`,
 
 ## For miners
 
+[Terms for miners and buyers](tool-market-terms.md)
+
 - **List a key.** Seal a vendor key to the vault on your own machine
   (`python -m lead_order_vault.cli seal`) and send the envelope to
   `POST /tool-market/keys`, signed with your hotkey. Leadpoet stores only the

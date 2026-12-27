@@ -418,6 +418,13 @@ def confirmed_limit(entry):
     return limit
 
 
+def _unconfirmed_grant(registration_id, mode):
+    return (
+        f"Grant change unconfirmed for {registration_id}. Run `leadpoet collection-statement --mode {mode}` "
+        "with the same wallet, hotkey and gateway before retrying."
+    )
+
+
 def send_increase(base, keypair, entry, added, session, *, attempts=3):
     """Sign one raise of this grant's limit and send it, resending the same signature if the reply is lost.
 
@@ -434,6 +441,16 @@ def send_increase(base, keypair, entry, added, session, *, attempts=3):
     if current + added > MAX_LIMIT_MICROUSD:
         raise MinerSubmissionError("collection_cap_maximum")
     signed = _signed_request(scope=SCOPE["increase"], round_id=scope_id("live"), body=body, keypair=keypair, now=time.time)
+    try:
+        return _post_increase(base, session, signed, attempts)
+    except KeyboardInterrupt:
+        # Even during backoff, a previous delivery may have succeeded.
+        print(_unconfirmed_grant(body["registration_id"], "live"), file=sys.stderr)
+        raise
+
+
+def _post_increase(base, session, signed, attempts):
+    body = signed["body"]
     uncertain = False  # an earlier attempt may have been applied without a reply
     for attempt in range(attempts):
         try:
@@ -450,12 +467,12 @@ def send_increase(base, keypair, entry, added, session, *, attempts=3):
             continue
         try:
             reply = response.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             reply = None
         if 200 <= response.status_code < 300:
             if (isinstance(reply, dict) and reply.get("status") == "increased"
-                    and reply.get("registration_id") == entry["registration_id"]
-                    and reply.get("spend_limit_microusd") == current + added):
+                    and reply.get("registration_id") == body["registration_id"]
+                    and reply.get("spend_limit_microusd") == body["new_spend_limit_microusd"]):
                 return reply
             raise MinerSubmissionError("collection_cap_increase_unconfirmed")
         code = reply.get("code") if isinstance(reply, dict) else None
@@ -864,10 +881,15 @@ def run(args, wallet, *, session=requests, report=None):
         else:
             print(json.dumps(result, sort_keys=True))
         return 0
+    except KeyboardInterrupt:
+        if pending_grant:
+            print(_unconfirmed_grant(pending_grant, args.mode), file=sys.stderr)
+        raise
     except (
         requests.RequestException,
         EOFError,
         ValueError,
+        RecursionError,
         KeyError,
         TypeError,
         MinerSubmissionError,
@@ -876,7 +898,7 @@ def run(args, wallet, *, session=requests, report=None):
             (
                 _ERROR_GUIDANCE.get(exc.code, "Collection request failed.")
                 if isinstance(exc, MinerSubmissionError)
-                else f"Grant change unconfirmed for {pending_grant}. Check collection-statement before retrying."
+                else _unconfirmed_grant(pending_grant, args.mode)
                 if pending_grant
                 else "Collection request failed."
             ),

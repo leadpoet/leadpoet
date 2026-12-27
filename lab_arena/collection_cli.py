@@ -42,6 +42,10 @@ from lab_arena.miner_submit import (
 
 # Only display local guidance. Intake failures may contain echoed credentials.
 _ERROR_GUIDANCE = {
+    "arena_url_invalid": "Check --api-base-url. Use the gateway address without credentials, a query or a fragment.",
+    "arena_url_must_use_https": "Use HTTPS for --api-base-url unless the gateway runs on your own computer.",
+    "credential_prompt_unavailable": "Use a terminal that can hide your provider keys as you type.",
+    "wallet_signing_failed": "Could not sign the request. Check your wallet and hotkey.",
     "collection_hotkey_unavailable": "Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.",
     "collection_vault_unavailable": "The attested standing vault could not be verified. No plaintext fallback was sent.",
     "collection_receipts_unverified": "The attested vault could not be verified, so no receipt was checked. Try again later.",
@@ -57,6 +61,10 @@ _ERROR_GUIDANCE = {
     "collection_prices_unavailable": "Paid enrollment needs a published fixed price. Check collection-terms.",
     "collection_comparison_prices_unavailable": "The gateway has no usable fixed-price offer. Check collection-terms.",
     "collection_offer_changed": "The paid offer changed. Read collection-terms before signing.",
+    "collection_terms_unavailable": "Could not verify the enrollment terms. Try collection-terms before registering.",
+    "collection_correction_terms_unavailable": "Could not verify correction terms. Check collection-terms --task-scope synthetic_corrections.",
+    "collection_slot_opt_in_unavailable": "The gateway did not confirm the daily slot option. Check collection-terms.",
+    "daily_cap_invalid": "Enter a positive spending limit of at most $10,000 with up to six decimal places.",
     "collection_terms_changed": "Your mode or terms do not match the gateway. Check collection-terms.",
     "review_collection_terms_and_supply_published_accept_flags": "Read collection-terms and supply --accept-terms and, for a paid offer, --accept-offer.",
     "collection_enrollment_cancelled": "Enrollment cancelled.",
@@ -64,6 +72,7 @@ _ERROR_GUIDANCE = {
     "collection_ineligible_hotkey": "This hotkey is ineligible for collection.",
     "revoke_current_registration_first": "Pass --replace-active to replace your active grant, or use collection-statement to find your active registration, then collection-revoke to change it.",
     "openrouter_api_key_invalid": "Check the dedicated OpenRouter runtime key.",
+    "openrouter_funding_credentials_required": "Provide both the OpenRouter runtime key and a read-only management key.",
     "openrouter_api_key_no_credit": "Check your runtime key's available credit and spending limit.",
     "openrouter_management_key_invalid": "Use a read-only management key from the same OpenRouter workspace as your runtime key.",
     "collection_attested_research_credentials_required": "Live research requires the configured Phala vault and both sealed provider keys.",
@@ -78,6 +87,7 @@ _ERROR_GUIDANCE = {
     "collection_cap_increase_unavailable": "This submission was signed under earlier terms, so its limit can't be raised. Stop it, then submit the key again.",
     "collection_cap_increase_owner_changed": "This hotkey's owner changed, so the limit can't be raised. Stop the submission, then submit the key again.",
     "collection_cap_increase_unconfirmed": "The increase could not be confirmed. Check your submissions before trying again.",
+    "collection_request_failed": "The request failed. Check your submissions before trying again.",
     "collection_cap_unavailable": "Cap unavailable. Check your statement before increasing it. You can still stop this submission.",
     "collection_cap_increase_invalid": "Enter a dollar amount, like $50.",
     "collection_statement_unavailable": "Couldn't load your submissions. Try again in a moment.",
@@ -449,15 +459,21 @@ def send_increase(base, keypair, entry, added, session, *, attempts=3):
                 return reply
             raise MinerSubmissionError("collection_cap_increase_unconfirmed")
         code = reply.get("code") if isinstance(reply, dict) else None
-        if uncertain or not isinstance(code, str):
+        if uncertain or not isinstance(code, str) or code not in _ERROR_GUIDANCE:
             # Only a refusal of the first delivery proves nothing was applied.
             raise MinerSubmissionError("collection_cap_increase_unconfirmed" if uncertain else "collection_request_failed")
         raise MinerSubmissionError(code)
     raise MinerSubmissionError("collection_cap_increase_unconfirmed")
 
 
+def _has_terminal():
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
 def _increase(args, wallet, base, session):
     added = increase_amount(args.increase_usd)
+    if not args.yes and not _has_terminal():
+        raise MinerSubmissionError("collection_cap_increase_cancelled")
     keypair = _signing_key(args, wallet)
     response = read_statement(base, keypair, "live", session)
     if not 200 <= response.status_code < 300:
@@ -472,8 +488,6 @@ def _increase(args, wallet, base, session):
         raise MinerSubmissionError("collection_cap_maximum")
     print(f"Spending limit: {dollars(current)} -> {dollars(new_limit)}", file=sys.stderr)
     if not args.yes:
-        if not sys.stdin.isatty():
-            raise MinerSubmissionError("collection_cap_increase_cancelled")
         if input("Confirm the increase? (y/n): ").strip().lower() not in ("y", "yes"):
             raise MinerSubmissionError("collection_cap_increase_cancelled")
     result = send_increase(base, keypair, entry, added, session)
@@ -482,12 +496,19 @@ def _increase(args, wallet, base, session):
     return 0
 
 
-def _report_http_failure(response):
+def _report_http_failure(response, *, standing_scope=None):
     try:
         denial = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         denial = None
     code = denial.get("code") if isinstance(denial, dict) else None
+    if standing_scope in STANDING_POOL_SCOPES:
+        target = "live research" if standing_scope == LIVE_RESEARCH_POOL_SCOPE else "the sales sandbox"
+        if response.status_code == 404 and code == "collection_inactive":
+            print(f"Standing enrollment for {target} is closed.", file=sys.stderr)
+        else:
+            print(f"Could not verify standing enrollment for {target} (HTTP {response.status_code}).", file=sys.stderr)
+        return 2
     guidance = _ERROR_GUIDANCE.get(code, "") if isinstance(code, str) else ""
     print(f"Collection request failed (HTTP {response.status_code}). {guidance}".rstrip(), file=sys.stderr)
     return 2
@@ -559,10 +580,23 @@ def run(args, wallet, *, session=requests, report=None):
                     raise MinerSubmissionError("collection_offer_changed")
                 url += "?offer_id=" + selected
             response = session.get(url, timeout=30, allow_redirects=False)
+            if response.status_code != 200:
+                if action == "terms" or task_scope in STANDING_POOL_SCOPES:
+                    return _report_http_failure(response, standing_scope=task_scope)
+                raise MinerSubmissionError("collection_correction_terms_unavailable" if task_scope == CORRECTION_SCOPE else "collection_terms_unavailable")
+            published = response.json()
+            if not isinstance(published, dict):
+                raise MinerSubmissionError("collection_terms_changed")
+            # Reading a future agreement is allowed. Signing still requires
+            # the locally accepted text, rate and provider checks below.
+            if task_scope in STANDING_POOL_SCOPES:
+                agreement = published.get("terms")
+                if (published.get("mode") != "live" or args.mode not in (None, "live")
+                        or published.get("task_scope") != task_scope
+                        or not isinstance(agreement, str) or not agreement
+                        or published.get("terms_sha256") != contracts.hash_bytes(agreement.encode())):
+                    raise MinerSubmissionError("collection_terms_changed")
             if action == "register":
-                if response.status_code != 200:
-                    raise MinerSubmissionError("collection_correction_terms_unavailable" if task_scope == CORRECTION_SCOPE else "collection_terms_unavailable")
-                published = response.json()
                 if getattr(args, "max_slots_per_day", None) is not None and published.get(
                     "max_selectable_slots_per_utc_day"
                 ) != MAX_DAILY_SLOTS:
@@ -615,7 +649,7 @@ def run(args, wallet, *, session=requests, report=None):
                 if accepted is not None and accepted != expected:
                     raise MinerSubmissionError("collection_terms_changed")
                 if accepted is None or (offer_id and not getattr(args, "accept_offer", None)):
-                    if not sys.stdin.isatty():
+                    if not _has_terminal():
                         raise MinerSubmissionError("review_collection_terms_and_supply_published_accept_flags")
                     print(text, file=sys.stderr)
                     if standing:
@@ -623,6 +657,7 @@ def run(args, wallet, *, session=requests, report=None):
                         print(f"\nTotal spending limit: {dollars(cap)}."
                               + ("" if priority is None and not replace_active else f" Priority: {shown_priority}."),
                               file=sys.stderr)
+                        print("We cannot predict whether or when this key will receive work.", file=sys.stderr)
                     if input("Sign this enrollment and spending cap? Type yes to continue: ").strip().lower() != "yes":
                         raise MinerSubmissionError("collection_enrollment_cancelled")
                 deployment = None
@@ -659,7 +694,7 @@ def run(args, wallet, *, session=requests, report=None):
                 # After consent and vault verification, check the signer before
                 # requesting terminal credentials. Unattended jobs still reject
                 # missing configuration before opening the wallet.
-                interactive = sys.stdin is not None and sys.stdin.isatty()
+                interactive = _has_terminal()
                 if interactive:
                     keypair = _signing_key(args, wallet)
                 creds = {}
@@ -808,7 +843,7 @@ def run(args, wallet, *, session=requests, report=None):
             raise ValueError("unconfirmed grant change")
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
-        result = response.json()
+        result = published if action == "terms" else response.json()
         if action == "terms" and funded:
             offers = {f"{rate / 10000:.2f}": offer for rate, offer in research_offers.items()}
             if (offers.get(result.get("reward_multiplier")) != (result.get("terms"), result.get("terms_sha256"))
@@ -839,7 +874,7 @@ def run(args, wallet, *, session=requests, report=None):
     ) as exc:
         print(
             (
-                _ERROR_GUIDANCE.get(exc.code, exc.code)
+                _ERROR_GUIDANCE.get(exc.code, "Collection request failed.")
                 if isinstance(exc, MinerSubmissionError)
                 else f"Grant change unconfirmed for {pending_grant}. Check collection-statement before retrying."
                 if pending_grant

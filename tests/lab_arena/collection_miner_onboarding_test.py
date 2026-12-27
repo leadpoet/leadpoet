@@ -28,6 +28,79 @@ def test_wallet_read_error_reports_how_to_select_the_wallet(capsys, tmp_path):
     assert "--wallet-name" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(("action", "extra", "scope", "label"), [
+    ("register", ["--spend-limit-usd", "1"], "sales_sandbox", "sales sandbox"),
+    ("terms", ["--task-scope", "sales_sandbox"], "sales_sandbox", "sales sandbox"),
+    ("register", ["--spend-limit-usd", "1", "--task-scope", "live_gtm_research",
+                  "--fund-provider", "deepline"], "live_gtm_research", "live research"),
+])
+@pytest.mark.parametrize(("status", "code", "closed"), [
+    (404, "collection_inactive", True),
+    (404, "private-gateway-diagnostic", False),
+    (503, "collection_inactive", False),
+])
+def test_terms_distinguish_closed_standing_scope_from_failed_read(
+    action, extra, scope, label, status, code, closed, capsys
+):
+    args = miner_cli.build_parser().parse_args(["collection-" + action, *extra])
+    urls = []
+
+    def terms(url, **kwargs):
+        urls.append(url)
+        return SimpleNamespace(status_code=status, json=lambda: {
+            "code": code, "detail": "private-gateway-diagnostic",
+        })
+
+    session = SimpleNamespace(get=terms, post=lambda *a, **kw: pytest.fail("submitted a key"))
+    assert collection_cli.run(args, lambda _: pytest.fail("opened the wallet"), session=session) == 2
+    assert len(urls) == 1 and "terms?task_scope=" + scope in urls[0]
+    output = capsys.readouterr()
+    assert not output.out and "private-gateway-diagnostic" not in output.err
+    assert label in output.err and ("closed" in output.err) is closed
+    if not closed:
+        assert "Could not verify" in output.err and f"HTTP {status}" in output.err
+
+
+@pytest.mark.parametrize("command", [
+    ["collection-terms", "--task-scope", intake.POOL_SCOPE],
+    ["collection-register", "--spend-limit-usd", "1"],
+])
+@pytest.mark.parametrize("wrong", [
+    {"task_scope": intake.TASK_SCOPE}, {"mode": "pilot"}, ["unexpected"],
+    {"terms": "a different agreement"}, {"terms_sha256": None},
+])
+def test_standing_terms_cannot_report_an_offer_for_a_different_scope(command, wrong, capsys):
+    reply = intake.terms("live", intake.POOL_SCOPE, reward_rate_bps=13000)
+    reply = {**reply, **wrong} if isinstance(wrong, dict) else wrong
+    args = miner_cli.build_parser().parse_args(command)
+    session = SimpleNamespace(get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: reply))
+    assert collection_cli.run(args, lambda _: pytest.fail("opened the wallet"), session=session) == 2
+    output = capsys.readouterr()
+    assert not output.out and "do not match" in output.err
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_standing_consent_explains_work_availability_before_signing(terminal, monkeypatch, capsys):
+    offer = intake.terms("live", intake.POOL_SCOPE, reward_rate_bps=13000)
+    args = miner_cli.build_parser().parse_args(["collection-register", "--spend-limit-usd", "1.23"])
+    session = SimpleNamespace(
+        get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: offer),
+        post=lambda *a, **kw: pytest.fail("submitted a grant"),
+    )
+    monkeypatch.setattr(collection_cli.sys, "stdin", SimpleNamespace(isatty=lambda: True) if terminal else None)
+
+    def decline(prompt):
+        assert terminal
+        message = capsys.readouterr().err
+        assert offer["terms"] in message and "$1.23" in message
+        assert "cannot predict whether or when this key will receive work" in message
+        return "no"
+
+    monkeypatch.setattr("builtins.input", decline)
+    assert collection_cli.run(args, lambda _: pytest.fail("opened the wallet"), session=session) == 2
+    assert ("Enrollment cancelled" if terminal else "--accept-terms") in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("interactive", [True, False])
 def test_registration_stops_before_requesting_unusable_secrets(monkeypatch, capsys, interactive):
     for name in ("OPENROUTER_API_KEY", "OPENROUTER_MANAGEMENT_KEY"):

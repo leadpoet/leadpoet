@@ -24,6 +24,8 @@ Miners register their OpenRouter key and a total spending limit. Leadpoet runs t
 
 New standing grants offer a **1.30× USD target on eligible, settled provider costs**. After the 1.30× cutover, a miner signs the published terms to fund new jobs. Work already assigned keeps its recorded rate, including 1.50× grants, even if billing settles later. Each target is earned once the work is complete and verified. Passing and failing task outcomes both qualify. Validators convert dollar targets to subnet weights. Available emissions, validator votes and token prices affect the final alpha payment.
 
+Check standing enrollment with `leadpoet collection-terms --task-scope sales_sandbox`. The public status flag `paid_enrollment_open` can also mean a fixed comparison offer is open. Enrollment lets your key fund eligible work. It does not guarantee an assignment.
+
 Use your registered SN71 wallet to enroll. This example authorizes **$5 total**:
 
 ```bash

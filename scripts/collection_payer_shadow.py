@@ -36,12 +36,14 @@ ORDER BY j.created_at,j.job_id
 def replay(starts, rooms, rule, *, stop=None, notice_ms=0):
     """Assign each start to one account. `rooms` lists verified micro-USD, main account first.
 
-    rule "room": the account with the most free money pays. This is the live order.
+    rule "drain": one account pays until it cannot. Then the one with the most free money starts. This is
+    the live order since migration 1264.
+    rule "room": the account with the most free money pays every start. This was the order before 1264.
     rule "turns": the account with the fewest starts pays.
     rule 0.6: the richest account pays until it holds 60% of reservations. The limit is soft.
     `stop` is when account 0 stops paying. Its starts fail until `notice_ms` later.
     """
-    room, count = list(rooms), [0] * len(rooms)
+    room, count, paying = list(rooms), [0] * len(rooms), None
     held, reserved, paid, failed, unserved = [], [0] * len(rooms), [0] * len(rooms), 0, 0
     for n, (start, finish, cap, bill) in enumerate(starts):
         while held and held[0][0] <= start:
@@ -52,13 +54,16 @@ def replay(starts, rooms, rule, *, stop=None, notice_ms=0):
         if not able:
             unserved += 1
             continue
-        if rule == "turns":
+        if rule == "drain" and paying in able:
+            i = paying
+        elif rule == "turns":
             i = min(able, key=lambda i: (count[i], -room[i], i))
         else:
-            if rule != "room":
+            if rule not in ("room", "drain"):
                 total = sum(reserved)
                 able = [i for i in able if reserved[i] <= rule * total] or able
             i = min(able, key=lambda i: (-room[i], i))
+        paying = i
         count[i] += 1
         reserved[i] += cap
         if i == 0 and stop is not None and start >= stop:
@@ -93,7 +98,7 @@ def report(rows, second_usd, main_usd=1000):
            "billed_usd": round(sum(r[3] for r in rows) / 1e6, 6),
            "unpriced_reserved_usd": round(sum(r[6] for r in rows) / 1e6, 6),
            "peak_reserved_usd": round(peak_reserved(starts) / 1e6, 2), "second_account": {}, "outage": {}}
-    rules = ("room", "turns", 0.6, 0.8)
+    rules = ("drain", "room", "turns", 0.6, 0.8)
     for usd in second_usd:
         rooms = [main_usd * 1_000_000, int(usd * 1_000_000)]
         out["second_account"][f"{usd:g}"] = {

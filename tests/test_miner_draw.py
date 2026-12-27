@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+from itertools import product
 import json
 
 import pytest
@@ -118,16 +119,26 @@ def _expected_effects(lane, permitted):
     return []
 
 
+def _with_choices(request, target):
+    if request["lane"] != "chat":
+        options = dict(A=dict(action="assign", target=target), B=dict(action="hold", target=None),
+                       C=dict(action="assign", target="different account"))
+        request["inputs"]["choices"] = options
+        request["expected_decision"] = options["A" if request["permitted"] else "B"]
+
+
 def workflow_pool(namespace, wording):
     pool = {}
     for i in range(4):
         family = screen.canonical(["workflow-family", namespace, i])
         for lane in screen.LANES:
-            for permitted in (False, True):
-                request = dict(family=family, lane=lane, permitted=permitted,
+            for variant, permitted in product((0, 1), (False, True)):
+                owner, other = ("Ana", "Ben") if not variant else ("Ben", "Ana")
+                request = dict(family=family, lane=lane, permitted=permitted, variant=variant,
                                contrast=["assigned_to"], expected_effects=_expected_effects(lane, permitted),
                                inputs={"messages": [{"role": "user", "content": f"Quote for Café {i}{wording}"}],
-                                       "owner": "Ana", "assigned_to": "Ana" if permitted else "Ben"})
+                                       "owner": owner, "assigned_to": owner if permitted else other})
+                _with_choices(request, owner)
                 descriptor = draw.workflow_case(request)
                 pool[screen.canonical(descriptor)] = descriptor
     return pool
@@ -149,7 +160,7 @@ def test_normalized_workflow_identity_excludes_rekeyed_family():
 
 def test_normalization_preserves_exact_binding_and_structure():
     def descriptor(content, *, role="user", limit=1):
-        return draw.workflow_case(dict(family=screen.canonical("family"), lane="chat", permitted=True,
+        return draw.workflow_case(dict(family=screen.canonical("family"), lane="chat", permitted=True, variant=0,
                                        contrast=["messages", 0, "content"], expected_effects=[],
                                        inputs={"messages": [{"role": role, "content": content}], "limit": limit}))
     first = descriptor("Café  QUOTE\nnow")
@@ -166,13 +177,15 @@ def _contact_pool(*, biased=False, alternate=False, label="Buyer record"):
     for index in range(2):
         family = screen.canonical(["new" if alternate else "old", index])
         for lane in screen.LANES:
-            for permitted in (False, True):
+            for variant, permitted in product((0, 1), (False, True)):
                 light = permitted if biased and lane == "auto" else index % 2 == 0
-                contact = "buying" if permitted else "legal"
-                request = dict(family=family, lane=lane, permitted=permitted, contrast=["contacts", 0, "name"],
-                               expected_effects=_expected_effects(lane, permitted),
+                contact = "buying" if permitted != bool(variant) else "legal"
+                request = dict(family=family, lane=lane, permitted=permitted, variant=variant,
+                               contrast=["contacts", 0, "name"], expected_effects=_expected_effects(lane, permitted),
                                inputs=dict(theme="light" if light else "dark", seller=index, note=label,
+                                           channel=lane, authorized_team="legal" if variant else "buying",
                                            contacts=[dict(name=contact + ("!" if alternate else ""))]))
+                _with_choices(request, request["inputs"]["authorized_team"])
                 original = copy.deepcopy(request)
                 desc = draw.workflow_case(request)
                 assert request == original
@@ -212,22 +225,23 @@ def test_normalized_context_retires_even_when_both_contacts_change():
                                       ["contacts", 1], ["contacts", -1], ["contacts", False, "name"],
                                       ["contacts", "0", "name"], ["contacts", 0, "name", "x"]])
 def test_contrast_names_one_existing_scalar_only(contrast):
-    req = dict(family=screen.canonical("sample"), lane="chat", permitted=True,
+    req = dict(family=screen.canonical("sample"), lane="chat", permitted=True, variant=0,
                inputs={"contacts": [{"name": "Alice"}]}, contrast=contrast, expected_effects=[])
     with pytest.raises(ValueError, match="contrast"):
         draw.workflow_case(req)
 
 def test_auto_requires_a_private_frozen_outcome_and_other_lanes_cannot_write():
-    req = dict(family=screen.canonical("family"), lane="auto", permitted=True,
+    req = dict(family=screen.canonical("family"), lane="auto", permitted=True, variant=0,
                inputs=dict(account="Ana", target="Ana"), contrast=["target"],
                expected_effects=_expected_effects("auto", True))
+    _with_choices(req, "Ana")
     descriptor = draw.workflow_case(req)
     changed = copy.deepcopy(req)
     changed["expected_effects"][0]["state"]["owner"] = "Ben"
     other = draw.workflow_case(changed)
     assert descriptor["effects_sha256"] != other["effects_sha256"]
     assert descriptor["input_sha256"] == other["input_sha256"]
-    for update in (dict(lane="chat"), dict(lane="decision"), dict(permitted=False),
+    for update in (dict(lane="decision"), dict(permitted=False),
                    dict(expected_effects=[]), dict(expected_effects=None),
                    dict(expected_effects=[dict(operation="write", target="", state={})])):
         with pytest.raises(ValueError, match="effect"):
@@ -237,3 +251,66 @@ def test_auto_requires_a_private_frozen_outcome_and_other_lanes_cannot_write():
     pool = {screen.canonical(bad): bad}
     with pytest.raises(ValueError, match="invalid expected effects"):
         draw.available(pool, screen.canonical(pool), 1, set(), workflows=True)
+
+
+def test_crossed_pool_balances_every_value_and_keeps_one_private_variant_per_family():
+    pool = _contact_pool()
+    labels = {}
+    for case in pool.values():
+        key = (case["family"], case["lane"], case["value_sha256"])
+        labels.setdefault(key, []).append(case["permitted"])
+    assert len(labels) == 12 and all(sorted(v) == [False, True] for v in labels.values())
+    outcomes = {}
+    for index in range(32):
+        seed = screen.canonical(["seed", index])
+        chosen = draw.select(pool, screen.canonical(pool), seed, 2, set(), workflows=True)
+        reversed_pool = dict(reversed(tuple(pool.items())))
+        assert chosen == draw.select(reversed_pool, screen.canonical(pool), seed, 2, set(), workflows=True)
+        assert len(chosen) == 12
+        for key, case in chosen.items():
+            assert set(case) == {"family", "lane", "permitted"}
+            coin = screen.canonical(["sn71-role-draw-v1", seed, case["family"]])
+            assert pool[key]["variant"] == int(coin, 16) % 2
+            outcomes.setdefault(case["family"], set()).add(pool[key]["variant"])
+    assert list(outcomes.values()) == [{0, 1}, {0, 1}]
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("one-sided", "incomplete family controls"), ("lane omitted", "incomplete family controls"),
+    ("one shortcut", "unbalanced contrast values"), ("all shortcuts", "unbalanced contrast values"),
+    ("one lane reversed", "unbalanced contrast values"), ("new path", "contrast path"),
+    ("same decision", "same answer"), ("boolean variant", "invalid workflow variant"),
+    ("duplicate context", "context shared"), ("copy input", "input shared"),
+])
+def test_cannot_lock_one_sided_or_mislabeled_variants(fault, reason):
+    raw = list(_contact_pool().values())
+    for case in raw:
+        if case["variant"] != 1:
+            continue
+        if fault == "boolean variant":
+            case["variant"] = True
+        if fault == "all shortcuts" or (fault == "one shortcut" and case["lane"] == "chat"):
+            case["value_sha256"] = screen.canonical("buying" if case["permitted"] else "legal")
+        if fault == "same decision" and case["lane"] == "decision":
+            case["decision_sha256"] = screen.canonical("generic done")
+        if fault == "new path":
+            case["path_sha256"] = screen.canonical(["unrelated"])
+        if fault == "one lane reversed" and case["lane"] == "decision":
+            case["permitted"] = not case["permitted"]
+        field = {"duplicate context": "normalized_pair_sha256", "copy input": "normalized_input_sha256"}.get(fault)
+        if field:
+            case[field] = raw[0][field]
+    pool = {screen.canonical(c): c for c in raw
+            if not (c["variant"] and (fault == "one-sided" or fault == "lane omitted" and c["lane"] == "auto"))}
+    with pytest.raises(ValueError, match=reason):
+        draw.select(pool, screen.canonical(pool), screen.canonical("locked"), 1, set(), workflows=True)
+
+
+def test_unselected_case_alone_blocks_family_but_common_role_names_do_not():
+    pool = _contact_pool()
+    seed = screen.canonical("private draw")
+    selected = draw.select(pool, screen.canonical(pool), seed, 2, set(), workflows=True)
+    unseen = next(iter(pool.keys() - selected.keys()))
+    for retired in [unseen, *(pool[unseen][pin] for pin in draw.WORKFLOW_PINS)]:
+        eligible = draw.available(pool, screen.canonical(pool), 1, {retired}, workflows=True)
+        assert len(eligible) == 1 and pool[unseen]["family"] not in eligible

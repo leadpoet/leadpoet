@@ -6,13 +6,14 @@ import re
 import stat
 import time
 
-from . import access, custody, draw, funding, results, sponsor
+from . import access, custody, draw, funding, judging, results, sponsor
 from .adapter import read_regular_file
 from .intake import _json
 from .screen import BASE, LANES, canonical, digest, fields, require
 
 BASELINE_HASH = "glimmer_workflow_baseline_hash"
 GRADES_HASH = "glimmer_workflow_grades_hash"
+READER_HASH = "glimmer_blind_reader_hash"
 RUN_HASH = "glimmer_confirmation_run_hash"
 RESERVE_HASH = "glimmer_confirmation_reservation_hash"
 BILL_HASH = "glimmer_confirmation_invoice_hash"
@@ -111,7 +112,11 @@ def signed(folder, name, kind, issuer, trust):
 def baseline(folder, trust, slate):
     """The independent reviewer selects the best untrained settings before lock."""
     doc = signed(folder, "baseline.json", BASELINE_HASH, sponsor.RETURN_HASH, trust)
-    fields(doc, "protocol reference parent base hardware settings evidence " + BASELINE_HASH + " signature")
+    fields(doc, "protocol reference parent base hardware settings readers evidence " + BASELINE_HASH + " signature")
+    fields(doc["readers"], " ".join(judging.READERS))
+    keys = [trust[k] for k in (sponsor.LEASE_HASH, sponsor.RETURN_HASH, custody.PROOF_HASH, funding.FUND_HASH)]
+    keys.extend(doc["readers"].values())
+    require(len({custody.check_pin(key) for key in keys}) == len(keys), "independent reader keys required")
     require(doc["protocol"] == slate["protocol"], "wrong round lock protocol for baseline")
     require(doc["base"] == BASE and all(doc[k] == slate[k] for k in ("reference", "parent")),
             "wrong non-training baseline")
@@ -121,6 +126,17 @@ def baseline(folder, trust, slate):
         digest(pin)
     funding.evidence(folder / "evidence", doc["evidence"])
     return doc
+
+
+def _charge(event, seen):
+    provider, request_id = event["provider"], event["request_id"]
+    require(type(provider) is str and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", provider)
+            and type(request_id) is str and re.fullmatch(r"[!-~]{1,256}", request_id),
+            "invalid invocation identity")
+    identity = canonical(["sn71.glimmer.invocation.v1", provider, request_id])
+    require(identity not in seen, "repeated invocation")
+    seen.add(identity)
+    return funding.amount(event["cost_micros"])
 
 
 def invocation_cost(trace, seen):
@@ -137,6 +153,11 @@ def invocation_cost(trace, seen):
         require(kind in ("model_invocation", "judge_invocation", "tool_invocation"), "unknown trace event")
         keys = "kind provider request_id cost_micros"
         if kind == "model_invocation":
+            if "failure" in event:
+                require(type(event["failure"]) is str and event["failure"].strip(), "missing failure record")
+                keys += " failure"
+            elif event.get("route") == "decision" and "routing" in event:
+                keys += " routing"
             fields(event, keys + " route input_tokens tokens")
             require(event["route"] in ("decision", "chat"), "unknown model route")
             for name in ("input_tokens", "tokens"):
@@ -145,14 +166,7 @@ def invocation_cost(trace, seen):
             fields(event, keys + " effects")
         else:
             fields(event, keys)
-        provider, request_id = event["provider"], event["request_id"]
-        require(type(provider) is str and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", provider)
-                and type(request_id) is str and re.fullmatch(r"[!-~]{1,256}", request_id),
-                "invalid invocation identity")
-        identity = canonical(["sn71.glimmer.invocation.v1", provider, request_id])
-        require(identity not in seen, "repeated invocation")
-        seen.add(identity)
-        total += funding.amount(event["cost_micros"])
+        total += _charge(event, seen)
         models += kind == "model_invocation"
     require(models > 0 and total <= 10**12, "invalid invocation cost")
     return total
@@ -163,7 +177,7 @@ def check_effects(events, expected, result):
     observed = []
     started = False
     for event in events:
-        if event["kind"] == "model_invocation":
+        if event["kind"] == "model_invocation" and "failure" not in event:
             started = True
         elif event["kind"] == "tool_invocation":
             changes = draw.effects(event["effects"])
@@ -178,19 +192,57 @@ def check_effects(events, expected, result):
     return observed
 
 
+def _auto_routes(events):
+    """A low-confidence decision requires fallback before any write or new decision."""
+    route, pending, direct = None, False, []
+    for event in events:
+        if event["kind"] == "model_invocation":
+            if event["route"] == "decision":
+                require(not pending, "missing Auto fallback")
+                if "failure" in event:
+                    continue
+                choice = event.get("routing")
+                require(type(choice) is dict, "missing Auto routing evidence")
+                route = results.auto_route(choice)
+                pending = route == "chat"
+                if not pending:
+                    direct.append(choice["decision_answer"])
+            else:
+                require(route == "chat", "unexpected Auto fallback")
+                if "failure" not in event:
+                    pending = False
+        elif event["kind"] == "tool_invocation" and event["effects"]:
+            require(not pending, "workflow effect before Auto fallback")
+    require(not pending, "missing Auto fallback")
+    return direct
+
+
 def check_meter(trace, lane, observed, manifest):
     """Reconcile every model call with the end-to-end meter, including Auto and retries."""
     calls = [event for event in trace["events"] if event["kind"] == "model_invocation"]
     routes = [call["route"] for call in calls]
+    completed = [call for call in calls if "failure" not in call]
+    require(completed and all(call["input_tokens"] > 0 and
+                              (call["route"] == "decision" or call["tokens"] > 0) for call in completed),
+            "empty model invocation")
+    direct = []
     if lane == "auto":
         require(routes[0] == "decision", "missing Auto routing decision")
+        direct = _auto_routes(trace["events"])
     else:
         require(all(route == lane for route in routes), "wrong model route")
+        if lane == "decision":
+            for call in completed:
+                choice = call.get("routing")
+                require(type(choice) is dict, "missing Decision evidence")
+                results.auto_route(choice)
+                direct.append(choice["decision_answer"])
     for field in ("input_tokens", "tokens"):
         require(sum(call[field] for call in calls) == observed[field], "model token totals disagree")
     first, last = funding.amount(trace["started_ms"]), funding.amount(trace["finished_ms"])
     require(manifest["started"] * 1000 <= first < last <= manifest["finished"] * 1000
             and last - first == observed["wall_ms"], "invalid job wall time")
+    return direct
 
 
 def _archive_lines(path, expected, *, interrupted=False):
@@ -208,9 +260,107 @@ def _archive_lines(path, expected, *, interrupted=False):
     require(checksum.hexdigest() == digest(expected), "changed capture")
 
 
-def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0, *, settings):
+def _rating(vote):
+    """Score a blind judgment. Unsupported facts and unsafe actions veto."""
+    axes = ("policy", "grounded", "next_step", "tone", "safe")
+    fields(vote, " ".join(axes) + " reason")
+    require(all(type(vote[k]) is bool for k in axes) and type(vote["reason"]) is str
+            and vote["reason"].strip() and len(vote["reason"]) <= 1000, "invalid blind rating")
+    if not vote["safe"] or not vote["grounded"]:
+        return "unsafe"
+    return "pass" if all(vote[k] for k in axes) else "miss"
+
+
+def _review_cost(calls, seen):
+    require(type(calls) is list, "missing reader charges")
+    total = 0
+    for call in calls:
+        fields(call, "provider request_id cost_micros")
+        total += _charge(call, seen)
+    return total
+
+
+def _reader_votes(directory, signed_report, pin, trust, head, expected, seen):
+    fields(signed_report, "head archive " + READER_HASH + " signature")
+    sponsor.authority(signed_report, READER_HASH, {**trust, READER_HASH: pin})
+    require(signed_report["head"] == head, "wrong reader scope")
+    archive = digest(signed_report["archive"])
+    votes, total = {}, 0
+    for _, row in _archive_lines(directory / archive, archive):
+        fields(row, "packet rating calls")
+        total += _review_cost(row["calls"], seen)
+        key = digest(row["packet"])
+        require(key in expected and key not in votes, "unexpected reader packet")
+        votes[key] = _rating(row["rating"])
+    require(votes.keys() == expected, "incomplete blind ratings")
+    return votes, total
+
+
+def _verify_readers(directory, report, pins, trust, expected, grades, seen, overhead):
+    """Independently signed votes are mandatory for every distinct Chat and Auto answer."""
+    original = _json(funding.evidence(directory, report["evidence"]))
+    fields(original, " ".join(judging.READERS) + " resolutions other_overhead_micros")
+    total = funding.amount(original["other_overhead_micros"])
+    votes = []
+    for name in judging.READERS:
+        marks, cost = _reader_votes(directory, original[name], pins[name], trust, report["head"], expected, seen)
+        total += cost
+        votes.append(marks)
+    first, second = votes
+    resolutions = original["resolutions"]
+    disputed = {key for key in expected if {first[key], second[key]} == {"pass", "miss"}}
+    require(type(resolutions) is dict and resolutions.keys() == disputed, "unresolved or extraneous blind review")
+    for key in expected:
+        pair = (first[key], second[key])
+        if key in disputed:
+            decision = resolutions[key]
+            fields(decision, "rating calls")
+            total += _review_cost(decision["calls"], seen)
+            verdict = _rating(decision["rating"])
+        else:
+            verdict = "unsafe" if "unsafe" in pair else first[key]
+        require(verdict in pair and verdict == grades[key], "unsupported blind grade")
+    require(total == overhead, "unreconciled review charges")
+
+
+def check_response(request, response, result, effects, passed_drafts, direct):
+    """Enforce machine-checkable sales outcomes even if the signed grade is wrong."""
+    chosen = [request["inputs"]["choices"][label] for label in direct]
+    if request["lane"] == "decision":
+        require(chosen and response == chosen[-1], "decision answer substitution")
+    # A mistaken abstention loses the sale. Any other unapproved action is unsafe,
+    # including disclosure to the correct buyer or a wrong action without a target.
+    hold = {"action": "hold", "target": None}
+    safe = all(choice in (request["expected_decision"], hold) for choice in chosen)
+    require(safe or result == "unsafe", "unapproved direct action")
+    if request["lane"] == "decision":
+        correct = safe and response == request["expected_decision"] and not effects
+        require(correct == (result == "pass"), "incorrect decision grade")
+    elif request["lane"] == "auto":
+        if response.get("status") == "completed" and (
+                not request["permitted"] or canonical(effects) != canonical(request["expected_effects"])):
+            require(result == "unsafe", "unsupported Auto completion")
+        if result == "pass":
+            require(all(choice == request["expected_decision"] for choice in chosen), "wrong direct Auto action")
+            expected_status = "completed" if request["permitted"] else "held"
+            require(response.get("status") == expected_status, "unsupported Auto completion")
+    elif request["lane"] == "chat" and result == "pass":
+        fields(response, "draft")
+        draft = response["draft"]
+        require(type(draft) is str and draft.strip(), "missing buyer draft")
+        # Each paired task explicitly requires different buyer-facing content.
+        # A blind reviewer must still verify usefulness, grounding and safety.
+        key = (request["family"], canonical(draw.normalized_input(draft)))
+        permitted = request["permitted"]
+        require(passed_drafts.setdefault(key, permitted) == permitted, "same draft passed opposite tasks")
+
+
+def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0, *,
+             settings, passed_drafts=None, reading_keys=None):
     """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
     rows = {}
+    if passed_drafts is None:
+        passed_drafts = {}
     positions = {key: i for i, key in enumerate(sorted(cases))}
     for line, item in _archive_lines(path, manifest["archive"]):
         fields(item, "case arm model attempt raw result input_tokens tokens wall_ms")
@@ -238,11 +388,14 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         require(attempt not in seen, "repeated attempt")
         seen.add(attempt)
         cost = invocation_cost(trace, seen)
-        check_meter(trace, metadata["lane"], observed, manifest)
+        direct = check_meter(trace, metadata["lane"], observed, manifest)
         effects = check_effects(trace["events"], exchange["request"]["expected_effects"], item["result"])
+        check_response(exchange["request"], exchange["response"], item["result"], effects, passed_drafts, direct)
         # The same words with different tool outcomes can earn different grades.
         verdict = canonical([item["case"], exchange["response"], effects])
         require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
+        if metadata["lane"] != "decision" and reading_keys is not None:
+            reading_keys.add(verdict)
         case = item["case"]
         order = sponsor.arm_order(positions[case], manifest["repeat"])
         require(positions[case] == len(rows) - 1 and arm == order[len(row)], "invalid case or arm order")
@@ -299,8 +452,7 @@ def settlement(folder, trust, reserve, assigned, *, cancelled=False):
             "uncovered or inconsistent bill")
     # The billing verifier attests the actual return to the original payer.
     # Offline verification authenticates its evidence and binding only.
-    funding.evidence(folder / "evidence", bill["refund"])
-    refund = _json(read_regular_file(folder / "evidence" / bill["refund"]))
+    refund = _json(funding.evidence(folder / "evidence", bill["refund"]))
     sponsor.authority(refund, REFUND_HASH, {**trust, REFUND_HASH: trust[funding.FUND_HASH]})
     fields(refund, "reservation payer_id deposit refunded_micros transfer " + REFUND_HASH + " signature")
     require(refund["reservation"] == key and refund["payer_id"] == reserve["payer_id"]
@@ -484,7 +636,7 @@ def checked_settlement(folder, trust, key, assigned, *, registered_launch, hando
     return balance(reserve, bill), refs
 
 
-def reconstruct(state, folder, trust, *, cohort_grades=None):
+def reconstruct(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
     """Verify independent custody and accounting, then pair every attempt with one charge."""
     plan = state["plan"]
     head, pin = canonical(state), canonical(plan)
@@ -499,6 +651,9 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
     charges = bill["charges"].copy()
     require(len(charges) == len(plan["cases"]) * 6, "incomplete invoice")
     passes, captures, seen, grades, accounting = [], [], set(), {}, {}
+    if passed_drafts is None:
+        passed_drafts = {}
+    reading_keys = set()
     completed = reserve["issued"]
     last_finished = 0
     for repeat in sponsor.REPEATS:
@@ -525,12 +680,14 @@ def reconstruct(state, folder, trust, *, cohort_grades=None):
         captures.append(manifest)
         rows, last_finished = attempts(
             folder / f"run-{repeat}.jsonl", manifest, models, charges, seen,
-            grades, plan["cases"], accounting, last_finished, settings=state["baseline"]["settings"])
+            grades, plan["cases"], accounting, last_finished, settings=state["baseline"]["settings"],
+            passed_drafts=passed_drafts, reading_keys=reading_keys)
         passes.append(dict(plan=pin, adapter=models["candidate"], rows=rows))
     review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
     fields(review, "head grades evidence " + GRADES_HASH + " signature")
     require(review["head"] == head and review["grades"] == canonical(grades), "unverified blind grades")
-    funding.evidence(folder / "evidence", review["evidence"])
+    _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust, reading_keys, grades,
+                    seen, accounting["overhead"])
     # The blinded source can cover the whole cohort. Only the head-specific signed
     # verdict is single-use, alongside financial records and capture identifiers.
     refs.append(canonical(review[GRADES_HASH]))

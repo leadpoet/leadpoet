@@ -99,11 +99,14 @@ def request(db, state, trust, slate, pool, holdout, records, mode="workflows"):
 
 
 def identifiers(pool, selected):
-    ids = set(selected)
-    for key in selected:
-        ids.add(pool[key]["family"])
-        if "input_sha256" in pool[key]:
-            ids.update(pool[key][field] for field in draw.WORKFLOW_PINS)
+    """Retire both role assignments of every drawn family, even on cancellation."""
+    families = {pool[key]["family"] for key in selected}
+    ids = families.copy()
+    for key, case in pool.items():
+        if case["family"] in families:
+            ids.add(key)
+            if "input_sha256" in case:
+                ids.update(case[field] for field in draw.WORKFLOW_PINS)
     return ids
 
 
@@ -336,11 +339,12 @@ def compare(trust, directory):
     require(state["lock"]["build"] == sponsor.build_digest(), "different discovery build")
     plan = state["plan"]
     funding.evidence(directory / "evidence", state["lock"]["baseline"]["evidence"])
-    reports, consumed, windows, grades = [], [], [], {}
+    reports, consumed, windows, grades, drafts = [], [], [], {}, {}
     for index, entry in enumerate(plan["entries"]):
         single = entrant(state, index)
         folder = directory / entry["adapter"]
-        passes, proof, refs, attempts = receipts.reconstruct(single, folder, trust, cohort_grades=grades)
+        passes, proof, refs, attempts = receipts.reconstruct(
+            single, folder, trust, cohort_grades=grades, passed_drafts=drafts)
         with ledger(trust) as (db, _):
             registered = registered_launch(db, trust, single["reservation"])
         require(registered is not None and proof["launch"] == registered, "wrong registered launch")

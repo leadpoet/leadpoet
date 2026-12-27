@@ -14,6 +14,24 @@ from .sponsor import (ARMS, REPEATS, RETURN_HASH, ZERO, authority, check_admissi
                       task_id, unsigned, verify_ticket)
 
 
+def auto_route(trace):
+    """Replay the pinned Decision head and its confidence cutoff."""
+    logits, probs = trace.get("decision_logits"), trace.get("decision_probabilities")
+    require(type(logits) is list and type(probs) is list and len(logits) == len(probs) == len(CHOICES) and
+            all(type(p) in (float, int) and math.isfinite(p) for p in probs + logits),
+            "nonfinite decision")
+    exp = [math.exp(v - max(logits)) for v in logits]
+    normalizer = sum(exp)
+    expected = [v / normalizer for v in exp]
+    require(all(0 <= p <= 1 and abs(p - q) <= 1e-5 for p, q in zip(probs, expected))
+            and (max(expected) >= CONFIDENCE) == (max(probs) >= CONFIDENCE)
+            and expected.index(max(expected)) == probs.index(max(probs)), "inconsistent probabilities")
+    require(trace.get("decision_answer") == CHOICES[probs.index(max(probs))] and
+            type(trace.get("decision_confidence")) in (float, int) and trace["decision_confidence"] == max(probs),
+            "inconsistent decision")
+    return "decision" if max(probs) >= CONFIDENCE else "chat"
+
+
 def _observation(raw, arm, lane, prompt):
     fields(raw, "answer tokens trace elapsed_ns")
     trace = raw["trace"]
@@ -25,17 +43,8 @@ def _observation(raw, arm, lane, prompt):
             all(type(t) is int and t >= 0 for t in ids + out), "invalid token trace")
     route = "chat"
     if lane != "chat":
-        logits, probs = trace["decision_logits"], trace["decision_probabilities"]
-        require(len(logits) == len(probs) == len(CHOICES) and
-                all(type(p) in (float, int) and math.isfinite(p) for p in probs + logits),
-                "nonfinite decision")
-        exp = [math.exp(v - max(logits)) for v in logits]
-        require(all(0 <= p <= 1 and abs(p - v / sum(exp)) <= 1e-5 for p, v in zip(probs, exp)),
-                "inconsistent probabilities")
-        require(trace["decision_answer"] == CHOICES[probs.index(max(probs))] and
-                trace["decision_confidence"] == max(probs), "inconsistent decision")
-        if lane == "decision" or max(probs) >= CONFIDENCE:
-            route = "decision"
+        automatic = auto_route(trace)
+        route = "decision" if lane == "decision" else automatic
     require(trace["route"] == route, "incorrect route")
     if route == "decision":
         require(not out and raw["answer"] == trace["decision_answer"], "decision substitution")

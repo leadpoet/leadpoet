@@ -318,11 +318,13 @@ def test_nominated_finalist_needs_new_prepaid_holdout(contest):
         c.confirm_draw(contest.trust, holdout, path)
     with c.ledger(contest.trust) as (db, live):
         assert live == state
-        # Six cases, one family, two exact and two normalized inputs, two paired context pins.
-        assert db.execute("SELECT COUNT(*) FROM retired").fetchone()[0] == sponsor.FAMILIES * 13
+        # Twelve cases, one family, four inputs and two contexts (each exact and normalized).
+        retired = {row[0] for row in db.execute("SELECT id FROM retired")}
+        assert len(retired) == sponsor.FAMILIES * 25
+        assert pool.keys() <= retired and holdout.keys().isdisjoint(retired)
     wrong = folder / "wrong"
     prepay(wrong, contest.billing, state["offer"], slate["protocol"], canonical(state),
-           len(holdout), "confirmation", issuer=contest.issuer, payer=canonical("other payer"))
+           contest.policy["families"] * 6, "confirmation", issuer=contest.issuer, payer=canonical("other payer"))
     with pytest.raises(ValueError, match="changed funding account"):
         c.confirm_draw(contest.trust, holdout, wrong)
     assert c.status(contest.trust) == state
@@ -436,9 +438,7 @@ def test_each_entrant_needs_an_independent_payer(contest):
 
 
 def test_shared_blind_archive_can_cover_two_head_bound_grade_manifests(contest):
-    from test_miner_champion_records import original, _resign
-    from tools.miner_training import receipts
-
+    archives = []
     inputs = cohort(contest, "cohort", 2)
     state = c.begin(contest.trust, *inputs)
     for i in range(2):
@@ -446,8 +446,11 @@ def test_shared_blind_archive_can_cover_two_head_bound_grade_manifests(contest):
         folder = inputs[-1] / plan["finalist"]
         launch = register_launch(contest, folder)
         archive(folder, plan, contest.recorder, contest.billing, contest.reviewer, launch=launch)
-        _resign(folder / "grades.json", contest.reviewer, receipts.GRADES_HASH,
-                evidence=original(folder, b"one archive of all blinded jobs"))
+        grades = read(folder / "grades.json")
+        records = read(folder / "evidence" / grades["evidence"])
+        assert records["reader-a"]["head"] == canonical(plan)
+        archives.append(records["reader-a"]["archive"])
+    assert archives[0] == archives[1]
     assert c.compare(contest.trust, inputs[-1])["reason"] == "tie"
 
 

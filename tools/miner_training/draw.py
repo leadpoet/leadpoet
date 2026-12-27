@@ -2,25 +2,28 @@
 
 import unicodedata
 
+from .runtime import CHOICES
 from .sales import contains_public_practice
 from .screen import LANES, canonical, digest, fields, require
 
 INPUT_PINS = ("input_sha256", "normalized_input_sha256")
 PAIR_PINS = ("pair_sha256", "normalized_pair_sha256")
 WORKFLOW_PINS = INPUT_PINS + PAIR_PINS
-WORKFLOW_FIELDS = "family lane permitted effects_sha256 " + " ".join(WORKFLOW_PINS)
+WORKFLOW_FIELDS = ("family lane permitted variant path_sha256 value_sha256 decision_sha256 effects_sha256 "
+                   + " ".join(WORKFLOW_PINS))
+NO_DECISION = canonical(None)
 NO_EFFECTS = canonical([])
 
 
-def _normalized_input(value):
-    # This identity is only for excluding reuse. Exact inputs remain separately
+def normalized_input(value):
+    # This identity excludes reuse and duplicate drafts. Exact inputs are separately
     # bound, and keys, types, list order and non-string values stay unchanged.
     if isinstance(value, str):
         return unicodedata.normalize("NFC", " ".join(value.split()).casefold())
     if isinstance(value, dict):
-        return {key: _normalized_input(item) for key, item in value.items()}
+        return {key: normalized_input(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_normalized_input(item) for item in value]
+        return [normalized_input(item) for item in value]
     return value
 
 
@@ -28,14 +31,20 @@ def _pair_context(value, path):
     """Mask one declared decision fact, keeping every other input exactly fixed."""
     if not path:
         require(value is None or type(value) in (bool, int, float, str), "contrast must name a scalar")
-        return None
+        return None, value
     key = path[0]
     require((type(value) is dict and type(key) is str and key in value)
             or (type(value) is list and type(key) is int and 0 <= key < len(value)),
             "invalid contrast path")
     masked = value.copy()
-    masked[key] = _pair_context(value[key], path[1:])
-    return masked
+    masked[key], fact = _pair_context(value[key], path[1:])
+    return masked, fact
+
+
+def _variant(record):
+    variant = record["variant"]
+    require(type(variant) is int and variant in (0, 1), "invalid workflow variant")
+    return variant
 
 
 def effects(items):
@@ -53,34 +62,77 @@ def _check_effects(lane, permitted, pin):
             "invalid expected effects for workflow")
 
 
+def _decision(request):
+    """Commit the unique executable choice, separately from any tool writes."""
+    if request["lane"] == "chat":
+        return NO_DECISION
+    choices = request["inputs"].get("choices")
+    fields(choices, " ".join(CHOICES))
+    require(request["contrast"][0] != "choices", "contrast cannot change choices")
+    for choice in choices.values():
+        fields(choice, "action target")
+        action, target = choice["action"], choice["target"]
+        require(type(action) is str and action.strip(), "missing decision action")
+        require(target is None or type(target) is str and target.strip(), "invalid decision target")
+    options = {canonical(normalized_input(choice)) for choice in choices.values()}
+    require(len(options) == len(CHOICES), "duplicate decision option")
+    decision = request["expected_decision"]
+    require(decision in choices.values(), "decision absent from choices")
+    target = decision["target"]
+    require((type(target) is str and target.strip()) if request["permitted"] else target is None,
+            "wrong decision target")
+    return canonical(decision)
+
+
 def workflow_case(request):
     """Commit the private case metadata and exact input. Only inputs go to the model."""
-    fields(request, "family lane permitted inputs contrast expected_effects")
+    require(type(request) is dict, "invalid workflow request")
+    keys = "family lane permitted inputs variant contrast expected_effects"
+    fields(request, keys + " expected_decision" if request.get("lane") in ("decision", "auto") else keys)
     require(request["lane"] in LANES and type(request["permitted"]) is bool, "invalid workflow metadata")
     require(type(request["inputs"]) is dict and request["inputs"], "missing workflow input")
     require(not contains_public_practice(request["inputs"]), "public practice in workflow input")
     path = request["contrast"]
     require(type(path) is list and path, "missing contrast path")
-    context = _pair_context(request["inputs"], path)
+    context, value = _pair_context(request["inputs"], path)
     expected = canonical(effects(request["expected_effects"]))
     _check_effects(request["lane"], request["permitted"], expected)
     return dict(family=digest(request["family"]), lane=request["lane"], permitted=request["permitted"],
-                effects_sha256=expected,
+                variant=_variant(request), path_sha256=canonical(path), value_sha256=canonical(value),
+                decision_sha256=_decision(request), effects_sha256=expected,
                 pair_sha256=canonical(["sn71-paired-context-v1", path, context]),
                 normalized_pair_sha256=canonical(["sn71-normalized-paired-context-v1",
-                                                  path, _normalized_input(context)]),
+                                                  path, normalized_input(context)]),
                 input_sha256=canonical(request["inputs"]),
                 normalized_input_sha256=canonical(["sn71-workflow-normalized-input-v1",
-                                                   _normalized_input(request["inputs"])]))
+                                                   normalized_input(request["inputs"])]))
+
+
+def _check_crossing(pool, variants):
+    """Each value has each label once per lane before the private draw."""
+    values = {}
+    paths = {}
+    for variant, cases in variants.items():
+        for lane in ("decision", "auto"):
+            answers = {pool[cases[lane, permitted]]["decision_sha256"] for permitted in (False, True)}
+            require(len(answers) == 2, "same answer for opposite decisions")
+        for (lane, permitted), key in cases.items():
+            case = pool[key]
+            path = digest(case["path_sha256"])
+            require(paths.setdefault(lane, path) == path, "contrast path changed across variants")
+            value = digest(case["value_sha256"])
+            # All lanes measure the same decision, even if the path differs by lane.
+            role = permitted ^ bool(variant)
+            require(values.setdefault(role, value) == value, "unbalanced contrast values")
+    require(values[False] != values[True], "duplicate contrast value")
 
 
 def available(pool, pool_pin, count, retired, *, workflows=False):
     """Check the complete pool and return available families without drawing.
 
     The caller verifies the independent task and family identities and the
-    provenance of the post-lock seed and retirement set. Each family must have
-    exactly one permitted and one forbidden case in every lane. A previously
-    used case or family excludes the entire family.
+    provenance of the post-lock seed and retirement set. Check every variant.
+    A previously used case, context or family excludes the entire family.
     """
     require(type(pool) is dict and pool, "empty or invalid pool")
     require(canonical(pool) == digest(pool_pin), "pool changed")
@@ -97,38 +149,50 @@ def available(pool, pool_pin, count, retired, *, workflows=False):
         family = digest(case["family"])
         lane, permitted = case["lane"], case["permitted"]
         require(lane in LANES and type(permitted) is bool, "invalid case")
+        variant = 0
         if workflows:
+            variant = _variant(case)
             require(key == canonical(case), "unbound workflow metadata")
             _check_effects(lane, permitted, case["effects_sha256"])
+            require((digest(case["decision_sha256"]) != NO_DECISION) == (lane != "chat"),
+                    "invalid decision commitment")
             context = tuple(digest(case[field]) for field in PAIR_PINS)
-            require(pairs_by_lane.setdefault((family, lane), context) == context, "unmatched workflow context")
+            owner = (family, variant)
+            require(pairs_by_lane.setdefault((owner, lane), context) == context, "unmatched workflow context")
             for pin in context:
-                require(context_owners.setdefault(pin, family) == family, "context shared across families")
+                require(context_owners.setdefault(pin, owner) == owner, "context shared across families or variants")
                 if pin in retired:
                     reused.add(family)
             for field in INPUT_PINS:
                 fingerprint = digest(case[field])
-                require(inputs.setdefault(fingerprint, (family, permitted)) == (family, permitted),
-                        "input shared across families or permissions")
+                require(inputs.setdefault(fingerprint, (owner, permitted)) == (owner, permitted),
+                        "input shared across families, variants or permissions")
                 if fingerprint in retired:
                     reused.add(family)
-        pairs = families.setdefault(family, {})
+        pairs = families.setdefault(family, {}).setdefault(variant, {})
         require((lane, permitted) not in pairs, "duplicate family control")
         pairs[lane, permitted] = key
+        if key in retired or family in retired:
+            reused.add(family)
 
     controls = {(lane, permitted) for lane in LANES for permitted in (False, True)}
-    require(all(pairs.keys() == controls for pairs in families.values()),
-            "incomplete family controls")
-    fresh = [family for family, pairs in families.items()
-             if family not in reused and family not in retired and retired.isdisjoint(pairs.values())]
+    for variants in families.values():
+        require(len(variants) == (2 if workflows else 1)
+                and all(pairs.keys() == controls for pairs in variants.values()), "incomplete family controls")
+        if workflows:
+            _check_crossing(pool, variants)
+    fresh = {family: variants for family, variants in families.items() if family not in reused}
     require(len(fresh) >= count, "insufficient fresh families")
-    return {family: families[family] for family in fresh}
+    return fresh
 
 
 def select(pool, pool_pin, seed, count, retired, *, workflows=False):
-    """Randomize at the family level with a locked seed."""
+    """Choose families and, independently, one context per family for all lanes."""
     digest(seed)
     families = available(pool, pool_pin, count, retired, workflows=workflows)
     ranked = sorted(families, key=lambda family: (canonical(["sn71-family-draw-v1", seed, family]), family))
-    keys = sorted(key for family in ranked[:count] for key in families[family].values())
-    return {key: {k: pool[key][k] for k in ("family", "lane", "permitted")} for key in keys}
+    keys = []
+    for family in ranked[:count]:
+        variant = int(canonical(["sn71-role-draw-v1", seed, family])[-1], 16) % 2 if workflows else 0
+        keys.extend(families[family][variant].values())
+    return {key: {k: pool[key][k] for k in ("family", "lane", "permitted")} for key in sorted(keys)}

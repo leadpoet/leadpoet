@@ -7,10 +7,11 @@ import hashlib
 from lab_arena.contracts import document_hash
 from lab_arena.signing import verify_document_signature
 
+from . import custody
 from .sales import grade
 from .screen import BASE, LANES, canonical, digest, fields, require, validate_plan
 
-RULES = "sn71.glimmer.gpu-shadow.v1"
+RULES = "sn71.glimmer.gpu-shadow.v2"
 ARMS = ("base", "parent", "candidate")
 REPEATS = (0, 1)
 MAX_ENTRIES = 8
@@ -149,11 +150,19 @@ def validate_job(work):
     require(len({t["id"] for t in tasks}) == len(tasks), "duplicate tasks")
 
 
+def verify_release(ticket, trust):
+    fields(ticket, "work ciphertext proof " + LEASE_HASH + " signature")
+    authority(ticket, LEASE_HASH, trust)
+    digest(ticket["ciphertext"])
+    custody.verify_proof(ticket["proof"], trust)
+    require(ticket["work"] == ticket["proof"]["challenge"]["work"], "mismatched handoff")
+
+
 def verify_ticket(work, ticket, trust):
     validate_job(work)
-    fields(ticket, "work " + LEASE_HASH + " signature")
-    authority(ticket, LEASE_HASH, trust)
+    verify_release(ticket, trust)
     require(work["lease"]["plan"] == digest(trust["plan"]) and
             work["lease"]["base_snapshot"] == digest(trust["base_snapshot"]), "plan or base changed")
     require(ticket["work"] == canonical(work) and work["lease"]["image"] == trust["image"],
             "worker or work order mismatch")
+    custody.bind(work, ticket["proof"])

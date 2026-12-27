@@ -3,6 +3,7 @@
 import math
 from pathlib import Path
 
+from . import custody, replay
 from .benchmark import schedule
 from .runtime import CHOICES, CONFIDENCE, CURRENT_DATE, EFFORT, MAX_INPUT_TOKENS, MAX_NEW_TOKENS
 from .sales import grade, is_practice
@@ -49,7 +50,7 @@ def _observation(raw, arm, lane, prompt):
     return raw["answer"], len(out)
 
 
-def closing(work, folder, settlement):
+def closing(work, folder, settlement, ticket, verifier):
     """Unsigned receipt for the independent custodian after teardown and verification."""
     lease = work["lease"]
     fields(settlement, "lease credit billed_micros invoice teardown terms outcome adjudication")
@@ -60,6 +61,7 @@ def closing(work, folder, settlement):
     digest(settlement["adjudication"])
     digest(settlement["invoice"])
     digest(settlement["teardown"])
+    capture = custody.verify_capture(folder, ticket)
     outcome = settlement["outcome"]
     if outcome == "complete":
         roots = [canonical(read(folder / str(r) / "complete.json")) for r in REPEATS]
@@ -70,24 +72,26 @@ def closing(work, folder, settlement):
         failures = list(folder.glob("[01]/failure.json"))
         require(len(failures) == 1, "missing candidate failure")
         failure = read(failures[0])
-        request = read(failures[0].parent / f"{failure['index']}.request")
+        index = failure["index"]
+        require(type(index) is int and len(ARMS) <= index < len(ARMS) * (len(work["tasks"]) + 1),
+                "warmup or unknown failure")
+        request = read(failures[0].parent / f"{index}.request")
         require(failure["error"] == "RuntimeFailure" and failure["message"] == "malformed action"
                 and request["arm"] == "candidate", "unattributed failure")
         repeat = int(failures[0].parent.name)
-        index = failure["index"]
-        require(type(index) is int and 0 <= index < 3 * (len(work["tasks"]) + 1), "failure index")
         key, arm, lane, prompt = list(schedule(work, repeat))[index]
         require(request == dict(index=index, key=key, arm=arm, lane=lane, prompt=prompt),
                 "wrong failure request")
         response = read(failures[0].parent / f"{index}.response")
         answer, _ = _observation(response["raw"], arm, lane, prompt)
+        verifier(prompt, response["raw"]["trace"])
         require(answer not in CHOICES and failure["trace"] == response["raw"]["trace"],
                 "not a malformed action")
         roots = [canonical([request, response, failure])]
-    return unsigned(dict(work=canonical(work), roots=roots, settlement=settlement), RETURN_HASH)
+    return unsigned(dict(work=canonical(work), roots=roots, capture=capture, settlement=settlement), RETURN_HASH)
 
 
-def _pass(work, folder, panel, repeat, root, earliest):
+def _pass(work, folder, panel, repeat, root, earliest, verifier):
     folder = folder / str(repeat)
     lease = work["lease"]
     record = read(folder / "complete.json")
@@ -110,6 +114,7 @@ def _pass(work, folder, panel, repeat, root, earliest):
         require(type(elapsed) is int and type(response["elapsed_ns"]) is int and
                 0 < elapsed <= response["elapsed_ns"], "invalid timing")
         answer, tokens = _observation(response["raw"], arm, lane, prompt)
+        verifier(prompt, response["raw"]["trace"])
         ids = response["raw"]["trace"]["input_ids"]
         require(inputs.setdefault(key, ids) == ids, "different input tokens")
         if key == "warmup":
@@ -151,21 +156,21 @@ def _metrics(rows, latency, prefill, billed_micros):
     return stats
 
 
-def _candidate(plan, panel, item, work, ticket, returned, spool, trust):
+def _candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier):
     require(work == job(plan, panel, item, work["lease"]), "work substituted")
     verify_ticket(work, ticket, trust)
     folder = Path(spool) / work["lease"]["lease"]
     authority(returned, RETURN_HASH, trust)
-    expected = closing(work, folder, returned["settlement"])
+    expected = closing(work, folder, returned["settlement"], ticket, verifier)
     require({k: v for k, v in returned.items() if k != "signature"} == expected, "custody mismatch")
     if returned["settlement"]["outcome"] == "invalid_candidate":
         return dict(hotkey=item["sealed"]["hotkey"], adapter=work["models"]["adapter"],
                     disposition="disqualified", receipt=returned[RETURN_HASH])
-    require(sorted(f.name for f in folder.iterdir()) == ["0", "1"], "unexpected pass")
+    require(sorted(f.name for f in folder.iterdir()) == ["0", "1", "capture.json"], "unexpected pass")
     passes = []
     earliest = work["lease"]["issued"]
     for repeat, root in enumerate(expected["roots"]):
-        rows, latency, prefill, earliest = _pass(work, folder, panel, repeat, root, earliest)
+        rows, latency, prefill, earliest = _pass(work, folder, panel, repeat, root, earliest, verifier)
         evidence = dict(plan=canonical(plan), adapter=work["models"]["adapter"], rows=rows)
         metrics = _metrics(rows, latency, prefill, returned["settlement"]["billed_micros"])
         if is_practice(panel):
@@ -205,13 +210,14 @@ def _candidate(plan, panel, item, work, ticket, returned, spool, trust):
                 disposition="independent_review" if eligible else "hold")
 
 
-def standings(bundle, directory, spool, trust):
+def standings(bundle, directory, spool, trust, assets):
     """Require the complete, independently frozen slate. Never turn an error into a loss."""
     plan, panel, offers = bundle["plan"], bundle["panel"], bundle["offers"]
     require(plan == make_plan(plan["protocol"], plan["reference"], plan["parent"],
                               offers, plan["entries"], panel), "inconsistent plan")
     require(canonical(plan) == trust["plan"], "untrusted plan")
-    reports, devices = [], set()
+    verifier = replay.load(assets, trust["base_snapshot"])
+    reports, devices, sessions, recipients = [], set(), set(), set()
     evidence = {field: set() for field in ("credit", "custody", "payer_id", "claim", "invoice", "teardown")}
     for item in offers:
         root = Path(directory) / item["lease"]
@@ -221,7 +227,11 @@ def standings(bundle, directory, spool, trust):
             source = returned["settlement"] if key in ("invoice", "teardown") else work["lease"]
             require(source[key] not in known, f"reused {key}")
             known.add(source[key])
-        reports.append(_candidate(plan, panel, item, work, ticket, returned, spool, trust))
+        custody.check_evidence(root, ticket["proof"])
+        reports.append(_candidate(plan, panel, item, work, ticket, returned, spool, trust, verifier))
+        sessions.add(ticket["proof"]["session"]["hash"])
+        recipients.add(ticket["proof"]["recipient"])
+    require(len(sessions) == len(recipients) == len(offers), "reused supervisor")
     require(len(devices) == 1, "hardware mismatch")
     # Never break ties by registration order. A tied slate needs a new independent review.
     def rank(r):

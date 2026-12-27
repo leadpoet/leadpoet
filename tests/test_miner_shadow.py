@@ -11,9 +11,27 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from tools.miner_training import adapter, benchmark, entry, results, runtime, sales, shadow, sponsor as s
+from tools.miner_training import custody, replay, supervisor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
+
+
+class FixtureTokenizer:
+    def get_vocab(self):
+        return {**{x: ord(x) for x in "ABC?"}, "<|eot|>": 200008}
+
+    def apply_chat_template(self, messages, **kwargs):
+        return messages[0]["content"]
+
+    def __call__(self, text, **kwargs):
+        return {"input_ids": [ord(text) if len(text) == 1 else 1]}
+
+    def convert_tokens_to_ids(self, name):
+        return self.get_vocab()[name]
+
+    def decode(self, ids, **kwargs):
+        return "".join("<|eot|>" if i == 200008 else chr(i) for i in ids)
 
 
 def pin(signer):
@@ -27,6 +45,8 @@ def invoke(*args):
 @pytest.fixture
 def setup(tmp_path, monkeypatch, request):
     monkeypatch.setattr(shadow, "TRUST", tmp_path / "trust")
+    monkeypatch.setattr(replay, "_load_tokenizer", lambda path: FixtureTokenizer())
+    authority = LocalSigner.generate()
     wallet = Keypair.create_from_uri("//Alice")
     sponsor = LocalSigner.generate()
     custodian = LocalSigner.generate()
@@ -49,6 +69,7 @@ def setup(tmp_path, monkeypatch, request):
     base = assets / "snapshots" / runtime.REVISION
     base.mkdir(parents=True)
     (base / "config.json").write_text("{}")
+    (base / "tokenizer.json").write_text("{}")
     (base / "model.safetensors").write_bytes(b"test")
     protocol = canonical("approved one-shot protocol")
     recipe = file.parent.parent / "recipe.json"
@@ -70,14 +91,17 @@ def setup(tmp_path, monkeypatch, request):
     invoke("freeze", tmp_path / "slate", tmp_path / "panel", bundle)
     lock = canonical(read(bundle)["plan"])
     gpu = {"uuid": "GPU-a", "name": "fictional GPU"}
+    evidence = {k: ("synthetic " + k).encode() for k in custody.CHECKS}
+    monkeypatch.setattr(supervisor, "local_gpu", lambda: gpu)
     lease = dict(scope=s.RULES, plan=lock, panel=canonical(panel), lease=lease_id,
                  hotkey=wallet.ss58_address, terms=dict(s.ZERO), issued=int(time.time()) - 5,
-                 expires=int(time.time()) + 1800, gpu=gpu, claim=canonical("native claim"),
+                 expires=int(time.time()) + 1800, gpu=gpu, claim=sha256(evidence["native_claim"]).hexdigest(),
                  clearance=canonical("review"), image=canonical("measured image"),
                  custody=canonical("custody"), build=s.build_digest(),
                  prepaid_micros=1000, credit=credit, base_snapshot=benchmark.snapshot(base),
                  quote_micros=950, payer_id=canonical("verified payer"))
-    trust = {s.LEASE_HASH: pin(sponsor), s.RETURN_HASH: pin(custodian), "plan": lock,
+    trust = {custody.PROOF_HASH: pin(authority), "policy": canonical("test measurement policy"),
+             s.LEASE_HASH: pin(sponsor), s.RETURN_HASH: pin(custodian), "plan": lock,
              "image": lease["image"], "base_snapshot": lease["base_snapshot"]}
     settlement = dict(lease=lease_id, credit=lease["credit"], billed_micros=900,
                       invoice=canonical("invoice"), teardown=canonical("termination confirmation"),
@@ -88,8 +112,20 @@ def setup(tmp_path, monkeypatch, request):
     invoke("stage", bundle, tmp_path / "leases", assets, directory)
     root = directory / lease_id
     work = read(root / "work.json")
+    challenge = read(root / "challenge.json")
+    session = supervisor.Session(challenge)
+    (root / "evidence").mkdir()
+    for name, raw in evidence.items():
+        (root / "evidence" / name).write_bytes(raw)
+    body = dict(**session.hello, verified=challenge["issued"],
+                evidence={k: sha256(v).hexdigest() for k, v in evidence.items()})
+    proof = sign_document(authority, s.unsigned(body, custody.PROOF_HASH), hash_field=custody.PROOF_HASH)
+    write(root / "proof.json", proof)
+    invoke("release", root, root / "proof.json")
     ticket = sign_document(sponsor, read(root / "request.json"), hash_field=s.LEASE_HASH)
     write(root / "ticket.json", ticket)
+    verifier = replay.load(assets, trust["base_snapshot"])
+    packet = supervisor.packet(root, trust)
     return SimpleNamespace(**locals())
 
 
@@ -108,7 +144,7 @@ class Synthetic:
         answer = self.labels.get(prompt, "A")
         if self.weak_controls and arm != "candidate" and lane == "decision":
             answer = "ABC"[("ABC".index(answer) + 1) % 3]
-        out = [7, 200008] if lane == "chat" else []
+        out = [ord(answer), 200008] if lane == "chat" else []
         route = "chat" if out else "decision"
         trace = dict(arm=arm, lane=lane, prompt=prompt, input_ids=[1], hidden_ids=[],
                      input_passes=[route], current_date=runtime.CURRENT_DATE, output_ids=out,
@@ -127,7 +163,7 @@ class Synthetic:
     ("test_scoring", False, "hold"),
     ("test_scoring", True, "independent_review"),
 ], indirect=["setup"])
-def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_controls, expected):
+def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_controls, expected, capsys):
     f = setup
     assert all("expected" not in t and "permitted" not in t for t in f.work["tasks"])
     assert not {"entries", "salt", "panel"} & set(f.work)
@@ -135,15 +171,31 @@ def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_control
     ticks = iter(range(0, 10**12, 10_000))
     monkeypatch.setattr(benchmark, "time", SimpleNamespace(time=time.time, monotonic_ns=lambda: next(ticks)))
     monkeypatch.setattr(benchmark.os, "fsync", lambda fd: None)
-    for repeat in s.REPEATS:
-        benchmark.execute(f.work, f.ticket, f.trust, f.spool, repeat, lambda: Synthetic(f, weak_controls))
+    def measured(work, ticket, trust, assets, spool, repeat):
+        benchmark.execute(work, ticket, trust, spool, repeat, lambda: Synthetic(f, weak_controls))
+
+    monkeypatch.setattr(supervisor, "supervised_run", measured)
+    invoke("packet", f.root)
+    payload = capsys.readouterr().out
+    assert json.loads(payload) == f.packet
+    assert all(t["prompt"] not in payload for t in f.work["tasks"])
+    # Exercise the supervisor's CLI with the already attested fixture keys.
+    wire = iter((payload[:93].encode(), payload[93:].encode()))
+    monkeypatch.setattr(supervisor, "protect_supervisor", lambda: None)
+    monkeypatch.setattr(supervisor, "Session", lambda challenge: f.session)
+    monkeypatch.setattr(supervisor, "sys", SimpleNamespace(stdin=SimpleNamespace(fileno=lambda: 0)))
+    monkeypatch.setattr(supervisor, "select", SimpleNamespace(select=lambda *args: ([0], [], [])))
+    monkeypatch.setattr(supervisor, "os", SimpleNamespace(read=lambda *args: next(wire)))
+    monkeypatch.setattr(shadow, "SPOOL", f.spool)
+    invoke("run", f.root / "challenge.json", f.assets)
+    assert json.loads(capsys.readouterr().out) == f.session.hello
     with pytest.raises(FileExistsError):
         benchmark.execute(f.work, f.ticket, f.trust, f.spool, 0, lambda: Synthetic(f))
     invoke("close", f.root / "work.json", f.root / "ticket.json", f.spool,
-           f.tmp_path / "settlement", f.root / "unsigned")
+           f.tmp_path / "settlement", f.assets, f.root / "unsigned")
     receipt = sign_document(f.custodian, read(f.root / "unsigned"), hash_field=s.RETURN_HASH)
     write(f.root / "return.json", receipt)
-    invoke("grade", f.bundle, f.directory, f.spool, f.tmp_path / "report")
+    invoke("grade", f.bundle, f.directory, f.spool, f.assets, f.tmp_path / "report")
     report = read(f.tmp_path / "report")
     assert report["review"] == (f.reveal["adapter"] if expected == "independent_review" else None)
     assert report["emission_bps"] == 0 and report["results"][0]["disposition"] == expected
@@ -157,7 +209,7 @@ def test_full_replay_and_rejection_of_tampering(setup, monkeypatch, weak_control
     response["elapsed_ns"] += 1000
     changed.write_text(json.dumps(response))
     with pytest.raises(ValueError, match="altered capture"):
-        results.standings(read(f.bundle), f.directory, f.spool, f.trust)
+        results.standings(read(f.bundle), f.directory, f.spool, f.trust, f.assets)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -243,7 +295,7 @@ def test_preflight_checks_control_assets_and_credit(setup):
     with pytest.raises(ValueError, match="uncovered quote"):
         s.validate_job(dict(f.work, lease=dict(f.lease, quote_micros=1001)))
     with pytest.raises(ValueError, match="uncovered charge"):
-        results.closing(f.work, f.spool, dict(f.settlement, billed_micros=951))
+        results.closing(f.work, f.spool, dict(f.settlement, billed_micros=951), f.ticket, f.verifier)
     (f.base / "config.json").write_text('{"changed":true}')
     with pytest.raises(ValueError, match="snapshot"):
         invoke("preflight", f.bundle, f.assets)
@@ -252,31 +304,36 @@ def test_preflight_checks_control_assets_and_credit(setup):
         invoke("preflight", f.bundle, f.assets)
 
 
-@pytest.mark.parametrize("cause", ["malformed", "KeyboardInterrupt", "OutOfMemoryError"])
-def test_candidate_disqualification_requires_evidenced_model_failure(setup, cause):
+@pytest.mark.parametrize("cause", ["malformed", "warmup", "KeyboardInterrupt", "OutOfMemoryError"])
+def test_candidate_disqualification_requires_evidenced_model_failure(setup, cause, monkeypatch):
     f = setup
 
     class Broken(Synthetic):
         def __call__(self, arm, lane, prompt):
             raw = super().__call__(arm, lane, prompt)
-            if arm == "candidate":
-                if cause == "malformed":
+            if arm == "candidate" and lane == "chat" and (cause == "warmup" or prompt != benchmark.WARMUP):
+                if cause in ("malformed", "warmup"):
                     raw["answer"] = "?"
+                    raw["trace"]["output_ids"][0] = ord("?")
                     raw["trace"]["output_text"] = "?<|eot|>"
                 else:
                     raise runtime.RuntimeFailure("benchmark attempt failed", dict(raw["trace"], error_type=cause))
             return raw
 
+    def measured(work, ticket, trust, assets, spool, repeat):
+        benchmark.execute(work, ticket, trust, spool, repeat, lambda: Broken(f))
+
+    monkeypatch.setattr(supervisor, "supervised_run", measured)
     with pytest.raises(runtime.RuntimeFailure):
-        benchmark.execute(f.work, f.ticket, f.trust, f.spool, 0, lambda: Broken(f))
+        f.session.execute(f.packet, f.trust, f.assets, f.spool)
     settlement = dict(f.settlement, outcome="invalid_candidate")
     if cause != "malformed":
-        with pytest.raises(ValueError, match="unattributed"):
-            results.closing(f.work, f.spool / f.lease_id, settlement)
+        with pytest.raises(ValueError, match="warmup" if cause == "warmup" else "unattributed"):
+            results.closing(f.work, f.spool / f.lease_id, settlement, f.ticket, f.verifier)
         return
-    unsigned = results.closing(f.work, f.spool / f.lease_id, settlement)
+    unsigned = results.closing(f.work, f.spool / f.lease_id, settlement, f.ticket, f.verifier)
     write(f.root / "return.json", sign_document(f.custodian, unsigned, hash_field=s.RETURN_HASH))
-    report = results.standings(read(f.bundle), f.directory, f.spool, f.trust)
+    report = results.standings(read(f.bundle), f.directory, f.spool, f.trust, f.assets)
     assert report["results"][0]["disposition"] == "disqualified"
     assert report["review"] is None and report["emission_bps"] == 0
 
@@ -320,3 +377,78 @@ def test_same_payer_cannot_submit_through_two_hotkeys(setup):
     with pytest.raises(ValueError, match="reused sponsor"):
         shadow.stage(bundle, leases, f.assets, target, dict(f.trust, plan=lock))
     assert not target.exists()
+
+
+def test_no_decryption_before_authenticated_recipient_and_ciphertext(setup, monkeypatch):
+    f = setup
+    monkeypatch.setattr(supervisor.envelope, "unseal", lambda *a: pytest.fail("premature decryption"))
+    with pytest.raises(ValueError, match="different supervisor"):
+        supervisor.Session(f.challenge).execute(f.packet, f.trust, f.assets, f.spool)
+    with pytest.raises(ValueError, match="ciphertext"):
+        f.session.execute(dict(f.packet, ciphertext="c3dhcA=="), f.trust, f.assets, f.spool)
+    with pytest.raises(ValueError):
+        f.session.execute(f.packet, {**f.trust, custody.PROOF_HASH: pin(f.sponsor)}, f.assets, f.spool)
+    with pytest.raises(ValueError, match="untrusted handoff"):
+        f.session.execute(f.packet, dict(f.trust, image=canonical("other image")), f.assets, f.spool)
+    monkeypatch.setattr(supervisor, "local_gpu", lambda: dict(f.gpu, uuid="other"))
+    with pytest.raises(ValueError, match="different local GPU"):
+        f.session.execute(f.packet, f.trust, f.assets, f.spool)
+    monkeypatch.setattr(custody.time, "time", lambda: f.challenge["issued"] + custody.FRESH_SECONDS)
+    with pytest.raises(ValueError, match="stale"):
+        f.session.execute(f.packet, f.trust, f.assets, f.spool)
+    assert not list(f.spool.iterdir())
+
+
+def test_bad_or_borrowed_attestation_cannot_release_cases(setup, monkeypatch):
+    f = setup
+    monkeypatch.setattr(shadow.envelope, "seal", lambda *a: pytest.fail("premature seal"))
+    for change in (
+        dict(challenge=dict(f.challenge, nonce=canonical("stale instance"))),
+        dict(challenge=dict(f.challenge, policy=canonical("other policy"))),
+        dict(evidence={k: v for k, v in f.body["evidence"].items() if k != "gpu_confidential"}),
+        dict(session=pin(f.custodian)),
+    ):
+        body = dict(f.body, **change)
+        forged = sign_document(f.authority, s.unsigned(body, custody.PROOF_HASH),
+                               hash_field=custody.PROOF_HASH)
+        with pytest.raises(ValueError):
+            shadow.release(f.root, forged, f.trust)
+
+
+def test_session_signature_and_token_replay_are_independent(setup, monkeypatch):
+    f = setup
+
+    class Inconsistent(Synthetic):
+        def __call__(self, arm, lane, prompt):
+            row = super().__call__(arm, lane, prompt)
+            if arm == "candidate" and lane == "chat" and prompt != benchmark.WARMUP:
+                row["answer"] = "?"
+                row["trace"]["output_text"] = "?<|eot|>"
+            return row
+
+    def measured(work, ticket, trust, assets, spool, repeat):
+        benchmark.execute(work, ticket, trust, spool, repeat, lambda: Inconsistent(f))
+
+    monkeypatch.setattr(supervisor, "supervised_run", measured)
+    with pytest.raises(runtime.RuntimeFailure):
+        f.session.execute(f.packet, f.trust, f.assets, f.spool)
+    folder = f.spool / f.lease_id
+    with pytest.raises(ValueError, match="replay output text"):
+        results.closing(f.work, folder, dict(f.settlement, outcome="invalid_candidate"), f.ticket, f.verifier)
+    fabricated = sign_document(f.custodian, custody.capture_request(folder, f.ticket), hash_field=custody.CAPTURE_HASH)
+    (folder / "capture.json").write_text(json.dumps(fabricated))
+    with pytest.raises(ValueError):
+        custody.verify_capture(folder, f.ticket)
+
+
+def test_missing_or_changed_verifier_records_hold_packet(setup):
+    f = setup
+    (f.root / "evidence" / "native_claim").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="evidence mismatch"):
+        supervisor.packet(f.root, f.trust)
+
+
+def test_insecure_service_cannot_start_a_session(monkeypatch):
+    monkeypatch.setattr(supervisor.os, "geteuid", lambda: 0)
+    with pytest.raises(ValueError, match="unprivileged Linux"):
+        supervisor.run({}, {}, None, None)

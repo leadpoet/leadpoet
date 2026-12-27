@@ -18,6 +18,28 @@ MAX_NEW_TOKENS = 8
 MAX_INPUT_TOKENS = 8192
 EFFORT = "medium"
 CURRENT_DATE = "2026-12-22"
+END_TOKEN = 200008
+
+
+def encode_prompt(tokenizer, prompt):
+    """The same validator-owned template is used by inference and CPU replay."""
+    text = tokenizer.apply_chat_template(
+        [{"role": "user", "content": prompt}], tokenize=False,
+        add_generation_prompt=True, current_date=CURRENT_DATE, reasoning_effort=EFFORT)
+    # Force the direct answer channel identically in all arms.
+    ids = tokenizer(text + " to=user<|message|>", add_special_tokens=False)["input_ids"]
+    labels = [tokenizer(c, add_special_tokens=False)["input_ids"] for c in CHOICES]
+    end = tokenizer.convert_tokens_to_ids("<|eot|>")
+    screen.require(end == END_TOKEN and ids and len(ids) < MAX_INPUT_TOKENS
+                   and all(len(x) == 1 for x in labels)
+                   and len({x[0] for x in labels}) == len(CHOICES),
+                   "unexpected tokenizer or prompt")
+    return ids, [x[0] for x in labels], end
+
+
+def decode_output(tokenizer, ids):
+    """Preserve special tokens in the captured text, including the end marker."""
+    return tokenizer.decode(ids, skip_special_tokens=False)
 
 
 class RuntimeFailure(RuntimeError):
@@ -44,6 +66,14 @@ def _artifact(path, reference):
 def _require_gpu(torch):
     screen.require(torch.cuda.is_available() and torch.cuda.device_count() == 1,
                    "exactly one visible CUDA GPU required")
+
+
+def gpu_identity(torch):
+    _require_gpu(torch)
+    props = torch.cuda.get_device_properties(0)
+    uuid = getattr(props, "uuid", None)
+    screen.require(uuid is not None and str(uuid), "CUDA device UUID unavailable")
+    return {"name": props.name, "uuid": str(uuid)}
 
 
 def _install(model, parent, candidate):
@@ -90,11 +120,7 @@ class _Backend:
         return adapter.validate_adapter_bytes(encoded, self.reference).sha256
 
     def hardware(self):
-        _require_gpu(self.torch)
-        props = self.torch.cuda.get_device_properties(0)
-        uuid = getattr(props, "uuid", None)
-        screen.require(uuid is not None and str(uuid), "CUDA device UUID unavailable")
-        return {"name": props.name, "uuid": str(uuid)}
+        return gpu_identity(self.torch)
 
     def synchronize(self):
         self.torch.cuda.synchronize()
@@ -107,18 +133,7 @@ class _Backend:
         return nullcontext()
 
     def encode(self, prompt):
-        text = self.tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}], tokenize=False,
-            add_generation_prompt=True, current_date=CURRENT_DATE, reasoning_effort=EFFORT)
-        # Force the direct answer channel identically in all arms.
-        ids = self.tokenizer(text + " to=user<|message|>", add_special_tokens=False)["input_ids"]
-        labels = [self.tokenizer(c, add_special_tokens=False)["input_ids"] for c in CHOICES]
-        end = self.tokenizer.convert_tokens_to_ids("<|eot|>")
-        screen.require(end == 200008 and ids and len(ids) < MAX_INPUT_TOKENS
-                       and all(len(x) == 1 for x in labels)
-                       and len({x[0] for x in labels}) == len(CHOICES),
-                       "unexpected tokenizer or prompt")
-        return ids, [x[0] for x in labels], end
+        return encode_prompt(self.tokenizer, prompt)
 
     def decision(self, ids, choices, trace):
         torch = self.torch
@@ -162,11 +177,11 @@ class _Backend:
             screen.require(generated == trace["output_ids"], "generation capture mismatch")
             screen.require(0 < len(generated) <= MAX_NEW_TOKENS and generated[-1] == end,
                            "generation did not finish")
-            return self.tokenizer.decode(generated[:-1], skip_special_tokens=False).strip()
+            return decode_output(self.tokenizer, generated[:-1]).strip()
         finally:
             # Keep the exact tokens and decoded partial output even on timeout/error.
             try:
-                trace["output_text"] = self.tokenizer.decode(trace["output_ids"], skip_special_tokens=False)
+                trace["output_text"] = decode_output(self.tokenizer, trace["output_ids"])
             except Exception as exc:
                 trace["decode_error"] = type(exc).__name__
 

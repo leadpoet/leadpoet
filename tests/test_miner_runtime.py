@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.miner_training import runtime as r
+from tools.miner_training import replay
 
 
 class Backend:
@@ -368,6 +369,123 @@ def test_template_date_and_generation_boundary():
 
     backend.tokenizer = Tokenizer()
     assert backend.encode("question") == ([1, 2], [65, 66, 67], 200008)
+
+
+class ReplayTokenizer:
+    def apply_chat_template(self, messages, **kwargs):
+        assert kwargs == dict(tokenize=False, add_generation_prompt=True,
+                              current_date=r.CURRENT_DATE, reasoning_effort=r.EFFORT)
+        return "prompt:" + messages[0]["content"]
+
+    def __call__(self, text, **kwargs):
+        assert kwargs == dict(add_special_tokens=False)
+        if text.startswith("prompt:"):
+            assert text.endswith(" to=user<|message|>")
+            return {"input_ids": [1, 2, 3]}
+        return {"input_ids": [ord(text)]}
+
+    def convert_tokens_to_ids(self, token):
+        assert token == "<|eot|>"
+        return r.END_TOKEN
+
+    def get_vocab(self):
+        return {"a": 65, "b": 66, "c": 67, "end": r.END_TOKEN}
+
+    def decode(self, ids, skip_special_tokens):
+        assert skip_special_tokens is False
+        return "".join("<|eot|>" if t == r.END_TOKEN else chr(t) for t in ids)
+
+
+@pytest.fixture
+def replay_fixture(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    base = tmp_path / "snapshots" / r.REVISION
+    base.mkdir(parents=True)
+    for name, data in {"config.json": b"{}", "tokenizer.json": b"trusted tokenizer",
+                       "tokenizer_config.json": b"{}", "model.safetensors": b"weights"}.items():
+        (base / name).write_bytes(data)
+    expected = r.screen.canonical({p.name: sha256(p.read_bytes()).hexdigest() for p in base.iterdir()})
+    loaded = []
+
+    def load(directory):
+        from pathlib import Path
+        folder = Path(directory)
+        loaded.append(folder)
+        assert {p.name for p in folder.iterdir()} == {"config.json", "tokenizer.json", "tokenizer_config.json"}
+        assert (folder / "tokenizer.json").read_bytes() == b"trusted tokenizer"
+        return ReplayTokenizer()
+
+    monkeypatch.setattr(replay, "_load_tokenizer", load)
+    return tmp_path, base, expected, loaded
+
+
+def test_cpu_replay_without_weight_shards(replay_fixture):
+    import json
+
+    assets, base, expected, loaded = replay_fixture
+    hashes, _ = replay.inventory(base)
+    (assets / "snapshot.json").write_text(json.dumps({"files": hashes}))
+    (base / "model.safetensors").unlink()
+    replay.load(assets, expected)
+    assert len(loaded) == 1
+    (base / "tokenizer_config.json").write_text('{"changed": true}')
+    with pytest.raises(ValueError, match="untrusted tokenizer"):
+        replay.load(assets, expected)
+
+
+def test_replay_uses_only_pinned_local_tokenizer_bytes(replay_fixture):
+    assets, base, expected, loaded = replay_fixture
+    verifier = replay.load(assets, expected)
+    assert loaded and loaded[0] != base
+    (base / "tokenizer.json").write_bytes(b"changed after verification")
+    trace = dict(prompt="question", effort=r.EFFORT, current_date=r.CURRENT_DATE,
+                 input_ids=[1, 2, 3], route="chat", output_ids=[65, r.END_TOKEN],
+                 output_text="A<|eot|>")
+    verifier("question", trace)
+    verifier("question", {k: v for k, v in {**trace, "route": "decision", "output_ids": []}.items()
+                          if k != "output_text"})
+
+
+@pytest.mark.parametrize("change", [
+    {"input_ids": [1, 2, 4]}, {"input_ids": [True, 2, 3]}, {"prompt": "other"},
+    {"effort": "low"}, {"current_date": "yesterday"}, {"output_ids": [999, r.END_TOKEN]},
+    {"output_ids": [True, r.END_TOKEN]}, {"output_ids": [-1, r.END_TOKEN]},
+    {"output_ids": [65]}, {"output_ids": [r.END_TOKEN, 65, r.END_TOKEN]},
+    {"output_ids": [65] * 8 + [r.END_TOKEN]}, {"output_text": "B<|eot|>"},
+    {"route": "decision"}, {"route": "other"},
+])
+def test_replay_rejects_substituted_or_invalid_trace(replay_fixture, change):
+    assets, _, expected, _ = replay_fixture
+    verifier = replay.load(assets, expected)
+    trace = dict(prompt="question", effort=r.EFFORT, current_date=r.CURRENT_DATE,
+                 input_ids=[1, 2, 3], route="chat", output_ids=[65, r.END_TOKEN],
+                 output_text="A<|eot|>")
+    with pytest.raises(ValueError):
+        verifier("question", {**trace, **change})
+
+
+def test_replay_rejects_changed_snapshot_and_links_before_loading(replay_fixture):
+    assets, base, expected, loaded = replay_fixture
+    (base / "model.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="untrusted model snapshot"):
+        replay.load(assets, expected)
+    assert not loaded
+    (base / "model.safetensors").unlink()
+    (base / "model.safetensors").symlink_to(base / "config.json")
+    with pytest.raises(ValueError, match="unexpected base artifact"):
+        replay.load(assets, expected)
+    assert not loaded
+
+
+def test_replay_loader_disables_remote_code_and_network(monkeypatch):
+    import sys
+
+    calls = []
+    factory = SimpleNamespace(from_pretrained=lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoTokenizer=factory))
+    replay._load_tokenizer("/local/tokenizer")
+    assert calls == [(("/local/tokenizer",), {"local_files_only": True, "trust_remote_code": False})]
 
 
 def test_peft_rehydrates_and_switches_real_synthetic_adapters():

@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_CEILING, localcontext
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from . import funding, judging, sales1000 as sales, shadow
 from .adapter import read_regular_file
@@ -32,17 +33,62 @@ def batch_for(server, cases, mechanical, folder, plan, inventory_sha256, grant, 
                 expires=terms["expires"], max_per_call_micros=unit, requests=requests), occurrences
 
 
-def usage_micros(raw):
-    # Never truncate a fractional micro when checking an individual ceiling.
-    usage = json.loads(raw, parse_float=Decimal)["usage"]
+def _failed_response(raw):
+    # Error details are opaque. Never choose between conflicting billing fields.
+    def billing_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result or key not in ("id", "model", "usage", "cost", "is_byok"),
+                    "ambiguous failed response")
+            result[key] = value
+        return result
+
+    try:
+        response = json.loads(raw, object_pairs_hook=billing_fields, parse_float=Decimal)
+    except json.JSONDecodeError:
+        # Keep the original truncated bytes. The signed bill must still bind
+        # independent proof of the exact charge, including a zero charge.
+        return {}
+    return response if type(response) is dict else {}
+
+
+def _charge_micros(row, request):
+    """Check the actual response before settlement, including unscorable work."""
+    if row["status"] == "complete":
+        response = _json(row["raw"], parse_float=Decimal)
+        judging.vote(request, response)
+        resolved = None
+    else:
+        value = row["resolved_micros"]
+        require(type(value) is str and re.fullmatch(r"(?:0|[1-9][0-9]{0,18})(?:\.[0-9]{1,12})?", value),
+                "missing exact failure charge")
+        resolved = Decimal(value)
+        response = _failed_response(row["raw"])
+    if "model" in response:
+        require(response["model"] == request["body"]["model"], "wrong completion model")
+    usage = response.get("usage")
+    has_cost = type(usage) is dict and "cost" in usage
+    if type(usage) is dict and (has_cost or "is_byok" in usage):
+        require(usage.get("is_byok") is False, "invalid provider charge")
+    # An error before generation may carry an HTTP correlation ID only.
+    error_only = (resolved == 0 and row["generation"] is None and response.get("error")
+                  and not response.get("choices") and not has_cost)
+    if resolved is None or ("id" in response and not error_only):
+        require(row["generation"] and row["generation"] == response.get("id"), "wrong generation")
+    if resolved is not None and not has_cost:
+        return resolved
+    require(has_cost, "missing provider charge")
+    # Keep the exact decimal through summation, including partial failures.
     cost = usage["cost"]
-    require(usage.get("is_byok") is False and type(cost) in (int, Decimal)
-            and 0 <= cost <= 2**63 and len(str(cost)) <= 24, "invalid provider charge")
+    require(type(cost) in (int, Decimal) and 0 <= cost <= 2**63 and len(str(cost)) <= 24,
+            "invalid provider charge")
     require(Decimal(cost).as_tuple().exponent >= -18, "unbounded price precision")
-    return Decimal(cost) * 1_000_000
+    actual = Decimal(cost) * 1_000_000
+    require(resolved is None or actual == resolved, "failure charge contradicts usage")
+    return actual
 
 
-def exchanges(batch, path, archive_hash, evidence):
+def exchanges(batch, path, archive_hash):
     """Require the original settlement-bound responses, including failed attempts.
 
     A stopped broker accounts for unsent requests explicitly. A timeout without
@@ -50,10 +96,11 @@ def exchanges(batch, path, archive_hash, evidence):
     """
     raw = read_regular_file(path, LIMIT)
     require(sha256(raw).hexdigest() == digest(archive_hash), "changed judge archive")
-    rows, references, cost = {}, [], Decimal(0)
+    rows, cost = {}, Decimal(0)
     for line in raw.splitlines():
         row = _json(line)
-        fields(row, "request endpoint status raw billed_micros generation receipt")
+        keys = "request endpoint status raw billed_micros generation receipt"
+        fields(row, keys + (" resolved_micros" if type(row) is dict and row.get("status") == "failed" else ""))
         key = digest(row["request"])
         require(key in batch["requests"] and key not in rows, "unknown or repeated request")
         request = batch["requests"][key]
@@ -66,46 +113,30 @@ def exchanges(batch, path, archive_hash, evidence):
         if status == "cancelled":
             require(not billed and not row["raw"] and row["generation"] is None
                     and row["receipt"] is None, "billed unsent request")
-        else:
-            # Independent verifier retains the route, privacy and charge proof,
-            # including affirmative no-charge evidence on a network timeout.
-            funding.evidence(evidence, row["receipt"])
-            references.append(row["receipt"])
         if billed:
             require(row["generation"] is not None, "missing billed generation")
-        if row["generation"] is not None:
-            require(isinstance(row["generation"], str) and row["generation"].strip(), "invalid generation")
-            references.append(canonical(["openrouter-generation", row["generation"]]))
-        actual = billed
-        if status == "complete" or row["raw"].lstrip().startswith("{"):
-            response = _json(row["raw"])
-            if status == "complete" or response.get("id"):
-                require(row["generation"] and row["generation"] == response["id"], "wrong generation")
-            if status == "complete" or (response.get("usage") or {}).get("cost") is not None:
-                actual = usage_micros(row["raw"])
-                require(actual.to_integral_value(rounding=ROUND_CEILING) == billed, "provider usage mismatch")
+        actual = 0 if status == "cancelled" else _charge_micros(row, request)
+        require(Decimal(actual).to_integral_value(rounding=ROUND_CEILING) == billed, "provider usage mismatch")
         rows[key] = row
         with localcontext() as ctx:
             ctx.prec = 48
             cost += actual
     require(rows.keys() == batch["requests"].keys(), "incomplete judge receipts")
-    return rows, int(cost.to_integral_value(rounding=ROUND_CEILING)), references
+    return rows, int(cost.to_integral_value(rounding=ROUND_CEILING))
 
 
 def settle(grant, bill, evidence, trust, queue_path=None, archive_path=None):
     """Allow a shutdown before judging, never silently drop an issued batch."""
     require((queue_path is None) == (archive_path is None), "need both queue and archive")
     if queue_path is None:
-        batch_hash, cost, references = None, 0, []
+        batch_hash, cost, rows = None, 0, {}
     else:
         batch = _json(read_regular_file(queue_path, LIMIT))
         batch_hash = canonical(batch)
         with funding.journal() as db:
             require(funding.held(db, grant) == batch_hash, "changed queue")
-        rows, cost, references = exchanges(batch, archive_path, bill["archive"], evidence)
-        if any(row["status"] != "complete" for row in rows.values()):
-            require(bill["lines"][funding.JUDGE]["status"] == "failed", "unfinished judges")
-    return funding.close(grant, bill, evidence, trust, batch_hash, cost, references)
+        rows, cost = exchanges(batch, archive_path, bill["archive"])
+    return funding.close(grant, bill, evidence, trust, batch_hash, cost, rows)
 
 
 def score(args, grant, policy, bill, archive_path, evidence):
@@ -118,7 +149,8 @@ def score(args, grant, policy, bill, archive_path, evidence):
             and all(line["status"] != "failed" for line in lines.values()), "failed evaluation")
     batch, occurrences = batch_for(*args, grant, policy)
     require(canonical(batch) == row[0], "different judge batch")
-    rows, _, _ = exchanges(batch, archive_path, bill["archive"], evidence)
+    rows, cost = exchanges(batch, archive_path, bill["archive"])
+    funding.verify_bill(grant, bill, evidence, read(shadow.TRUST), row[0], cost, rows)
     votes = [judging.vote(batch["requests"][key], _json(rec["raw"])) for key, rec in rows.items()]
     panel = {slot: [v for v in votes if v["packet"] in tokens] for slot, tokens in occurrences.items()}
     result = sales.replay(*args, panel=panel)
@@ -136,6 +168,7 @@ def main(argv=None):
     quote.add_argument("--slate-sha256", required=True)
     quote.add_argument("--lease", required=True)
     quote.add_argument("--expires", type=int, required=True)
+    quote.add_argument("--payer-id", required=True, help="Verified SHA-256 identifier of the original payer.")
     consent = subs.add_parser("consent")
     consent.add_argument("quote", type=Path)
     consent.add_argument("out", type=Path)
@@ -159,7 +192,7 @@ def main(argv=None):
     args = cli.parse_args(argv)
     if args.action == "quote":
         write(args.out, funding.quote(read(args.slate), args.slate_sha256, args.lease,
-                                      read(args.policy), args.expires))
+                                      read(args.policy), args.expires, payer_id=args.payer_id))
         return
     if args.action == "consent":
         from bittensor_wallet import Wallet

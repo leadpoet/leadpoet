@@ -34,7 +34,9 @@ The CLI shows the terms before signing. You can check charges and stop funding a
 
 ## Install and register
 
-Use Python 3.11. Install the miner runtime:
+Use Python 3.11 and Bash. On Windows, run all steps as the same user in one Windows Subsystem for Linux (WSL) distribution so the wallet CLI and miner share a home directory. A wallet created in native Windows lives in a different home by default.
+
+Install the miner runtime in its own environment.
 
 ```bash
 git clone https://github.com/leadpoet/leadpoet.git

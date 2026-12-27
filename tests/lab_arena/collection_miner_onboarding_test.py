@@ -28,6 +28,64 @@ def test_wallet_read_error_reports_how_to_select_the_wallet(capsys, tmp_path):
     assert "--wallet-name" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("interactive", [True, False])
+def test_registration_stops_before_requesting_unusable_secrets(monkeypatch, capsys, interactive):
+    for name in ("OPENROUTER_API_KEY", "OPENROUTER_MANAGEMENT_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(collection_cli.sys.stdin, "isatty", lambda: interactive)
+    events = []
+
+    def wallet(_):
+        events.append("wallet")
+        raise OSError("private wallet detail")
+
+    def prompt(_):
+        events.append("credential")
+        return "fixture" * 8
+
+    monkeypatch.setattr(collection_cli, "read_masked_credential", prompt)
+    session = SimpleNamespace(
+        get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: intake.terms("pilot")),
+        post=lambda *a, **kw: pytest.fail("submitted an enrollment"),
+    )
+    assert collection_cli.run(register_args(), wallet, session=session) == 2
+    assert events == (["wallet"] if interactive else [])
+    err = capsys.readouterr().err
+    assert ("--wallet-name" in err) is interactive
+    assert "private wallet detail" not in err
+
+
+def test_deepline_terminal_checks_vault_then_signer_before_prompt(monkeypatch, capsys):
+    from lead_order_vault import trust
+    from tests.lead_order_vault.vault_test import _identity
+
+    scope = collection_cli.LIVE_RESEARCH_POOL_SCOPE
+    terms = intake.terms("live", scope, reward_rate_bps=13000, funded_provider="deepline")
+    args = miner_cli.build_parser().parse_args([
+        "collection-register", "--spend-limit-usd", "0.30", "--task-scope", scope,
+        "--fund-provider", "deepline", "--attested-vault", "--accept-terms", terms["terms_sha256"],
+    ])
+    events = []
+    session = SimpleNamespace(
+        get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: terms),
+        post=lambda *a, **kw: pytest.fail("submitted an enrollment"),
+    )
+    monkeypatch.setattr(collection_cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.delenv("DEEPLINE_API_KEY", raising=False)
+    monkeypatch.setattr(trust, "load_deployment", lambda: {})
+    monkeypatch.setattr(trust, "connect", lambda _: (_identity(), None))
+    monkeypatch.setattr(trust, "on_chain", lambda *_: events.append("vault"))
+    monkeypatch.setattr(collection_cli, "read_masked_credential", lambda _: pytest.fail("asked for a key"))
+
+    def wallet(_):
+        events.append("signer")
+        raise OSError
+
+    assert collection_cli.run(args, wallet, session=session) == 2
+    assert events == ["vault", "signer"]
+    assert "--wallet-name" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("scope", [intake.TASK_SCOPE, intake.CORRECTION_SCOPE])
 @pytest.mark.parametrize("slots", [None, 1, 6])
 def test_register_from_terminal_prompts_only_for_funding_keys(scope, slots, monkeypatch, capsys):
@@ -41,6 +99,13 @@ def test_register_from_terminal_prompts_only_for_funding_keys(scope, slots, monk
     monkeypatch.setattr(miner_submit.getpass, "getpass", masked)
     monkeypatch.setattr(collection_cli.sys.stdin, "isatty", lambda: True)
     key = Keypair.create_from_uri("//CollectionOnboarding")
+    opened = []
+
+    def wallet(_):
+        assert not prompts
+        opened.append(True)
+        return key
+
     def post(url, *, json, **kwargs):
         assert set(json["credentials"]) == {"openrouter_api_key", "openrouter_management_key"}
         signed = json["authorization"]
@@ -68,8 +133,8 @@ def test_register_from_terminal_prompts_only_for_funding_keys(scope, slots, monk
         post=post,
     )
     extra = [] if slots is None else ["--max-slots-per-day", str(slots)]
-    assert collection_cli.run(register_args(scope,extra), lambda _: key, session=session) == 0
-    assert len(prompts) == 2
+    assert collection_cli.run(register_args(scope,extra), wallet, session=session) == 0
+    assert len(opened) == 1 and len(prompts) == 2
     output = capsys.readouterr()
     assert "sk-or-v1-" not in output.out + output.err + "".join(prompts)
 

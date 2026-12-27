@@ -42,6 +42,7 @@ from lab_arena.miner_submit import (
 
 # Only display local guidance. Intake failures may contain echoed credentials.
 _ERROR_GUIDANCE = {
+    "collection_hotkey_unavailable": "Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.",
     "collection_vault_unavailable": "The attested standing vault could not be verified. No plaintext fallback was sent.",
     "collection_receipts_unverified": "The attested vault could not be verified, so no receipt was checked. Try again later.",
     "collection_vault_unverified": "The gateway has no verified metered standing vault. No funding changes were made.",
@@ -289,14 +290,17 @@ def audit_vault_receipts(rows, identity, hotkey):
     return {"bad_receipts": bad, "awaiting_receipt": waiting, "calls": calls}
 
 
-def _receipts(args, wallet, base, session):
+def _signing_key(args, wallet):
     from bittensor_wallet.errors import KeyFileError, PasswordError, WalletError
 
     try:
-        keypair = wallet(args)
+        return wallet(args)
     except (KeyFileError, PasswordError, WalletError, OSError):
-        print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
-        return 2
+        raise MinerSubmissionError("collection_hotkey_unavailable") from None
+
+
+def _receipts(args, wallet, base, session):
+    keypair = _signing_key(args, wallet)
     body = {"since": int(time.time()) - args.hours * 3600}
     result = {"bad_receipts": [], "awaiting_receipt": [], "calls": []}
     identity, seen = None, set()
@@ -453,14 +457,8 @@ def send_increase(base, keypair, entry, added, session, *, attempts=3):
 
 
 def _increase(args, wallet, base, session):
-    from bittensor_wallet.errors import KeyFileError, PasswordError, WalletError
-
     added = increase_amount(args.increase_usd)
-    try:
-        keypair = wallet(args)
-    except (KeyFileError, PasswordError, WalletError, OSError):
-        print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
-        return 2
+    keypair = _signing_key(args, wallet)
     response = read_statement(base, keypair, "live", session)
     if not 200 <= response.status_code < 300:
         return _report_http_failure(response)
@@ -600,6 +598,7 @@ def run(args, wallet, *, session=requests, report=None):
         revoked_ids = []
         if action != "terms":
             creds, body = None, {}
+            keypair = None
             if action == "register":
                 cap = daily_cap(args.spend_limit_usd if standing else args.daily_cap_usd)
                 if args.mode == "live" and not standing and not published.get("fixed_quotes"):
@@ -657,10 +656,16 @@ def run(args, wallet, *, session=requests, report=None):
                         trust.on_chain(deployment, identity, trust.BASE_RPC)
                     except (trust.TrustError, OSError, ValueError):
                         raise MinerSubmissionError("collection_vault_unavailable") from None
+                # After consent and vault verification, check the signer before
+                # requesting terminal credentials. Unattended jobs still reject
+                # missing configuration before opening the wallet.
+                interactive = sys.stdin is not None and sys.stdin.isatty()
+                if interactive:
+                    keypair = _signing_key(args, wallet)
                 creds = {}
                 for field in (() if funded == "deepline" else OPENROUTER_FUNDING_FIELDS):
                     value = os.environ.get(REQUIRED_SUBMISSION_CREDENTIAL_ENV_VARS[field], "")
-                    if not value and sys.stdin.isatty():
+                    if not value and interactive:
                         prompt = "OpenRouter runtime key: " if field == "openrouter_api_key" else "Read-only OpenRouter management key: "
                         value = read_masked_credential(prompt)
                     creds[field] = value
@@ -682,7 +687,7 @@ def run(args, wallet, *, session=requests, report=None):
                             REQUIRED_SUBMISSION_CREDENTIAL_ENV_VARS["deepline_api_key"], ""
                         )
                     )
-                    if not deepline_key and explicit_deepline is None and sys.stdin.isatty():
+                    if not deepline_key and explicit_deepline is None and interactive:
                         deepline_key = read_masked_credential("Deepline API key: ")
                     if (
                         not SUBMISSION_CREDENTIAL_MIN_LENGTH <= len(deepline_key) <= SUBMISSION_CREDENTIAL_MAX_LENGTH
@@ -711,13 +716,8 @@ def run(args, wallet, *, session=requests, report=None):
                     body["max_slots_per_utc_day"] = slots
             if action == "revoke":
                 body = {"registration_id": args.registration_id}
-            from bittensor_wallet.errors import KeyFileError, PasswordError, WalletError
-
-            try:
-                keypair = wallet(args)
-            except (KeyFileError, PasswordError, WalletError, OSError):
-                print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
-                return 2
+            if keypair is None:
+                keypair = _signing_key(args, wallet)
             if inference_model is not None:
                 from lead_order_vault import provider_inference
 

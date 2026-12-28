@@ -8,7 +8,7 @@ import json
 from lab_arena import broker, ranked_campaign as ranked
 from lab_arena.collection_pool import job_reward_rate
 from lab_arena.collection_prices import SALES_SOL_ROUTES
-from lab_arena.collection_sales_studies import OPUS_COMPARISONS, STUDIES, approved_opus_batch
+from lab_arena.collection_sales_studies import OPUS_COMPARISONS, STUDIES, approved_opus_batch, opus_caps
 from lead_order_vault import trust, vault
 from lead_order_vault.envelope import RECEIPT_SCHEMA
 
@@ -239,12 +239,14 @@ class SalesWorkflows:
             count = sum(matched["batches"].values())
             if self._study in OPUS_COMPARISONS:
                 _, prefix, size = OPUS_COMPARISONS[self._study]
+                caps = opus_caps(self._study)
                 _require(matched["models"] == [ranked.OPUS_56] and len(plan["arms"]) == 1
                          and matched["prefix"] == plan["prefix"] == prefix and count == size
-                         and all(c["wave"] == 1 and len(c["turns"]) == 1 for c in self._cases),
+                         and all(type(c["wave"]) is int and c["wave"] == 1 and len(c["turns"]) == len(caps)
+                                 for c in self._cases),
                          "Opus comparison roster differs")
                 arm = self._arms[ranked.OPUS_56]
-                _require(arm["input_bytes"] == 6144 and arm["per_turn_provider_microusd"] == [192185]
+                _require(arm["input_bytes"] == 6144 and ranked.digest(arm["per_turn_provider_microusd"]) == ranked.digest(caps)
                          and plan["output_limit"] == 8192 and plan["reasoning"] == "medium"
                          and arm["assignment_digest"] == ranked.digest(data["assignments"][ranked.OPUS_56]),
                          "Opus comparison limits differ")

@@ -384,17 +384,20 @@ def test_the_module_text_loads_back(study):
 def opus_example(name):
     """Generate only public toy data with the paired comparison's exact assignment count."""
     _, prefix, count = sales.OPUS_COMPARISONS[name]
+    caps = sales.opus_caps(name)
     model = ranked.OPUS_56
     ids = [ranked.digest([name, i]) for i in range(count)]
     schema = dict(type="object", properties={"answer": {"type": "string", "enum": ["A", "B", "C"]}},
                   required=["answer"], additionalProperties=False)
-    cases = [dict(id=a, wave=1, turns=[dict(user=f"Toy task {i}", schema=schema, checks={})])
-             for i, a in enumerate(ids)]
+    checks = {"answer": dict(mode="exact", expected=ranked.digest("A"))} if len(caps) > 1 else {}
+    cases = [dict(id=a, wave=1, turns=[dict(user=f"Toy task {i} turn {n}", schema=schema, checks=checks)
+                                     for n in range(len(caps))]) for i, a in enumerate(ids)]
     templates = dict(cases=cases, assignments={model: ids}, system="Answer the toy.", suite="fictional")
     arm = dict(model=model, revision=ranked.REVISIONS[model], policy=sales.policy(model), input_bytes=6144,
-               per_turn_provider_microusd=[192185], assignment_digest=ranked.digest(ids),
+               per_turn_provider_microusd=caps, assignment_digest=ranked.digest(ids),
                reasoning={"effort": "medium", "exclude": False})
-    limits = dict(assignments=count, requests=count, provider_microusd=192185 * count, emissions_microusd=249841 * count)
+    limits = dict(assignments=count, requests=count * len(caps), provider_microusd=sum(caps) * count,
+                  emissions_microusd=((13 * sum(caps) + 9) // 10) * count)
     plan = dict(prefix=prefix, suite_sha256="fictional", arms=[arm], wave_limits=[dict(wave=1, **limits)],
                 output_limit=8192, reasoning="medium", **limits)
     return ranked.wire_bytes(templates), ranked.wire_bytes(plan)
@@ -411,7 +414,10 @@ def test_original_opus_needs_separate_approval_and_exact_wire(name, monkeypatch)
     bid = only["bid"]
     count = studies.OPUS_COMPARISONS[name][2]
     assert only["slots"] == count and only["model"] == model and only["route"] == "google-vertex/global"
-    assert scopes[0]["slot_count"] == 2 and scopes[0]["max_spend_microusd"] == 384370
+    caps = (192185, 225608, 259032, 292455)[:only["depth"]]
+    assert scopes[0]["slot_count"] == 2 and scopes[0]["max_spend_microusd"] == 2 * sum(caps)
+    if name not in studies.OPUS_ROUTING:
+        assert only["depth"] == 1 and scopes[0]["max_spend_microusd"] == 384370
     assert sum(s["opening"] for s in scopes) == 1 and sum(s["slot_count"] for s in scopes) == count
     assert name not in sales.STUDIES and bid not in studies.OPUS_RETENTION_BATCHES
     monkeypatch.setitem(sales.STUDIES, name, pins)
@@ -434,6 +440,21 @@ def test_original_opus_needs_separate_approval_and_exact_wire(name, monkeypatch)
     monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, bid, name)
     assert loaded.offer(manifest).batch_id == bid
     assert loaded.check_claim(key, request) == loaded._slots[key]
+    if only["depth"] > 1:
+        history = []
+        for n in range(1, only["depth"]):
+            history.append(' {"answer":"A"} ')
+            messages = body["messages"] + [dict(role="assistant", content=history[-1])]
+            turn = loaded._cases[0]["turns"][n]
+            messages.append(dict(role="user", content=turn["user"]))
+            body = sales._body(loaded._arms[model], messages, turn, n, study=name)
+            follow = dict(claim(body, history[:]), zero_retention=False)
+            assert "checks" not in body and "expected" not in body
+            assert loaded.check_claim(key, follow) == loaded._slots[key]
+            with pytest.raises(ValueError):
+                loaded.check_claim(key, dict(follow, assistant_history=['{"answer":"B"}'] * n))
+            with pytest.raises(ValueError):
+                loaded.check_claim(key, dict(follow, assistant_history=['{"answer":"A"}'] * n))
     routes = {model: "google-vertex/global"}
     assert prices.safety_retention_allowed(bid, routes, model)
     assert not prices.safety_retention_allowed(bid, routes, model, correction=True)

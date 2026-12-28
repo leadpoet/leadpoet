@@ -58,9 +58,11 @@ def pin(name, source, templates, design):
         # Offline preparation only. Do not add to the runtime retention allowlist.
         routes = {ranked.OPUS_56: "google-vertex/global"}
         count = studies.OPUS_COMPARISONS[name][2]
-        sales._require(len(rows) == 1 and plan["wave_limits"] == [
-            dict(wave=1, assignments=count, requests=count, provider_microusd=192185 * count,
-                 emissions_microusd=249841 * count)], "Opus comparison scope differs")
+        caps = studies.opus_caps(name)
+        total = sum(caps)
+        sales._require(len(rows) == 1 and 2 <= count <= 4096 and plan["wave_limits"] == [
+            dict(wave=1, assignments=count, requests=len(caps) * count, provider_microusd=total * count,
+                 emissions_microusd=((13 * total + 9) // 10) * count)], "Opus comparison scope differs")
         for key, slot in study._slots.items():
             study.next_body(key, wave=1, job=dict(slot, reward_rate_bps=13000), exchanges=[], identity=None)
     sales._require({r["bid"]: r["slots"] for r in rows.values()} == entry["batches"]

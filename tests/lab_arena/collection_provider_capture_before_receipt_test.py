@@ -530,6 +530,121 @@ def test_deepline_private_capture_and_billing_are_independent(status, observed, 
     assert db.receipt["p_status"] == status
 
 
+def test_original_panel_refuses_other_lanes_before_reservation(monkeypatch):
+    from lab_arena import collection_sales_studies as studies, ranked_campaign as ranked
+
+    events = []
+    meter = make_broker(Database(events=events), events=events)
+    model = ranked.OPUS_56
+    meter.job["model"] = model
+    meter.routes = {model: "google-vertex/global"}
+    batch, name = meter.job["batch_id"], "opus-decision-1252"
+    _, prefix, size = studies.OPUS_COMPARISONS[name]
+    monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, batch, name)
+    monkeypatch.setitem(studies.STUDIES, name, dict(prefix=prefix, models=[model], batches={batch: size}))
+    for request_id, provider in (("generate-2", "openrouter"), ("eval-1", "openrouter"), ("eval-0", "judge")):
+        with pytest.raises(CollectionCallError, match="unregistered original-panel"):
+            meter._call(request_id, provider, "https://openrouter.ai/api/v1/chat/completions",
+                        b"{}", 20000, model=model)
+    assert not events
+
+
+@pytest.mark.parametrize("problem", [
+    None, "no_details", "synthetic", "missing_provider", "wrong_provider", "no_tag", "region", "no_attempt", "retried",
+    "attempt_provider", "attempt_tag", "attempt_status", "multiple", "ambiguous", "malformed",
+])
+def test_opus_route_evidence_precedes_continuation(monkeypatch, tmp_path, problem):
+    from lab_arena import collection_sales_studies as studies, collection_vault, ranked_campaign as ranked
+
+    events, exchanges = [], []
+    db = Database(events=events)
+    meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+    model, route = ranked.OPUS_56, "google-vertex/global"
+    batch = meter.job["batch_id"]
+    name = "opus-decision-1252"
+    _, prefix, size = studies.OPUS_COMPARISONS[name]
+    monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, batch, name)
+    monkeypatch.setitem(studies.STUDIES, name, dict(prefix=prefix, models=[model], batches={batch: size}))
+    meter.job["model"] = model
+    meter.routes, meter.versions = {model: route}, {model: ranked.REVISIONS[model]}
+    meter.pricing["endpoint_providers"] = {model: "Google"}
+    meter.intake = SimpleNamespace(credential=lambda *_: "lov1.fixture")
+    meter.record_exchange = lambda *args, **kwargs: exchanges.append(args)
+    endpoint = dict(selected=True, provider="Google", model=ranked.REVISIONS[model], tag=route)
+    attempt = dict(provider="Google", model=model, status=200)
+    meta = dict(endpoints=dict(available=[endpoint]), attempt=1, attempts=[attempt])
+    body = dict(json.loads(response().body), model=model, provider="Google", openrouter_metadata=meta)
+    if problem == "no_details":
+        meta.pop("attempts")
+    elif problem == "missing_provider":
+        body.pop("provider")
+    elif problem == "wrong_provider":
+        body["provider"] = "Other"
+    elif problem == "no_tag":
+        endpoint.pop("tag")
+    elif problem == "region":
+        endpoint["tag"] = "google-vertex/us-east5"
+    elif problem == "no_attempt":
+        meta.pop("attempt")
+    elif problem == "retried":
+        meta["attempt"] = 2
+    elif problem == "attempt_provider":
+        attempt["provider"] = "Other"
+    elif problem == "attempt_tag":
+        attempt["tag"] = "google-vertex"
+    elif problem == "attempt_status":
+        attempt["status"] = 429
+    elif problem == "multiple":
+        meta["attempts"].append(dict(attempt))
+    elif problem == "ambiguous":
+        meta["endpoints"]["available"].append(dict(endpoint))
+    elif problem == "malformed":
+        meta["endpoints"]["available"].append(None)
+
+    raw = encoded(body)
+    signed = {"signature": "fixture", "document": {
+        "outcome": "response", "standing_job": "run", "standing_request": "eval-0",
+        "provider": "openrouter", "response_status": 200, "response_sha256": hashlib.sha256(raw).hexdigest(),
+    }}
+
+    def transport(scoped):
+        def send(**kwargs):
+            assert kwargs["method"] == "POST" and kwargs["headers"]["X-OpenRouter-Metadata"] == "enabled"
+            signed["document"]["request_sha256"] = hashlib.sha256(kwargs["body"]).hexdigest()
+            scoped.receipt = signed
+            events.append("post")
+            return ProviderResponse(200, {}, raw, internal_provenance="internal" if problem == "synthetic" else None)
+        return SimpleNamespace(send=send)
+
+    def rpc(method, params):
+        if method != "collection_record_vault_call_v1":
+            return db.rpc(method, params)
+        assert params["p_receipt"] == signed and params["p_cost"] == 3183
+        events.append("receipt")
+        return {"status": "recorded"}
+
+    meter.database = SimpleNamespace(rpc=rpc)
+    monkeypatch.setattr(collection_vault, "client", lambda: object())
+    monkeypatch.setattr(collection_vault, "VaultTransport", transport)
+    def run():
+        return meter._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                           encoded({"model": model, "provider": {"only": [route]}}), 20000, model=model)
+    if problem in (None, "no_details"):
+        assert run()["provider"] == "Google" and len(exchanges) == 1
+        assert events == ["reserve", "post", "receipt", "usage"]
+    else:
+        with pytest.raises(CollectionCallError, match="assigned model revision"):
+            run()
+        assert not exchanges and events == ["reserve", "post", "receipt"]
+        journal = WorkflowJournal(meter.objects, batch, "run")
+        doc = journal.read_interrupted_call("eval-0", db.reservation["p_hash"])
+        assert doc["outcome"] == "unverified_response" and doc["vault_receipt"] == signed
+        if problem == "synthetic":
+            assert doc["body_b64"] is None
+        else:
+            assert base64.b64decode(doc["body_b64"]) == raw
+
+
 @pytest.mark.parametrize("request_id", ["generate-2", "generate-research-5"])
 def test_invalid_provider_identity_is_not_captured_as_training_reply(tmp_path, request_id):
     events = []

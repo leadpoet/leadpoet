@@ -22,8 +22,8 @@ def arena(root, monkeypatch, count, *, genesis=None, reference=None):
     synthetic_clock(monkeypatch)
     spool = root / "ledger"
     spool.mkdir(mode=0o700)
-    (spool / "sales.sqlite").touch(mode=0o600)
     monkeypatch.setattr(shadow, "SPOOL", spool)
+    funding.init_journal()
     monkeypatch.setattr(shadow, "TRUST", root / "trust")
     issuer, recorder, reviewer, billing = (LocalSigner.generate() for _ in range(4))
 

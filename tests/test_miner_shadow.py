@@ -209,7 +209,6 @@ def _prepare_champion_discovery(f, monkeypatch):
     write(confirmation_pool, fixture_pool(s.FAMILIES, "separate confirmation"))
     ledger = f.tmp_path / "champion-ledger"
     ledger.mkdir(mode=0o700)
-    (ledger / "sales.sqlite").touch(mode=0o600)
     trust = dict(f.trust, champion=dict(genesis=f.parent_id, reference=f.slate["reference"], families=s.FAMILIES))
     verifier = LocalSigner.generate()
     trust[funding.FUND_HASH] = pin(verifier)
@@ -221,6 +220,7 @@ def _prepare_champion_discovery(f, monkeypatch):
         patch.setattr(champion, "MIN_FAMILIES", 1)
         patch.setattr(shadow, "TRUST", trust_file)
         patch.setattr(shadow, "SPOOL", ledger)
+        funding.init_journal()
 
         def call(*args):
             champion.main([str(arg) for arg in args])

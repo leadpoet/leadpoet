@@ -25,8 +25,8 @@ def funded(tmp_path, monkeypatch, sample):
     spool = tmp_path / "saved"
     spool.mkdir(mode=0o700)
     ledger = spool / "sales.sqlite"
-    ledger.touch(mode=0o600)
     monkeypatch.setattr(shadow, "SPOOL", spool)
+    f.init_journal()
     monkeypatch.setattr(shadow, "TRUST", tmp_path / "trust.json")
 
     pin = intake.prepare(sample.root, sample.pin)

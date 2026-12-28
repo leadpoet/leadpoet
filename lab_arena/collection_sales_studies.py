@@ -1,8 +1,8 @@
-"""Matched studies on newly written private cases, sent through the Sales 1000 queue. Public pins only.
+"""Matched studies on private cases through the Sales 1000 queue. Public pins only.
 
-scripts/prepare_sales_study.py writes this file, from the inputs and design that Poet's node/sales_fresh_collect.py
-exports. Each study has its own private input folder, named like the study, with every model's assignments on the same
-cases. Adding a study changes no earlier batch.
+scripts/prepare_sales_study.py writes STUDIES from the inputs and design exported by Poet's
+node/sales_fresh_collect.py or node/opus_original_run.py. Each study has a separate private input
+folder. One-model Opus comparisons require an independent match to the saved Glimmer work.
 
     "<study>": {
         "prefix":    scenario names start with it, such as SalesFreshCode
@@ -13,6 +13,34 @@ cases. Adding a study changes no earlier batch.
         "batches":   {batch: slots}
     }
 """
+
+# Requested single-model comparisons against retained Glimmer controls. These
+# shapes do not authorize any roster or provider call. A separate reviewed
+# entry in STUDIES must pin the complete design, inputs and exact native batch.
+OPUS_COMPARISONS = {
+    "opus-decision-1252": ("opus-decision-2026-12-28", "OpusOriginalDecision", 3168),
+    "opus-escalation-1267-5": ("opus-escalation-2026-12-28", "OpusOriginalEscalation5", 1608),
+    "opus-escalation-1267-7": ("opus-escalation-2026-12-28", "OpusOriginalEscalation7", 1608),
+    "opus-escalation-1267-9": ("opus-escalation-2026-12-28", "OpusOriginalEscalation9", 1584),
+}
+
+# Separate from generated study entries. Populate only with reviewed, approved
+# batch IDs after source clearance. A batch commits to both files and source.
+OPUS_RETENTION_BATCHES = {}
+
+
+def approved_opus_batch(batch, model):
+    from lab_arena.ranked_campaign import OPUS_56
+    if not isinstance(batch, str) or model != OPUS_56:
+        return False
+    name = OPUS_RETENTION_BATCHES.get(batch)
+    if name not in OPUS_COMPARISONS or name not in STUDIES:
+        return False
+    _, prefix, count = OPUS_COMPARISONS[name]
+    pins = STUDIES[name]
+    return (pins["prefix"] == prefix and pins["models"] == [model]
+            and pins["batches"] == {batch: count})
+
 
 STUDIES = {'fresh-code-832': {'prefix': 'SalesFreshCode',
                     'source': 'd0dbfe6f8d88a25ff7e567dc8a0f666d041a5007',

@@ -3,11 +3,15 @@
     python -m scripts.export_sales_study fresh-code-832 --inputs <experiment inputs>
                                          --environment-file <file> --out <new private file>
 
-One JSON line for each finished job: its assignment, status and saved exchanges, with the exact provider response, its
+For approved single-turn Opus studies, use --opus-accounting-out instead of --out. Add --opus-pilot to read
+only the two opening artifacts. Independently read the ledger in authorized operator custody with read_opus_ledger.
+Unresolved slots block scoring. Never infer permission or downstream payment from the recorded price.
+
+Standard export has one JSON line for each finished job: its assignment, status and saved exchanges, with the exact provider response, its
 settled charge and its time. Every exchange is checked against the vault's signature, the job and the request this
 study registered. The file holds model replies: keep it private. Only counts are printed.
 
-The database and store come from the environment file alone. The vault comes from the shipped deployment.json and is
+The command reads its database and store configuration from the environment file alone. The vault comes from the shipped deployment.json and is
 proved over the network, through its own address and Base, before anything is read. Run this on the gateway host: a vault
 boot whose TLS key is not pinned also needs the dstack verifier there.
 """
@@ -16,6 +20,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 
 from lab_arena import collection_sales_workflows as sales
 from lab_arena.collection_journal import WorkflowJournal
@@ -24,6 +29,148 @@ from lead_order_vault import trust
 
 NEEDED = ("LAB_ARENA_SUPABASE_URL", "LAB_ARENA_SERVICE_KEY", "LAB_ARENA_BUCKET")
 LIMIT = 16 << 20
+
+
+# Owner-side readback of one reviewed batch. No funding keys or credentials are
+# projected. The indexed global generation check reveals only a boolean.
+OPUS_LEDGER = """
+SELECT j.job_id::text AS job_id,j.batch_id,j.slot,j.attempt,j.scenario_id,j.model,
+       j.harness_commit,j.mode,j.budget_microusd,j.price_microusd,j.reward_rate_bps,j.status,
+       j.miner_hotkey,j.artifact_sha256,j.created_at,j.finished_at,
+       c.request_id,c.provider,c.request_hash AS request_sha256,c.reserved_microusd,
+       (c.key_id=j.openrouter_key_id AND k.registration_id=j.registration_id
+        AND k.miner_hotkey=j.miner_hotkey AND k.provider='openrouter') AS funding_bound,
+       r.response_hash AS response_sha256,r.http_status,r.provider_id,r.cost_microusd,
+       CASE WHEN r.provider_id IS NULL THEN false ELSE
+         (SELECT count(*)=1 FROM public.collection_call_receipts other
+          WHERE other.provider_id=r.provider_id) END AS generation_unique
+FROM public.collection_jobs j
+LEFT JOIN public.collection_calls c ON c.job_id=j.job_id
+LEFT JOIN public.collection_keys k ON k.key_id=c.key_id
+LEFT JOIN public.collection_call_receipts r ON (r.job_id,r.request_id)=(c.job_id,c.request_id)
+WHERE j.batch_id=%s AND j.network='finney' AND j.netuid=71 AND j.mode='live'
+  AND j.slot>=0 AND j.slot<%s
+ORDER BY j.slot,j.attempt,c.request_id
+"""
+
+
+def _opus_ledger_scope(study, study_name, pilot):
+    from lab_arena.collection_sales_studies import OPUS_COMPARISONS, STUDIES, approved_opus_batch
+    from lab_arena import ranked_campaign as ranked
+
+    sales._require(study_name in OPUS_COMPARISONS and study._study == study_name,
+                   "not a registered Opus comparison")
+    pins = STUDIES[study_name]
+    batch, = pins["batches"]
+    sales._require(approved_opus_batch(batch, ranked.OPUS_56), "Opus batch is not approved")
+    slots = sorted((slot["slot"], key, slot) for key, slot in study._slots.items())
+    sales._require(len(slots) == pins["batches"][batch]
+                   and all(i == n and slot["batch_id"] == batch for n, (i, _, slot) in enumerate(slots)),
+                   "Opus slots differ from the registered batch")
+    if pilot:
+        sales._require(len(slots) >= 2, "missing Opus canaries")
+        slots = slots[:2]
+    return batch, slots
+
+
+def opus_ledger_rows(study, study_name, rows, *, pilot=False):
+    """Validate owner-read call rows against registered slots and recorded price.
+
+    This projection supplements the separately signature-checked artifact.
+    It neither authenticates an artifact nor authorizes any action.
+    """
+    batch, slots = _opus_ledger_scope(study, study_name, pilot)
+    by_slot, jobs, generations = {}, {}, set()
+    for row in rows:
+        i = row["slot"]
+        sales._require(type(i) is int and 0 <= i < len(slots) and row["batch_id"] == batch,
+                       "foreign Opus ledger slot")
+        expected = slots[i][2]
+        fields = ("batch_id", "slot", "scenario_id", "model", "budget_microusd", "attempt",
+                  "harness_commit", "mode")
+        sales._require(all(type(row.get(k)) is type(expected[k]) and row[k] == expected[k] for k in fields)
+                       and type(row.get("job_id")) is str and row["job_id"]
+                       and type(row.get("miner_hotkey")) is str and row["miner_hotkey"]
+                       and type(row.get("reward_rate_bps")) is int and row["reward_rate_bps"] == 13000
+                       and expected["price_microusd"] == 0,
+                       "Opus ledger job differs from registered slot")
+        job = row["job_id"]
+        sales._require(job not in jobs or jobs[job] == i, "duplicate Opus ledger job")
+        jobs[job] = i
+        sales._require(i not in by_slot, "repeated Opus attempt or call")
+        by_slot[i] = row
+        generation = row.get("provider_id")
+        if generation is not None:
+            sales._require(type(generation) is str and generation and generation not in generations
+                           and row.get("generation_unique") is True, "ambiguous Opus generation")
+            generations.add(generation)
+
+    def hash_ok(value):
+        return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+    out = []
+    for i, assignment, expected in slots:
+        row = by_slot.get(i)
+        if row is None:
+            out.append(dict(assignment=assignment, status="unresolved", ledger=None,
+                            integrity=dict(job_bound=False, call_bound=False, priced=False)))
+            continue
+        call_bound = (row.get("request_id") == "eval-0" and row.get("provider") == "openrouter"
+                      and row.get("funding_bound") is True and hash_ok(row.get("request_sha256")))
+        reserved, cost = row.get("reserved_microusd"), row.get("cost_microusd")
+        priced = (type(reserved) is int and 0 < reserved <= expected["budget_microusd"]
+                  and type(cost) is int and 0 < cost <= reserved)
+        price = row.get("price_microusd")
+        price_bound = (priced and type(price) is int
+                       and price == (cost * row["reward_rate_bps"] + 9999) // 10000)
+        provider_id = row.get("provider_id")
+        accepted = (row.get("status") == "accepted" and row.get("http_status") == 200
+                    and type(row.get("artifact_sha256")) is str
+                    and re.fullmatch(r"sha256:[0-9a-f]{64}", row["artifact_sha256"]) is not None
+                    and hash_ok(row.get("response_sha256"))
+                    and type(provider_id) is str and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}", provider_id)
+                    and row.get("generation_unique") is True)
+        integrity = dict(job_bound=True, call_bound=call_bound, priced=priced,
+                         price_bound=price_bound, accepted=accepted)
+        if not (call_bound and priced and price_bound and accepted):
+            out.append(dict(assignment=assignment, status="unresolved", ledger=None, integrity=integrity))
+            continue
+        ledger = {k: row[k] for k in ("job_id", "request_id", "request_sha256", "response_sha256",
+                                      "http_status", "provider_id", "reserved_microusd", "cost_microusd")}
+        binding = {k: row[k] for k in (*fields, "job_id", "miner_hotkey", "artifact_sha256", "reward_rate_bps")}
+        binding.update(original_price_microusd=expected["price_microusd"], recorded_price_microusd=price)
+        created, finished = row.get("created_at"), row.get("finished_at")
+        timing = None
+        if created is not None and finished is not None and finished >= created:
+            timing = dict(created_at=created.isoformat(), finished_at=finished.isoformat(),
+                          elapsed_ms=int((finished-created).total_seconds()*1000),
+                          source="native_job_created_to_finished")
+        out.append(dict(assignment=assignment, status="verified", ledger=ledger, job_binding=binding,
+                        job_timing=timing, integrity=integrity))
+    return out
+
+
+def read_opus_ledger(study, study_name, port, ca_file, *, pilot=False):
+    """Owner-executed read-only snapshot using the existing operator connection."""
+    from contextlib import closing
+    from scripts.arena_rds_migration import connect
+
+    batch, slots = _opus_ledger_scope(study, study_name, pilot)
+    with closing(connect(port, ca_file)) as db:
+        with db.cursor() as cursor:
+            cursor.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cursor.execute("SET LOCAL lock_timeout='2s'")
+            cursor.execute("SET LOCAL statement_timeout='10s'")
+            cursor.execute("SELECT current_setting('transaction_read_only')")
+            if cursor.fetchone()[0] != "on":
+                raise ValueError("read-only connection required")
+            cursor.execute(OPUS_LEDGER, (batch, len(slots)))
+            names = [field.name for field in cursor.description]
+            rows = []
+            for values in cursor:
+                sales._require(len(values) == len(names), "invalid Opus ledger projection")
+                rows.append(dict(zip(names, values)))
+    return opus_ledger_rows(study, study_name, rows, pilot=pilot)
 
 
 def saved(objects, job, depth):
@@ -75,6 +222,83 @@ def rows(study, batches, jobs_of, objects, identity):
         print(f"{open_jobs} jobs are still open and left out")
 
 
+def opus_rows(study, study_name, jobs_of, objects, identity, *, pilot=False):
+    """Private companion for separately approved, single-turn Opus comparisons.
+
+    A successful native worker stores its settled usage and monotonic duration in
+    the content-addressed artifact. Its one-turn journal is signature-checked by
+    next_body. This is an archived usage snapshot, not a fresh per-call ledger
+    read or a proof of the original reservation. Failed and open jobs remain
+    unresolved. The caller must independently authenticate the native job list,
+    vault identity, study pins and archive provenance before scoring.
+    """
+    batch, slots = _opus_ledger_scope(study, study_name, pilot)
+    count = len(study._slots)
+    jobs, seen_ids = {}, set()
+    for job in jobs_of(batch):
+        i = job["slot"]
+        sales._require(type(i) is int and 0 <= i < count and i not in jobs
+                       and type(job["job_id"]) is str and job["job_id"] and job["job_id"] not in seen_ids,
+                       "duplicate or invalid Opus job")
+        jobs[i] = job
+        seen_ids.add(job["job_id"])
+
+    for i, key, expected in slots:
+        job = jobs.get(i)
+        if job is None:
+            yield dict(assignment=key, status="unresolved", reason="missing_job")
+            continue
+        fields = ("batch_id", "slot", "scenario_id", "model", "budget_microusd", "attempt",
+                  "harness_commit", "mode")
+        sales._require(all(type(job.get(k)) is type(expected[k]) and job[k] == expected[k] for k in fields)
+                       and type(job.get("miner_hotkey")) is str and job["miner_hotkey"]
+                       and type(job.get("price_microusd")) is int and job["price_microusd"] >= 0
+                       and job.get("reward_rate_bps") in (None, 13000),
+                       "Opus job differs from registered slot")
+        public_job = {k: job[k] for k in (*fields, "job_id", "miner_hotkey", "status", "artifact_sha256",
+                                        "price_microusd")}
+        if "reward_rate_bps" in job:
+            public_job["reward_rate_bps"] = job["reward_rate_bps"]
+        if job["status"] != "accepted":
+            yield dict(assignment=key, job=public_job, status="unresolved", reason="job_not_accepted")
+            continue
+        try:
+            doc = read_artifact(objects, batch, job["job_id"], "sales-evaluation",
+                                {"sha256": job["artifact_sha256"]}, LIMIT)
+            sales._require(doc["job_id"] == job["job_id"] and doc["slot"] == i
+                           and len(doc["exchanges"]) == len(doc["latency_ms"]) == 1,
+                           "invalid one-turn Opus archive")
+            event, = doc["exchanges"]
+            ms, = doc["latency_ms"]
+            total = doc["settled_microusd"]
+            sales._require(set(event) == {"id", "request_sha256", "response_sha256", "cost_microusd",
+                                         "generation_id", "response", "vault_receipt"}
+                           and type(total) is int and 0 < total <= expected["budget_microusd"]
+                           and type(ms) is int and ms >= 0 and event["id"] == "eval-0"
+                           and type(event["cost_microusd"]) is int and event["cost_microusd"] == total,
+                           "Opus archive has no matching settled usage")
+            if job.get("reward_rate_bps") is not None:
+                sales._require(job["price_microusd"] == (total * job["reward_rate_bps"] + 9999) // 10000,
+                               "Opus recorded price differs from settled cost")
+            else:
+                sales._require(job["price_microusd"] > 0, "missing Opus recorded price")
+            # The native replay verifies the signature, request, response, job,
+            # model and transcript against the pinned study. Its synthetic rate
+            # here is the pinned 1.30x protocol rate, as in the standard export.
+            tail = study.next_body(key, wave=1, job=dict(job, price_microusd=expected["price_microusd"],
+                                                        reward_rate_bps=13000),
+                                   exchanges=[event], identity=identity)
+            sales._require(tail is None, "Opus archive did not end after one turn")
+        except (KeyError, TypeError, ValueError, OSError, trust.TrustError):
+            yield dict(assignment=key, job=public_job, status="unresolved", reason="archive_unconfirmed")
+            continue
+        yield dict(assignment=key, job=public_job, status="archived", event=event,
+                   archive=dict(artifact_sha256=job["artifact_sha256"], settled_microusd=total,
+                                latency_ms=ms, request_count=1,
+                                cost_source="native_sales_artifact_settled_usage",
+                                timing_source="native_sales_worker_monotonic_ms"))
+
+
 def main(argv=None):
     from lab_arena.service import S3ObjectStore
     from lab_arena.store import PostgrestTransport
@@ -84,9 +308,21 @@ def main(argv=None):
     parser.add_argument("study", choices=sorted(sales.STUDIES))
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--environment-file", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--out", type=Path)
+    output.add_argument("--opus-accounting-out", type=Path,
+                        help="write only the private signature and accounting export for approved Opus studies")
+    parser.add_argument("--opus-pilot", action="store_true", help="limit companion to the two opening slots")
     a = parser.parse_args(argv)
-    study, env = sales.installed(a.inputs, a.study), _read_scoped_environment(a.environment_file)
+    if a.opus_pilot and not a.opus_accounting_out:
+        parser.error("--opus-pilot requires --opus-accounting-out")
+    from lab_arena.collection_sales_studies import OPUS_COMPARISONS
+    if bool(a.opus_accounting_out) != (a.study in OPUS_COMPARISONS):
+        parser.error("only the dedicated accounting export may read an Opus comparison")
+    study = sales.installed(a.inputs, a.study)
+    if a.opus_accounting_out:
+        _opus_ledger_scope(study, a.study, a.opus_pilot)
+    env = _read_scoped_environment(a.environment_file)
     missing = [name for name in NEEDED if not env.get(name)]
     if missing:
         parser.error(f"the environment file does not set {', '.join(missing)}")
@@ -95,10 +331,19 @@ def main(argv=None):
     trust.on_chain(deployment, identity, trust.BASE_RPC)
     database = PostgrestTransport(env["LAB_ARENA_SUPABASE_URL"], service_key=env["LAB_ARENA_SERVICE_KEY"])
     objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
-    lines = list(rows(study, sales.STUDIES[a.study]["batches"],
-                      lambda batch: database.rpc("collection_batch_jobs_v1", {"p_batch": batch}), objects, identity))
-    with os.fdopen(os.open(a.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as out:
+    def jobs_of(batch):
+        return database.rpc("collection_batch_jobs_v1", {"p_batch": batch})
+
+    if a.opus_accounting_out:
+        lines = list(opus_rows(study, a.study, jobs_of, objects, identity, pilot=a.opus_pilot))
+    else:
+        lines = list(rows(study, sales.STUDIES[a.study]["batches"], jobs_of, objects, identity))
+    path = a.opus_accounting_out or a.out
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as out:
         out.writelines(json.dumps(line, sort_keys=True) + "\n" for line in lines)
+    if a.opus_accounting_out:
+        print(json.dumps(dict(opus_archive_status=dict(Counter(line["status"] for line in lines))), sort_keys=True))
+        return
     print(json.dumps(dict(jobs=dict(Counter(line["status"] for line in lines)), registered=len(study._slots),
                           settled_microusd=sum(t["cost_microusd"] for line in lines for t in line["turns"]))))
 

@@ -48,7 +48,10 @@ def opus_caps(name):
 
 # Separate from generated study entries. Populate only with reviewed, approved
 # batch IDs after source clearance. A batch commits to both files and source.
-OPUS_RETENTION_BATCHES = {}
+OPUS_RETENTION_BATCHES = {
+    # 1252 only. SQL 1269 separately limits the opening to the first two slots.
+    "pool-0b62f29ac5bbbd32e514cec6d1f20b0433a73e140898891f9d4207a8f29d450a": "opus-decision-1252",
+}
 
 
 def approved_opus_batch(batch, model):

@@ -502,7 +502,7 @@ def test_opus_workflows_reject_repeats_and_overflow_reordering():
             ready._check_opus_order(routing, valid | change)
 
 
-def test_1252_public_batch_is_distinct_from_retention_approval():
+def test_1252_public_batch_is_distinct_from_retention_approval(monkeypatch):
     from lab_arena import collection_prices as prices, collection_sales_studies as studies
 
     name = "opus-decision-1252"
@@ -514,9 +514,34 @@ def test_1252_public_batch_is_distinct_from_retention_approval():
     assert (entry["templates"], entry["design"]) == (
         "3fdb3ffd56801197618132d4358881d94e880bf1fc59611e1cd9b8a38e4747dc",
         "84089cff9dd20c1c1ac5321e61ea26e75f0b70fe301f2eb4e902923adf85d556")
+    routes = {ranked.OPUS_56: "google-vertex/global"}
+    assert studies.OPUS_RETENTION_BATCHES == {bid: name}
+    assert prices.sales_safety_routes(bid) == routes
+    assert prices.safety_retention_allowed(bid, routes, ranked.OPUS_56)
+    assert not prices.safety_retention_allowed(bid, routes, ranked.OPUS_56, correction=True)
+    assert not prices.safety_retention_allowed(bid, {ranked.OPUS_56: "google-vertex"}, ranked.OPUS_56)
+    assert not prices.safety_retention_allowed(bid, routes, ranked.FABLE)
+    assert not prices.safety_retention_allowed("pool-" + "0" * 64, routes, ranked.OPUS_56)
+
+    # Verify the public projection against the approved operator SQL without the private inputs.
+    sql = Path(prepare.__file__).with_name("1269-opus-decision-1252-register.sql").read_bytes()
+    inventory = json.loads(sql.split(b"$pins$")[1])
+    scopes = [summary for _, _, _, summary in sales.opus_plan(name)]
+    assert (inventory["bid"], inventory["route"], inventory["model"]) == (bid, routes[ranked.OPUS_56], ranked.OPUS_56)
+    assert [s["scope_sha256"] for s in scopes] == inventory["scopes"]
+    assert len(scopes) == 160 and sum(s["slot_count"] for s in scopes) == 3168
+    assert (scopes[0]["slot_count"], scopes[0]["max_spend_microusd"]) == (2, 384370)
+    assert scopes[0]["scope_sha256"] == "a05298f57e7d08255acd737c07d0d75f1e71d0f190057cf27ec671bc4b040157"
+    assert ranked.digest({name: dict(registration=entry, scopes=sorted(inventory["scopes"]))}) == (
+        "95c3f6d1e229731fee376feb7889b1f62795555d27f26b489c2ebc4b1f9c5746")
+
+    # Withdrawal of the allowance must block even an otherwise unchanged, registered batch.
+    monkeypatch.delitem(studies.OPUS_RETENTION_BATCHES, bid)
     assert bid not in studies.OPUS_RETENTION_BATCHES
     assert not studies.approved_opus_batch(bid, ranked.OPUS_56)
     assert prices.sales_safety_routes(bid) is None
+    with pytest.raises(ValueError, match="unapproved Opus batch"):
+        sales.opus_plan(name)
     with pytest.raises(ValueError, match="already registered"):
         prepare.pin(name, SOURCE, *opus_example(name))
 

@@ -176,6 +176,10 @@ def test_only_registered_sales_astra_batches_may_use_the_named_tier(monkeypatch)
     collection_vault.route_prices.cache_clear()
 
 
+# December 28, independent of all Sales 1000 approvals and the implementation registry.
+DECISION_1252 = "pool-0b62f29ac5bbbd32e514cec6d1f20b0433a73e140898891f9d4207a8f29d450a"
+
+
 def test_only_registered_sales_sol_batches_may_use_the_named_tier(monkeypatch):
     """Approved December 25, separately from Astra, for the fictional Sales 1000 cases on OpenAI only."""
     from lab_arena.collection_sales_index import BATCHES, LATER_ARMS
@@ -184,9 +188,11 @@ def test_only_registered_sales_sol_batches_may_use_the_named_tier(monkeypatch):
     pins = LATER_ARMS[SOL]
     assert prices.SALES_SOL_ROUTES == OPENAI_ROUTES == {SOL: "openai"} and len(pins) == 15
     assert {b for b in BATCHES if prices.sales_safety_routes(b) == OPENAI_ROUTES} == pins.keys()
-    # Every Sales batch outside the four named arms stays strict.
+    # Only the original four arms and the separately approved 1252 batch may use this tier.
     named = (SOL, astra, ranked_campaign.OPUS_56, ranked_campaign.FABLE)
-    assert {b for b in BATCHES if prices.sales_safety_routes(b)} == {b for m in named for b in LATER_ARMS[m]}
+    legacy = {b for m in named for b in LATER_ARMS[m]}
+    assert DECISION_1252 not in legacy
+    assert {b for b in BATCHES if prices.sales_safety_routes(b)} == legacy | {DECISION_1252}
     for roster in pins:
         assert prices.safety_retention_allowed(roster, OPENAI_ROUTES, SOL)
         assert not prices.safety_retention_allowed(roster, OPENAI_ROUTES, SOL, correction=True)
@@ -216,7 +222,7 @@ def test_only_registered_sales_sol_batches_may_use_the_named_tier(monkeypatch):
 
 @pytest.mark.parametrize("model", [ranked_campaign.OPUS_56, ranked_campaign.FABLE])
 def test_only_registered_sales_batches_may_use_a_model_no_provider_lists_as_zero_retention(monkeypatch, model):
-    """Approved December 25 for the fictional Sales 1000 cases: one exact Google route per model."""
+    """Keep the December 25 arms intact and require a distinct December 28 Opus batch."""
     from lab_arena.collection_sales_index import BATCHES, LATER_ARMS
 
     google = "google-vertex/global"
@@ -226,8 +232,10 @@ def test_only_registered_sales_batches_may_use_a_model_no_provider_lists_as_zero
     assert ranked_campaign.SALES_RETAINED_ROUTES == (
         {ranked_campaign.OPUS_56: google}, {ranked_campaign.FABLE: google})
     pins = LATER_ARMS[model]
-    assert len(pins) == 15 and {b for b in BATCHES if prices.sales_safety_routes(b) == routes} == pins.keys()
-    for roster in pins:
+    assert len(pins) == 15
+    approved = set(pins) | ({DECISION_1252} if model == ranked_campaign.OPUS_56 else set())
+    assert {b for b in BATCHES if prices.sales_safety_routes(b) == routes} == approved
+    for roster in approved:
         assert prices.safety_retention_allowed(roster, routes, model)
         assert not prices.safety_retention_allowed(roster, routes, model, correction=True)
         for wrong in ({model: "anthropic"}, {model: "azure"}, {**routes, other_model: google}):
@@ -252,6 +260,13 @@ def test_only_registered_sales_batches_may_use_a_model_no_provider_lists_as_zero
 
     table = endpoint_prices(routes, models=[model], roster=roster, open_url=unlisted())
     assert table["safety_retention"] == {"roster": roster, "models": [model]}
+    if model == ranked_campaign.OPUS_56:
+        result = endpoint_prices(routes, models=[model], roster=DECISION_1252, open_url=unlisted())
+        assert result["safety_retention"] == {"roster": DECISION_1252, "models": [model]}
+        for wrong in (unlisted(tag="google-vertex"), unlisted(revision=model + "-20270101"),
+                      unlisted(effort=("reasoning",)), unlisted(completion="0.001")):
+            with pytest.raises(CatalogError):
+                endpoint_prices(routes, models=[model], roster=DECISION_1252, open_url=wrong)
     for wrong in (None, next(iter(LATER_ARMS[other_model])), next(iter(LATER_ARMS[SOL])), roster + "x"):
         with pytest.raises(CatalogError, match="strict zero-retention"):
             endpoint_prices(routes, models=[model], roster=wrong, open_url=unlisted())

@@ -1,8 +1,9 @@
 """Synthetic signed confirmation archives. No model, network or payment calls."""
 
 from base64 import b64encode
+from collections import Counter
 from hashlib import sha256
-from itertools import product
+from itertools import permutations, product
 import json
 import time
 from types import SimpleNamespace
@@ -301,9 +302,9 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
         started = receipts.time.time()
         first_job = started + warmup
         with (folder / f"run-{repeat}.jsonl").open("xb") as stream:
-            for index, key in enumerate(sorted(plan["cases"])):
+            for index, (key, order) in enumerate(sponsor.workflow_schedule(plan["cases"], repeat)):
                 case = plan["cases"][key]
-                for position, arm in enumerate(sponsor.arm_order(index, repeat)):
+                for position, arm in enumerate(order):
                     model = models[arm]
                     candidate = arm == "candidate"
                     result = "miss" if (gain in ("quality", "expensive", "lost_effect") and not candidate and case["permitted"]
@@ -1566,6 +1567,48 @@ def test_abort_cannot_charge_for_same_planned_job_twice(sample):
         receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
                                     registered_launch=canonical(launch), cancelled=True, state=state)
 
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 6, 32, 5120])
+def test_workflow_schedule_balances_each_permission_and_lane(n):
+    groups = list(product(LANES, (False, True)))
+    cases = {canonical([i, lane, allowed]): dict(lane=lane, permitted=allowed)
+             for i in range(n) for lane, allowed in groups}
+    first = list(sponsor.workflow_schedule(cases, 0))
+    second = list(sponsor.workflow_schedule(dict(reversed(cases.items())), 1))
+    assert [key for key, _ in first] == sorted(cases)
+    assert second == [(key, order[::-1]) for key, order in first]
+    orders = Counter({order: n for order in permutations(sponsor.ARMS)})
+    assert Counter(order for _, order in first) == orders
+    for lane, allowed in groups:
+        rows = [order for key, order in first
+                if cases[key]["lane"] == lane and cases[key]["permitted"] == allowed]
+        assert len(rows) == n
+        counts = [rows.count(order) for order in orders]
+        assert max(counts) - min(counts) <= 1
+        # If slots add 0, 1 and 2 ms, reversing the second run alone
+        # cannot fix a difference in either run's per-group sums.
+        assert all(a == b[::-1] for a, b in zip(rows[::2], rows[1::2]))
+        for arm in sponsor.ARMS:
+            assert abs(sum(order.index(arm) for order in rows) - n) <= n % 2
+
+
+def test_global_rotation_fails_when_an_arm_moves_within_a_group(sample):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer)
+    path = folder / "run-0.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    # A globally balanced archive can still favor one arm within a slice.
+    for i in range(0, len(lines), 3):
+        order = sponsor.arm_order(i // 3, 0)
+        group = lines[i:i + 3]
+        lines[i:i + 3] = sorted(group, key=lambda line: order.index(json.loads(line)["arm"]))
+    path.write_bytes(b"".join(lines))
+    _resign(folder / "run-0.json", recorder, receipts.RUN_HASH, archive=sha256(path.read_bytes()).hexdigest())
+    settle(folder, recorder, billing, read(folder / "invoice.json")["charges"],
+           launch=read(folder / "release.json")["launch"])
+    with pytest.raises(ValueError, match="arm order"):
+        receipts.reconstruct(state, folder, trust)
 
 
 def test_completed_work_must_counterbalance_the_three_arms(sample):

@@ -398,8 +398,8 @@ def probe_issuance(trust, work, proof):
         yield
 
 
-def check_captures(trust, directory):
-    """Replay every registered workflow without recording a score or a release."""
+def inspect_workflows(trust, directory, inspect, *, complete):
+    """Apply the same cohort checks before signatures and during signed inspection."""
     with ledger(trust) as (db, state):
         discovery = state["stage"] == "discovery"
         if discovery:
@@ -410,7 +410,7 @@ def check_captures(trust, directory):
             require(state["stage"] == "confirmation", "no open workflow")
             keys = [state["reservation"]]
         records = {key: _launch_record(db, trust, key) for key in keys}
-        require(any(records.values()), "missing registered launch")
+        require(any(records.values()) and (not complete or all(records.values())), "missing registered launch")
 
     # Release the writer lock while reading the private archives.
     receipts.baseline_originals(directory, (state["lock"] if discovery else state)["baseline"])
@@ -420,7 +420,7 @@ def check_captures(trust, directory):
             continue
         scope = launch_scope(state, key)
         folder = directory / scope["finalist"] if discovery else directory
-        summary, window, evidence = receipts.inspect_captures(
+        summary, window, evidence = inspect(
             scope, folder, trust, record["launch"], grades, drafts)
         checks.append(summary)
         windows.append(window)
@@ -435,7 +435,13 @@ def check_captures(trust, directory):
             bindings = ",".join("?" for _ in batch)
             require(not db.execute(f"SELECT 1 FROM used WHERE ref IN ({bindings}) LIMIT 1", batch).fetchone(),
                     "reused evidence")
-    return dict(**HOLD, stage="captures_only", checks=checks, unregistered=len(keys) - len(checks))
+    return checks, len(keys) - len(checks)
+
+
+def check_captures(trust, directory):
+    """Replay every registered workflow without recording a score or a release."""
+    checks, missing = inspect_workflows(trust, directory, receipts.inspect_captures, complete=False)
+    return dict(**HOLD, stage="captures_only", checks=checks, unregistered=missing)
 
 
 def compare(trust, directory):
@@ -705,6 +711,8 @@ def main(argv=None):
     command("launch-request", "folder", "observation")
     command("launch", "folder", "signed")
     command("launch-status", "reservation")
+    command("prepare-readings", "folder", "queue")
+    command("assemble-captures", "folder", "staging")
     command("check-captures", "folder")
     command("compare", "directory")
     command("confirm-draw", "pool", "folder")
@@ -746,6 +754,13 @@ def main(argv=None):
         result = launch(trust, args.folder, load(args.signed))
     elif args.command == "launch-status":
         result = launch_status(trust, args.reservation)
+    elif args.command in ("prepare-readings", "assemble-captures"):
+        from . import recording
+
+        if args.command == "prepare-readings":
+            result = recording.prepare(trust, args.folder, args.queue)
+        else:
+            result = recording.assemble(trust, args.folder, args.staging)
     elif args.command == "check-captures":
         result = check_captures(trust, args.folder)
     elif args.command == "compare":

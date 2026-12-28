@@ -24,6 +24,28 @@ OPUS_COMPARISONS = {
     "opus-escalation-1267-9": ("opus-escalation-2026-12-28", "OpusOriginalEscalation9", 1584),
 }
 
+# The native table supports at most 4,096 slots per batch. The two
+# overflow batches are held through the four original opening audits.
+# No registration, history permission or approved batch is supplied here.
+OPUS_ROUTING = {
+    f"opus-routing-1253-d{depth}p{part}": (depth, part, size)
+    for depth, sizes in ((1, (4082, 78)), (2, (4082, 878)), (3, (480,)), (4, (640,)))
+    for part, size in enumerate(sizes, 1)
+}
+OPUS_COMPARISONS.update({
+    name: ("opus-routing-2026-12-28", f"OpusOriginalRoutingD{depth}P{part}", size)
+    for name, (depth, part, size) in OPUS_ROUTING.items()
+})
+
+
+def opus_caps(name):
+    """Reviewed upper bound per exchange, including all prior history."""
+    if name not in OPUS_COMPARISONS:
+        raise ValueError("unknown Opus comparison")
+    depth = OPUS_ROUTING[name][0] if name in OPUS_ROUTING else 1
+    return [192185, 225608, 259032, 292455][:depth]
+
+
 # Separate from generated study entries. Populate only with reviewed, approved
 # batch IDs after source clearance. A batch commits to both files and source.
 OPUS_RETENTION_BATCHES = {}

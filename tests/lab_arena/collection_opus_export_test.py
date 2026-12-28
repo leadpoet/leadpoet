@@ -38,7 +38,9 @@ class OpusArchiveTest(unittest.TestCase):
 
         sales = module("lab_arena.collection_sales_workflows", _require=require)
         ranked = module("lab_arena.ranked_campaign", OPUS_56="opus")
+        self.caps = [192185]
         studies = module("lab_arena.collection_sales_studies", OPUS_COMPARISONS={"study": ()},
+                         opus_caps=lambda name: self.caps,
                          STUDIES={"study": {"batches": {self.batch: 4}}},
                          approved_opus_batch=lambda batch, model: batch == self.batch and model == "opus")
         def read(objects, batch, job, kind, link, limit):
@@ -157,6 +159,44 @@ class OpusArchiveTest(unittest.TestCase):
                     rows[0]["generation_unique"] = False
                 with self.assertRaises(ValueError):
                     self.ledger_rows(self.study, "study", rows, pilot=change == "pilot")
+
+    def test_exact_journal_ledger_and_one_reward_per_job(self):
+        self.caps = [192185, 225608]
+        for key, job in zip(self.slots, self.jobs):
+            job["budget_microusd"] = self.slots[key]["budget_microusd"] = sum(self.caps)
+        first = self.artifacts["j0"]
+        first["exchanges"].append(dict(first["exchanges"][0], id="eval-1", generation_id="next", cost_microusd=11))
+        first.update(latency_ms=[30, 35], settled_microusd=31)
+        self.jobs[0]["price_microusd"] = 41
+        prior = self.study.next_body
+        def validate(key, **kwargs):
+            if key != "a0":
+                return prior(key, **kwargs)
+            require([row["id"] for row in kwargs["exchanges"]] == ["eval-0", "eval-1"], "truncated")
+        self.study.next_body = validate
+        rows = self.ledger_fixture()
+        rows.insert(1, dict(rows[0], request_id="eval-1", provider_id="next", cost_microusd=11))
+        journal, second, *_ = self.collect()
+        self.assertEqual(journal["archive"]["request_count"], 2)
+        self.assertEqual(journal["archive"]["latency_ms"], [30, 35])
+        self.assertEqual(second["archive"]["request_count"], 1)
+        confirmed, *other = self.ledger_rows(self.study, "study", rows)
+        self.assertEqual(confirmed["job_binding"]["recorded_price_microusd"], 41)
+        self.assertEqual(confirmed["ledger"]["cost_microusd"], 31)
+        self.assertEqual([c["cost_microusd"] for c in confirmed["ledger"]["calls"]], [20, 11])
+        self.assertEqual(confirmed["job_timing"]["elapsed_ms"], 10000)
+        self.assertEqual(len(other), 3)
+        for change in (dict(request_id="eval-2"), dict(reserved_microusd=225609),
+                       dict(cost_microusd=12), dict(funding_bound=False), dict(http_status=500)):
+            bad = [rows[0], dict(rows[1], **change), *rows[2:]]
+            self.assertEqual(self.ledger_rows(self.study, "study", bad)[0]["status"], "unresolved")
+        for change in (dict(job_id="other"), dict(miner_hotkey="other"), dict(provider_id="g0"),
+                       dict(artifact_sha256="sha256:" + "9"*64), dict(price_microusd=999)):
+            with self.assertRaises(ValueError):
+                self.ledger_rows(self.study, "study", [rows[0], dict(rows[1], **change), *rows[2:]])
+        first["exchanges"].reverse()
+        self.assertEqual(self.collect()[0]["status"], "unresolved")
+
     def test_readback_requires_read_only_transaction(self):
         db, cursor = MagicMock(), MagicMock()
         db.cursor.return_value.__enter__.return_value = cursor

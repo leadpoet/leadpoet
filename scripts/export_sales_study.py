@@ -3,7 +3,7 @@
     python -m scripts.export_sales_study fresh-code-832 --inputs <experiment inputs>
                                          --environment-file <file> --out <new private file>
 
-For approved single-turn Opus studies, use --opus-accounting-out instead of --out. Add --opus-pilot to read
+For approved Opus studies, use --opus-accounting-out instead of --out. Add --opus-pilot to read
 only the two opening artifacts. Independently read the ledger in authorized operator custody with read_opus_ledger.
 Unresolved slots block scoring. Never infer permission or downstream payment from the recorded price.
 
@@ -80,6 +80,8 @@ def opus_ledger_rows(study, study_name, rows, *, pilot=False):
     It neither authenticates an artifact nor authorizes any action.
     """
     batch, slots = _opus_ledger_scope(study, study_name, pilot)
+    from lab_arena.collection_sales_studies import opus_caps
+    caps = opus_caps(study_name)
     by_slot, jobs, generations = {}, {}, set()
     for row in rows:
         i = row["slot"]
@@ -97,8 +99,14 @@ def opus_ledger_rows(study, study_name, rows, *, pilot=False):
         job = row["job_id"]
         sales._require(job not in jobs or jobs[job] == i, "duplicate Opus ledger job")
         jobs[job] = i
-        sales._require(i not in by_slot, "repeated Opus attempt or call")
-        by_slot[i] = row
+        items = by_slot.setdefault(i, [])
+        sales._require(len(items) < len(caps), "repeated Opus attempt or call")
+        if items:
+            binding = (*fields, "job_id", "reward_rate_bps", "miner_hotkey", "artifact_sha256", "status",
+                       "price_microusd", "created_at", "finished_at")
+            sales._require(all(type(row.get(k)) is type(items[0].get(k)) and row.get(k) == items[0].get(k)
+                               for k in binding), "Opus job changed between calls")
+        items.append(row)
         generation = row.get("provider_id")
         if generation is not None:
             sales._require(type(generation) is str and generation and generation not in generations
@@ -110,33 +118,38 @@ def opus_ledger_rows(study, study_name, rows, *, pilot=False):
 
     out = []
     for i, assignment, expected in slots:
-        row = by_slot.get(i)
-        if row is None:
+        items = by_slot.get(i)
+        if not items:
             out.append(dict(assignment=assignment, status="unresolved", ledger=None,
                             integrity=dict(job_bound=False, call_bound=False, priced=False)))
             continue
-        call_bound = (row.get("request_id") == "eval-0" and row.get("provider") == "openrouter"
-                      and row.get("funding_bound") is True and hash_ok(row.get("request_sha256")))
-        reserved, cost = row.get("reserved_microusd"), row.get("cost_microusd")
-        priced = (type(reserved) is int and 0 < reserved <= expected["budget_microusd"]
-                  and type(cost) is int and 0 < cost <= reserved)
+        row = items[0]
+        call_bound = all(c.get("request_id") == f"eval-{n}" and c.get("provider") == "openrouter"
+                         and c.get("funding_bound") is True and hash_ok(c.get("request_sha256"))
+                         for n, c in enumerate(items))
+        priced = (expected["budget_microusd"] == sum(caps)
+                  and all(type(c.get("reserved_microusd")) is int and type(c.get("cost_microusd")) is int
+                          and 0 < c["cost_microusd"] <= c["reserved_microusd"] <= caps[n]
+                          for n, c in enumerate(items)))
+        cost = sum(c["cost_microusd"] for c in items) if priced else None
         price = row.get("price_microusd")
         price_bound = (priced and type(price) is int
                        and price == (cost * row["reward_rate_bps"] + 9999) // 10000)
-        provider_id = row.get("provider_id")
-        accepted = (row.get("status") == "accepted" and row.get("http_status") == 200
-                    and type(row.get("artifact_sha256")) is str
+        accepted = (row.get("status") == "accepted" and type(row.get("artifact_sha256")) is str
                     and re.fullmatch(r"sha256:[0-9a-f]{64}", row["artifact_sha256"]) is not None
-                    and hash_ok(row.get("response_sha256"))
-                    and type(provider_id) is str and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}", provider_id)
-                    and row.get("generation_unique") is True)
+                    and all(c.get("http_status") == 200 and hash_ok(c.get("response_sha256"))
+                            and type(c.get("provider_id")) is str
+                            and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}", c["provider_id"])
+                            and c.get("generation_unique") is True for c in items))
         integrity = dict(job_bound=True, call_bound=call_bound, priced=priced,
                          price_bound=price_bound, accepted=accepted)
         if not (call_bound and priced and price_bound and accepted):
             out.append(dict(assignment=assignment, status="unresolved", ledger=None, integrity=integrity))
             continue
-        ledger = {k: row[k] for k in ("job_id", "request_id", "request_sha256", "response_sha256",
-                                      "http_status", "provider_id", "reserved_microusd", "cost_microusd")}
+        calls = [{k: c[k] for k in ("job_id", "request_id", "request_sha256", "response_sha256",
+                                    "http_status", "provider_id", "reserved_microusd", "cost_microusd")}
+                 for c in items]
+        ledger = calls[0] if len(caps) == 1 else dict(calls=calls, cost_microusd=cost)
         binding = {k: row[k] for k in (*fields, "job_id", "miner_hotkey", "artifact_sha256", "reward_rate_bps")}
         binding.update(original_price_microusd=expected["price_microusd"], recorded_price_microusd=price)
         created, finished = row.get("created_at"), row.get("finished_at")
@@ -223,16 +236,18 @@ def rows(study, batches, jobs_of, objects, identity):
 
 
 def opus_rows(study, study_name, jobs_of, objects, identity, *, pilot=False):
-    """Private companion for separately approved, single-turn Opus comparisons.
+    """Private companion for separately approved Opus comparisons.
 
     A successful native worker stores its settled usage and monotonic duration in
-    the content-addressed artifact. Its one-turn journal is signature-checked by
+    the content-addressed artifact. Its full journal is signature-checked by
     next_body. This is an archived usage snapshot, not a fresh per-call ledger
     read or a proof of the original reservation. Failed and open jobs remain
     unresolved. The caller must independently authenticate the native job list,
     vault identity, study pins and archive provenance before scoring.
     """
     batch, slots = _opus_ledger_scope(study, study_name, pilot)
+    from lab_arena.collection_sales_studies import opus_caps
+    caps = opus_caps(study_name)
     count = len(study._slots)
     jobs, seen_ids = {}, set()
     for job in jobs_of(batch):
@@ -265,17 +280,19 @@ def opus_rows(study, study_name, jobs_of, objects, identity, *, pilot=False):
         try:
             doc = read_artifact(objects, batch, job["job_id"], "sales-evaluation",
                                 {"sha256": job["artifact_sha256"]}, LIMIT)
+            events, times = doc["exchanges"], doc["latency_ms"]
             sales._require(doc["job_id"] == job["job_id"] and doc["slot"] == i
-                           and len(doc["exchanges"]) == len(doc["latency_ms"]) == 1,
-                           "invalid one-turn Opus archive")
-            event, = doc["exchanges"]
-            ms, = doc["latency_ms"]
+                           and type(events) is list and type(times) is list
+                           and 1 <= len(events) == len(times) <= len(caps)
+                           and sum(caps) == expected["budget_microusd"], "invalid Opus archive")
             total = doc["settled_microusd"]
-            sales._require(set(event) == {"id", "request_sha256", "response_sha256", "cost_microusd",
-                                         "generation_id", "response", "vault_receipt"}
-                           and type(total) is int and 0 < total <= expected["budget_microusd"]
-                           and type(ms) is int and ms >= 0 and event["id"] == "eval-0"
-                           and type(event["cost_microusd"]) is int and event["cost_microusd"] == total,
+            for n, (event, ms) in enumerate(zip(events, times)):
+                sales._require(set(event) == {"id", "request_sha256", "response_sha256", "cost_microusd",
+                                             "generation_id", "response", "vault_receipt"}
+                               and type(ms) is int and ms >= 0 and event["id"] == f"eval-{n}"
+                               and type(event["cost_microusd"]) is int and 0 < event["cost_microusd"] <= caps[n],
+                               "Opus archive has an unpriced or unexpected exchange")
+            sales._require(type(total) is int and total == sum(e["cost_microusd"] for e in events),
                            "Opus archive has no matching settled usage")
             if job.get("reward_rate_bps") is not None:
                 sales._require(job["price_microusd"] == (total * job["reward_rate_bps"] + 9999) // 10000,
@@ -287,14 +304,15 @@ def opus_rows(study, study_name, jobs_of, objects, identity, *, pilot=False):
             # here is the pinned 1.30x protocol rate, as in the standard export.
             tail = study.next_body(key, wave=1, job=dict(job, price_microusd=expected["price_microusd"],
                                                         reward_rate_bps=13000),
-                                   exchanges=[event], identity=identity)
-            sales._require(tail is None, "Opus archive did not end after one turn")
+                                   exchanges=events, identity=identity)
+            sales._require(tail is None, "unfinished Opus archive")
         except (KeyError, TypeError, ValueError, OSError, trust.TrustError):
             yield dict(assignment=key, job=public_job, status="unresolved", reason="archive_unconfirmed")
             continue
-        yield dict(assignment=key, job=public_job, status="archived", event=event,
+        proof = dict(event=events[0]) if len(caps) == 1 else dict(events=events)
+        yield dict(assignment=key, job=public_job, status="archived", **proof,
                    archive=dict(artifact_sha256=job["artifact_sha256"], settled_microusd=total,
-                                latency_ms=ms, request_count=1,
+                                latency_ms=times[0] if len(caps) == 1 else times, request_count=len(events),
                                 cost_source="native_sales_artifact_settled_usage",
                                 timing_source="native_sales_worker_monotonic_ms"))
 

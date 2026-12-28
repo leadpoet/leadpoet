@@ -552,7 +552,7 @@ def _resign(path, signer, kind, **changes):
 @pytest.mark.parametrize("fault,reason", [
     ("two mistaken", "reader control"), ("one mistaken", "reader control"),
     ("positive missed", "reader control"), ("omitted", "incomplete blind ratings"),
-    ("extra charge", "review charges"),
+    ("extra charge", "review charges"), ("missing receipt", "receipt"),
 ])
 def test_private_controls_check_each_signed_reader_on_actual_packets(sample, fault, reason):
     folder, state, recorder, billing, reviewer, trust = sample
@@ -569,8 +569,9 @@ def test_private_controls_check_each_signed_reader_on_actual_packets(sample, fau
         victim, = (row for row in rows if row["packet"] == packet)
         if fault == "omitted":
             rows.remove(victim)
-        elif fault == "extra charge":
-            victim["calls"].append(dict(provider="review", request_id="unpaid-" + name, cost_micros=1))
+        elif fault in ("extra charge", "missing receipt"):
+            call = dict(provider="review", request_id="unpaid-" + name, cost_micros=1)
+            victim["calls"].append(_shared_call(call) if fault == "extra charge" else call)
         else:
             victim["rating"] = rating("miss" if fault == "positive missed" else "pass")
         amended = original(folder, b"".join((json.dumps(row) + "\n").encode() for row in rows))

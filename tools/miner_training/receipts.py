@@ -572,8 +572,8 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
     rows = {}
     if passed_drafts is None:
         passed_drafts = {}
-    schedule = sponsor.workflow_schedule(cases, manifest["repeat"])
-    positions = {key: (i, order) for i, (key, order) in enumerate(schedule)}
+    schedule = sponsor.workflow_schedule(cases, manifest.get("repeat"))
+    slots = ((key, arm) for key, order in schedule for arm in order)
     for line, item in _archive_lines(path, manifest["archive"]):
         fields(item, "case arm model attempt raw result input_tokens tokens wall_ms")
         arm = item["arm"]
@@ -607,8 +607,7 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         case = item["case"]
         verdict = _reading_packet(case, exchange, metadata, history, steps, reading_keys)
         require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
-        position, order = positions[case]
-        require(position == len(rows) - 1 and arm == order[len(row)], "invalid case or arm order")
+        require(next(slots, None) == (case, arm), "invalid case or arm order")
         require(trace["started_ms"] >= last_finished, "overlapping work")
         last_finished = trace["finished_ms"]
         overhead = funding.amount(trace["overhead_micros"])

@@ -241,6 +241,8 @@ def _prepare_champion_discovery(f, monkeypatch):
         assert read(drawn)["plan"] == read(f.bundle)["plan"]
         launch = access.launch(fixture_chain(), read(drawn)["assignment"])
         entry_folder = records / f.reveal["adapter"]
+        with pytest.raises(ValueError, match="action probe requires"):
+            champion.launch_request(trust, entry_folder, dict(launch, worker={}))
         request = champion.launch_request(trust, entry_folder, launch)
         signed_launch = sign_document(f.authority, request, hash_field=champion.LAUNCH_HASH)
         launch = champion.launch(trust, entry_folder, signed_launch)["launch"]

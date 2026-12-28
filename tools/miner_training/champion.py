@@ -286,7 +286,20 @@ def launch_scope(state, reservation):
     return state
 
 
-def launch_body(state, reserve, launch):
+def _check_worker_windows(db, trust, state, launch):
+    """Check the active discovery reservations, including simultaneous requests."""
+    if state["stage"] != "discovery" or "worker" not in launch:
+        return
+    launches = [launch]
+    for grant in state["admissions"].values():
+        record = _launch_record(db, trust, grant[receipts.RESERVE_HASH])
+        if record is not None:
+            launches.append(record["launch"])
+    sponsor.exclusive_windows((row["worker"]["device"], row["issued"], row["worker"]["expires"])
+                              for row in launches)
+
+
+def launch_body(db, trust, state, reserve, launch, folder):
     key = reserve[receipts.RESERVE_HASH]
     scope = launch_scope(state, key)
     require(reserve["protocol"] == scope["plan"]["protocol"] and
@@ -295,8 +308,10 @@ def launch_body(state, reserve, launch):
     require(receipts.active(reserve), "inactive funding")
     access.verify_launch(launch, state["assignment"])
     require(reserve["issued"] <= launch["issued"] < reserve["expires"], "launch outside funding window")
+    originals = receipts.worker_evidence(folder, reserve, launch, scope["baseline"]["hardware"])
+    _check_worker_windows(db, trust, state, launch)
     access.fresh_launch(launch, time.time())
-    return dict(head=canonical(scope), reservation=key, launch=launch, limits=scope["baseline"]["limits"])
+    return dict(head=canonical(scope), reservation=key, launch=launch, limits=scope["baseline"]["limits"]), originals
 
 
 def launch_request(trust, folder, observation):
@@ -304,7 +319,8 @@ def launch_request(trust, folder, observation):
     with ledger(trust) as (db, state):
         reserve = receipts.reservation(folder, trust)
         require(registered_launch(db, trust, reserve[receipts.RESERVE_HASH]) is None, "launch already registered")
-        return sponsor.unsigned(launch_body(state, reserve, observation), LAUNCH_HASH)
+        body, _ = launch_body(db, trust, state, reserve, observation, folder)
+        return sponsor.unsigned(body, LAUNCH_HASH)
 
 
 def launch(trust, folder, observation):
@@ -315,8 +331,9 @@ def launch(trust, folder, observation):
         reserve = receipts.reservation(folder, trust)
         key = reserve[receipts.RESERVE_HASH]
         require(registered_launch(db, trust, key) is None, "launch already registered")
-        body = launch_body(state, reserve, observation["launch"])
+        body, originals = launch_body(db, trust, state, reserve, observation["launch"], folder)
         require(canonical({k: observation[k] for k in body}) == canonical(body), "wrong launch scope")
+        funding.consume(db, key, originals)
         # A pre-signed capture cannot know this reservation's registration nonce.
         bound = dict(observation["launch"], registration=secrets.token_hex(32), registered=int(time.time()))
         record = dict(certificate=observation, launch=bound)

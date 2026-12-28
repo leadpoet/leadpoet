@@ -100,17 +100,20 @@ def verify(document, trust, stage, head, offers, *, prior_owners=None):
                 receipt=document[ASSIGNMENT_HASH])
 
 
-def launch(chain, assigned):
+def launch(chain, assigned, *, worker=None):
     """Custodian host. Recheck current eligibility before handing over any work."""
     receipt = dict(validator=assigned["validator"], assignment=assigned["receipt"],
                    issued=int(time.time()), snapshot=_observe(chain))
+    if worker is not None:
+        receipt["worker"] = worker
     verify_launch(receipt, assigned)
     return receipt
 
 
 def verify_launch(receipt, assigned, *, registered=False):
     """Replay the custodian's independent observation at start, even after expiry."""
-    fields(receipt, "validator assignment issued snapshot" + (" registration registered" if registered else ""))
+    extra = " worker" if type(receipt) is dict and "worker" in receipt else ""
+    fields(receipt, "validator assignment issued snapshot" + extra + (" registration registered" if registered else ""))
     require(receipt["validator"] == assigned["validator"] and receipt["assignment"] == assigned["receipt"],
             "wrong launch assignment")
     require(type(receipt["issued"]) is int and assigned["issued"] <= receipt["issued"] <= time.time(),

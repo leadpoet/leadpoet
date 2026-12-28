@@ -7,8 +7,8 @@ import pytest
 
 from lab_arena.signing import sign_document
 from test_miner_champion import archive, cohort, contest, register_launch, screen_round  # noqa: F401
-from test_miner_champion_records import _signed, blind_evidence, settle
-from tools.miner_training import champion, receipts, recording, sponsor
+from test_miner_champion_records import _resign, _signed, abort, blind_evidence, captured_jobs, original, settle
+from tools.miner_training import champion, exchanges, receipts, recording, sponsor
 from tools.miner_training.screen import canonical, read
 
 
@@ -59,6 +59,181 @@ def freeze_sample(sample, contest):
     return original, contest.recorder, dict(overhead_micros=1, evidence=read(folder / "grades.json")["evidence"])
 
 
+def check_abort(sample, launch):
+    folder, state, trust = sample
+    return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                       registered_launch=canonical(launch), cancelled=True, state=state)
+
+
+@pytest.fixture
+def ungraded(sample, recorded):
+    folder, _, _ = sample
+    # Keep only the pre-assembly originals, as if review had just started.
+    launch = read(folder / "release.json")["launch"]
+    for path in [*folder.glob("run-*"), folder / "grades.json"]:
+        path.unlink()
+    return recorded[0], launch
+
+
+def test_cancellation_cannot_ignore_originals(sample, ungraded, contest):
+    folder, state, _ = sample
+    _, launch = ungraded
+    abort(folder, state, contest.recorder, contest.billing, launch=launch, partial={})
+    with pytest.raises(ValueError, match="unbound partial capture"):
+        check_abort(sample, launch)
+    abort(folder, state, contest.recorder, contest.billing, launch=launch)
+    with pytest.raises(ValueError, match="prior work missing"):
+        check_abort(sample, launch)
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_cancellation_counts_signed_ungraded_work_once(sample, ungraded, contest, copied):
+    folder, state, _ = sample
+    source, launch = ungraded
+    pins = {}
+    for path in source.glob("*.jsonl"):
+        pins[path.name] = sha256(path.read_bytes()).hexdigest()
+        if copied:
+            shutil.copyfile(path, folder / path.name)
+    jobs = list(captured_jobs(source))
+    abort(folder, state, contest.recorder, contest.billing, jobs=jobs, launch=launch)
+    balance, refs = check_abort(sample, launch)
+    assert balance["billed_micros"] == len(jobs) == 6 * len(state["plan"]["cases"])
+    assert balance["billed_micros"] + balance["refunded_micros"] == balance["prepaid_micros"]
+    assert set(pins.values()) <= set(refs.values())
+    with (source / "run-1.jsonl").open("ab") as stream:
+        stream.write(b" ")
+    with pytest.raises(ValueError):
+        check_abort(sample, launch)
+
+
+def test_settlement_rejects_unrelated_originals(sample, recorded):
+    folder, state, trust = sample
+    source, recorder, _ = recorded
+    # A separately signed archive for a different session cannot support this invoice.
+    freeze(source, recorder, repeat=0, session=canonical("unrelated"))
+    with pytest.raises(ValueError, match="changed original manifest"):
+        receipts.reconstruct(state, folder, trust)
+
+
+@pytest.mark.parametrize("fault", ["unsigned", "missing", "omitted", "altered", "unfinished", "intact"])
+def test_cancel_after_review_binds_original_expenses(sample, recorded, ungraded, contest, fault):
+    folder, state, _ = sample
+    source, launch = ungraded
+    expenses = recorded[2]
+    (folder / "expenses.json").write_text(json.dumps(expenses))
+    jobs = list(captured_jobs(source))
+    kind = receipts.STOPPED_READS_HASH
+    unfinished = [jobs[0]["attempt"]] if fault == "unfinished" else []
+    report = sign_document(contest.reviewer, sponsor.unsigned(dict(
+        head=canonical(state), evidence=expenses["evidence"], unfinished=unfinished), kind), hash_field=kind)
+    ref = original(folder, json.dumps(report).encode())
+    scope = {} if fault == "omitted" else {"reviews": ref}
+    abort(folder, state, contest.recorder, contest.billing, launch=launch, jobs=jobs, overhead=1, **scope)
+    if fault == "unsigned":
+        (source / "run-1.json").unlink()
+    if fault == "missing":
+        source.rename(folder / "absent")
+    if fault == "altered":
+        (folder / "expenses.json").write_text(json.dumps(dict(expenses, evidence=canonical("other"))))
+    if fault == "intact":
+        balance, refs = check_abort(sample, launch)
+        assert balance["billed_micros"] == len(jobs) + 1
+        assert refs["reviews"] == canonical(report[kind])
+    else:
+        with pytest.raises(ValueError):
+            check_abort(sample, launch)
+
+
+@pytest.mark.parametrize("stage", ["first", "unsigned", "graded", "changed"])
+def test_cancel_mid_assembly_keeps_both_restarts(sample, recorded, ungraded, contest, stage):
+    folder, state, _ = sample
+    source, launch = ungraded
+    staging = folder / "staged"
+    expenses = recorded[2]
+    request, = assemble(sample, prepare(sample), expenses, staging)["entries"]
+    for i, manifest in enumerate(request["run_requests"]):
+        path = folder / f"run-{i}.jsonl"
+        if i and stage == "first":
+            break  # Only original/run-1.jsonl exists.
+        shutil.copyfile(staging / state["finalist"] / path.name, path)
+        if i and stage == "unsigned":
+            break  # The second archive is assembled, awaiting its signature.
+        signed = sign_document(contest.recorder, manifest, hash_field=receipts.RUN_HASH)
+        path.with_suffix(".json").write_text(json.dumps(signed))
+    scope = {}
+    if stage in ("graded", "changed"):
+        grade = sign_document(contest.reviewer, request["grade_request"], hash_field=receipts.GRADES_HASH)
+        (folder / "grades.json").write_text(json.dumps(grade))
+    else:
+        kind = receipts.STOPPED_READS_HASH
+        report = sign_document(contest.reviewer, sponsor.unsigned(dict(
+            head=canonical(state), evidence=expenses["evidence"], unfinished=[]), kind), hash_field=kind)
+        scope["reviews"] = original(folder, json.dumps(report).encode())
+    jobs = list(captured_jobs(source))
+    abort(folder, state, contest.recorder, contest.billing, jobs=jobs, launch=launch, overhead=1, **scope)
+    if stage == "changed":
+        # Even a newly signed, semantically equivalent exchange must preserve the original bytes.
+        path = source / "run-1.jsonl"
+        lines = path.read_bytes().splitlines(keepends=True)
+        lines[0] = recording.original(json.loads(lines[0])["raw"] + " ")
+        path.write_bytes(b"".join(lines))
+        freeze(source, contest.recorder)
+        with pytest.raises(ValueError, match="changed original exchange"):
+            check_abort(sample, launch)
+    else:
+        balance, refs = check_abort(sample, launch)
+        assert balance["billed_micros"] == len(jobs) + 1
+        assert ("grades" in refs) == (stage == "graded")
+        assert ("reviews" in refs) == (stage != "graded")
+
+
+@pytest.mark.parametrize("torn", [False, True])
+def test_cancel_during_original_recording(sample, ungraded, contest, torn):
+    folder, state, _ = sample
+    source, launch = ungraded
+    path = source / "run-1.jsonl"
+    (source / "run-1.json").unlink()
+    first, second, *_ = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(first)
+    jobs = list(captured_jobs(source))
+    if torn:
+        path.write_bytes(first + second[:14])
+    for attempted in (jobs[:-1], jobs):
+        abort(folder, state, contest.recorder, contest.billing, jobs=attempted, launch=launch)
+        if len(attempted) < len(jobs):
+            with pytest.raises(ValueError, match="prior work missing"):
+                check_abort(sample, launch)
+        else:
+            assert check_abort(sample, launch)[0]["billed_micros"] == len(jobs)
+
+
+@pytest.mark.parametrize("field,reason", [
+    ("model_input", "wrong model input"),
+    ("settings", "wrong serving settings"),
+    ("wall_ms", "invalid job wall time"),
+    ("input_tokens", "model token totals disagree"),
+    ("tokens", "model token totals disagree"),
+])
+def test_cancel_binds_the_meter_to_the_completed_exchange(sample, ungraded, contest, field, reason):
+    folder, state, _ = sample
+    source, launch = ungraded
+    path = source / "run-0.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    exchange = json.loads(json.loads(lines[0])["raw"])
+    trace = exchange["trace"]
+    if field in trace["meter"]:
+        trace["meter"][field] += 1
+    else:
+        trace[field] = {"different": True}
+    lines[0] = recording.original(json.dumps(exchange))
+    path.write_bytes(b"".join(lines))
+    _resign(source / "run-0.json", contest.recorder, receipts.RUN_HASH, archive=sha256(path.read_bytes()).hexdigest())
+    abort(folder, state, contest.recorder, contest.billing, jobs=captured_jobs(source), launch=launch)
+    with pytest.raises(ValueError, match=reason):
+        check_abort(sample, launch)
+
+
 def root(sample):
     return sample[0].parent if "cohort" in sample[1] else sample[0]
 
@@ -79,15 +254,15 @@ def prepare(sample):
 
 
 @pytest.mark.parametrize("sample", ("discovery", "confirmation"), indirect=True)
-def test_record_before_reading(sample, recorded, contest):
+def test_record_before_reading(sample, contest):
     folder, state, trust = sample
-    original, recorder, expenses = recorded
+    passes, _, _, _ = receipts.reconstruct(state, folder, trust)
+    original, recorder, expenses = freeze_sample(sample, contest)
     (folder / "expenses.json").write_text(json.dumps(expenses))
     champion.main(["prepare-readings", str(folder),
                    str(folder / "queue"), str(folder / "readings-index.json")])
     review = read(folder / "readings-index.json")
     assert review["attempts"] == 6 * len(state["plan"]["cases"])
-    passes, _, _, _ = receipts.reconstruct(state, folder, trust)
     queue = (folder / "queue").read_bytes()
     assert sha256(queue).hexdigest() == review["queue"]
     header, *rows = map(json.loads, queue.splitlines())
@@ -139,6 +314,8 @@ def test_record_before_reading(sample, recorded, contest):
     (target / "grades.json").write_text(json.dumps(grade))
     shutil.copyfile(folder / "reservation.json", target / "reservation.json")
     shutil.copytree(folder / "evidence", target / "evidence")
+    shutil.copytree(original, target / "original")
+    store_inputs(target, review, expenses)
     launch = read(folder / "release.json")["launch"]
     report, _, _ = receipts.inspect_captures(state, target, trust, launch, {}, {})
     assert report["attempts"] == len(billing) == review["attempts"]
@@ -300,10 +477,12 @@ def test_ungraded_sources_need_live_round_custody(sample, recorded, contest, fau
     assert not (sample[0] / "queue").exists()
 
 
-def test_closed_discovery_cannot_issue_new_archives(sample, recorded):
+def test_closed_discovery_cannot_issue_new_archives(sample, contest):
     folder, _, trust = sample
+    direct = shutil.copytree(folder.parent, contest.root / "completed")
+    recorded = freeze_sample(sample, contest)
     index = prepare(sample)
-    champion.compare(trust, folder.parent)
+    champion.compare(trust, direct)
     with pytest.raises(ValueError, match="no open workflow"):
         assemble(sample, index, recorded[2], folder / "closed")
     assert not list((folder / "closed").rglob("*.jsonl"))
@@ -316,7 +495,7 @@ def test_original_and_completed_line_caps(monkeypatch):
     response, trace, _ = execute(req["inputs"], "decision", "base", canonical("attempt"), 10)
     raw = json.dumps(dict(request=req, response=response, trace=trace))
     line = recording.original(raw)
-    monkeypatch.setattr(receipts, "LINE_LIMIT", len(line))
+    monkeypatch.setattr(exchanges, "LINE_LIMIT", len(line))
     assert recording.original(raw) == line
     with pytest.raises(ValueError, match="oversized"):
         recording.finish(line, "pass", 1)

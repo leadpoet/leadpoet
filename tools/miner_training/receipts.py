@@ -10,7 +10,7 @@ import re
 import stat
 import time
 
-from . import access, confirmation, custody, draw, funding, judging, results, sponsor
+from . import access, confirmation, custody, draw, exchanges, funding, judging, results, sponsor
 from .adapter import read_regular_file
 from .intake import _json
 from .screen import BASE, LANES, canonical, digest, fields, require
@@ -363,6 +363,14 @@ def _auto_routes(events):
     return steps
 
 
+def _check_totals(trace, observed, manifest, calls):
+    for field in ("input_tokens", "tokens"):
+        require(sum(call[field] for call in calls) == funding.amount(observed[field]), "model token totals disagree")
+    first, last = funding.amount(trace["started_ms"]), funding.amount(trace["finished_ms"])
+    require(manifest["started"] * 1000 <= first < last <= manifest["finished"] * 1000
+            and last - first == funding.amount(observed["wall_ms"]), "invalid job wall time")
+
+
 def check_meter(trace, lane, observed, manifest):
     """Reconcile every model call with the end-to-end meter, including Auto and retries."""
     calls = [event for event in trace["events"] if event["kind"] == "model_invocation"]
@@ -393,11 +401,7 @@ def check_meter(trace, lane, observed, manifest):
             reply = trace.get("final_response")
             require(type(reply) is dict and type(reply.get("draft")) is str
                     and completed[-1].get("output") == reply["draft"], "Chat answer substitution")
-    for field in ("input_tokens", "tokens"):
-        require(sum(call[field] for call in calls) == observed[field], "model token totals disagree")
-    first, last = funding.amount(trace["started_ms"]), funding.amount(trace["finished_ms"])
-    require(manifest["started"] * 1000 <= first < last <= manifest["finished"] * 1000
-            and last - first == observed["wall_ms"], "invalid job wall time")
+    _check_totals(trace, observed, manifest, calls)
     return steps
 
 
@@ -421,16 +425,13 @@ def _interrupted_tail(line):
     yield line, row
 
 
-LINE_LIMIT = 16 * 1024 * 1024
-
-
 def _archive_lines(path, expected, *, interrupted=False):
     """Stream originals. A torn tail counts only as signed interruption evidence."""
     checksum = sha256()
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         require(stat.S_ISREG(os.fstat(fd).st_mode), "invalid run archive")
-        while line := stream.readline(LINE_LIMIT):
+        while line := stream.readline(exchanges.LINE_LIMIT):
             checksum.update(line)
             if not line.endswith(b"\n"):
                 require(interrupted and not stream.read(1), "torn or oversized exchange")
@@ -684,22 +685,35 @@ def _serial_time(trace, previous, *, interrupted=False):
     return stamps[-1]
 
 
+def _recorded_request(exchange, item, cases, settings, *, interrupted=False):
+    """A charged failure can lack an answer. Its recorded inputs still belong to the planned case."""
+    trace = exchange["trace"]
+    case = cases.get(item["case"])
+    require(case is not None, "wrong raw exchange")
+    if not interrupted or "settings" in trace:
+        require(canonical(trace.get("settings")) == canonical(settings[case["lane"]]), "wrong serving settings")
+    if interrupted and "request" not in exchange:
+        return None
+    request = exchange.get("request")
+    require(type(request) is dict, "wrong raw exchange")
+    metadata = draw.workflow_case(request)
+    require(canonical(metadata) == item["case"], "wrong raw exchange")
+    require({k: metadata[k] for k in ("family", "lane", "permitted")} == case, "wrong case metadata")
+    if not interrupted or "model_input" in trace:
+        require(canonical(trace.get("model_input")) == canonical(request["inputs"]), "wrong model input")
+    return metadata
+
+
 def _observation(item, cases, settings, seen):
     """Check the original before a human grade exists and again on final replay."""
     require(type(item["raw"]) is str and item["raw"].strip(), "missing full exchange")
     exchange = _json(item["raw"])
-    require(type(exchange) is dict and type(exchange.get("request")) is dict
-            and type(exchange.get("response")) is dict and exchange["response"], "wrong raw exchange")
-    metadata = draw.workflow_case(exchange["request"])
-    require(canonical(metadata) == item["case"], "wrong raw exchange")
-    labels = {k: metadata[k] for k in ("family", "lane", "permitted")}
-    require(labels == cases.get(item["case"]), "wrong case metadata")
+    require(type(exchange) is dict and type(exchange.get("response")) is dict and exchange["response"],
+            "wrong raw exchange")
     trace = exchange.get("trace")
     require(type(trace) is dict and trace.get("events"), "missing original trace")
-    require(trace.get("settings") == settings[metadata["lane"]], "wrong serving settings")
+    metadata = _recorded_request(exchange, item, cases, settings)
     _check_meter_binding(item, trace)
-    require(canonical(trace.get("model_input")) == canonical(exchange["request"]["inputs"]),
-            "wrong model input")
     _check_final_response(exchange, trace)
     for key in ("input_tokens", "tokens", "wall_ms"):
         funding.amount(item[key])
@@ -711,13 +725,13 @@ def _observation(item, cases, settings, seen):
 
 
 def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0, *,
-             settings, passed_drafts=None, reading_keys=None):
+             settings, passed_drafts=None, reading_keys=None, source=None, original_pin=None):
     """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
     rows = {}
     if passed_drafts is None:
         passed_drafts = {}
     slots = _slots(cases, manifest.get("repeat"))
-    for line, item in _archive_lines(path, manifest["archive"]):
+    for line, item in _capture_lines(path, manifest["archive"], source=source, original_pin=original_pin):
         fields(item, "case arm model attempt raw result input_tokens tokens wall_ms")
         arm = item["arm"]
         row = rows.setdefault(digest(item["case"]), {})
@@ -892,7 +906,59 @@ def _capture_files(folder, *, complete):
         require(not any(os.path.lexists(folder / name) for name in
                         ("abort.json", "abort.jsonl", "capture.json", "return.json")),
                 "conflicting capture records")
-    return files
+    inventory = {p.name: p for p in files}
+    require(all(p.with_suffix(".jsonl").name in inventory for p in files), "missing run archive")
+    return inventory
+
+
+def review_expenses(folder):
+    costs = _json(read_regular_file(folder / "expenses.json"))
+    fields(costs, "evidence overhead_micros")
+    digest(costs["evidence"])
+    funding.amount(costs["overhead_micros"])
+    return costs
+
+
+def _check_review_expenses(folder, report, overhead):
+    if os.path.lexists(folder / "expenses.json"):
+        require(report is not None and review_expenses(folder) == dict(
+            evidence=report["evidence"], overhead_micros=overhead), "unreconciled original review expenses")
+
+
+def _originals(folder, *, complete):
+    """Use the retained pre-review inventory whenever this entry used assembly."""
+    source = folder / "original"
+    reviewed = any(os.path.lexists(folder / name) for name in ("readings-index.json", "expenses.json"))
+    if not os.path.lexists(source) and not reviewed:
+        return {}
+    require(source.is_dir() and not source.is_symlink(), "missing original directory")
+    return _capture_files(source, complete=complete or reviewed)
+
+
+def _original_pin(source, trust, manifest):
+    """Both signatures must cover the same worker, session, time window and assignment."""
+    original = signed(source, f'run-{manifest["repeat"]}.json', RUN_HASH, custody.PROOF_HASH, trust)
+    body = {k: v for k, v in manifest.items() if k not in (RUN_HASH, "signature")}
+    body["archive"] = digest(original["archive"])
+    require(sponsor.unsigned(body, RUN_HASH)[RUN_HASH] == original[RUN_HASH], "changed original manifest")
+    return body["archive"]
+
+
+def _capture_lines(path, pin, *, interrupted=False, source=None, original_pin=None):
+    """Stream in lockstep. A graded archive can only add the result and common overhead."""
+    rows = _archive_lines(path, pin, interrupted=interrupted)
+    if source is None:
+        yield from rows
+        return
+    originals = _archive_lines(source, original_pin or pin, interrupted=original_pin is None)
+    for (line, row), (before, _) in zip(rows, originals, strict=True):
+        if original_pin is None or pin == original_pin:
+            require(before == line, "changed original line")
+        else:
+            require("result" in row, "changed original exchange")
+            overhead = _json(row["raw"])["trace"].get("overhead_micros")
+            require(exchanges.finish(before, row["result"], overhead) == line, "changed original exchange")
+        yield line, row
 
 
 def _check_overhead(reserve, overhead):
@@ -907,10 +973,8 @@ def _ungraded(exchange, row, manifest):
     return observations(exchange, dict(row, result="unsafe"), manifest)
 
 
-def _stopped_packet(exchange, row, abort, reading_keys):
+def _stopped_packet(exchange, row, metadata, abort, reading_keys):
     """Recover the exact reviewable packet without crediting an unfinished job."""
-    metadata = draw.workflow_case(exchange["request"])
-    require(canonical(metadata) == row["case"], "incorrect interrupted review case")
     history, steps = _ungraded(exchange, row, abort)
     return _reading_packet(row["case"], exchange, metadata, history, steps, reading_keys)
 
@@ -942,12 +1006,15 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             "wrong cancellation scope")
     launch = release["launch"]
     run_files = _capture_files(folder, complete=False)
+    originals = _originals(folder, complete=False)
     graded = os.path.lexists(folder / "grades.json")
     if probe is not None:
         require(not os.path.lexists(folder / "probe" / "return.json"), "conflicting completed probe")
-        require(not run_files and not graded and (launch is not None or probe["issued"] is None), "wrong probe scope")
+        require(not run_files and not originals and not graded
+                and (launch is not None or probe["issued"] is None), "wrong probe scope")
     if launch is None:
-        require(release["acknowledgement"] is None and not bill["charges"] and not run_files and not graded
+        require(release["acknowledgement"] is None and not bill["charges"] and not run_files
+                and not originals and not graded
                 and not any(os.path.lexists(folder / name) for name in
                             ("abort.json", "abort.jsonl", "launch.json", "capture.json", "return.json")),
                 "unlaunched cancellation has work or charges")
@@ -1019,65 +1086,90 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
 
     # A signed stop must account for all completed captures and any partial original.
     reading_keys, observed = {}, {}
+    report = None
     if stopped_reads:
         report, unfinished = _stopped_reviews(folder, trust, abort)
+    if not graded:
+        _check_review_expenses(folder, report, overhead)
     partial = abort["partial"]
+    require(not originals or run_files.keys() <= originals.keys(), "missing original work")
+    # A root archive takes precedence. Its original still has to agree byte for byte.
+    files = originals | run_files
     require(type(partial) is dict and set(partial) == {
-        path.name for path in run_files if path.suffix == ".jsonl" and not path.with_suffix(".json").exists()
+        p.name for p in files.values() if p.suffix == ".jsonl" and p.with_suffix(".json").name not in run_files
     }, "unbound partial capture")
     completed = abort["started"]
     last_observed = completed * 1000
     prior_complete = True
     mid_call = False
     for repeat in sponsor.REPEATS:
-        archive_path = folder / f"run-{repeat}.jsonl"
-        manifest_path = archive_path.with_suffix(".json")
-        interrupted = archive_path.name in partial
-        if not interrupted and not manifest_path.exists():
+        archive_path = files.get(f"run-{repeat}.jsonl")
+        if archive_path is None:
             prior_complete = False
             continue
         require(prior_complete, "incomplete prior run")
-        if interrupted:
-            pin = digest(partial[archive_path.name])
-            manifest = dict(started=completed, finished=abort["worker_finished"])
-        else:
-            manifest = _capture_manifest(folder, trust, repeat, canonical(state), reserve, launch,
+        source = originals.get(archive_path.name)
+        manifest_path = files.get(f"run-{repeat}.json")
+        # A signed original fixes the run window and inventory even before grading.
+        sealed = manifest_path is not None
+        interrupted = archive_path.name in partial
+        original_pin = None
+        if sealed:
+            manifest = _capture_manifest(manifest_path.parent, trust, repeat, canonical(state), reserve, launch,
                                          completed, abort["worker_finished"])
             require(manifest["started"] * 1000 >= last_observed, "overlapping work")
             completed = manifest["finished"]
             pin = digest(manifest["archive"])
-            session = digest(manifest["session"])
-            require(session not in seen and pin not in seen and session != pin, "reused prior capture")
-            seen.update((session, pin))
+            refs = [digest(manifest["session"]), pin]
+            if source is not None:
+                original_pin = pin if interrupted else _original_pin(source.parent, trust, manifest)
+                if not interrupted:
+                    refs.append(original_pin)
+            require(len(set(refs)) == len(refs) and seen.isdisjoint(refs), "reused prior capture")
+            seen.update(refs)
+        else:
+            manifest = dict(started=completed, finished=abort["worker_finished"])
+        if interrupted:
+            pin = digest(partial[archive_path.name])
+        if source == archive_path:
+            require(not sealed or pin == original_pin, "changed original digest")
+            source = None
         count = 0
         slots = _slots(plan["cases"], repeat)
-        for _, row in _archive_lines(archive_path, pin, interrupted=interrupted):
+        for line, row in _capture_lines(archive_path, pin, interrupted=not sealed,
+                                        source=source, original_pin=original_pin):
+            if interrupted and sealed and pin == original_pin:
+                require(exchanges.original(row["raw"]) == line, "changed original line")
             require(not mid_call, "work after interrupted call")
             count += 1
             exchange = _json(row["raw"])
             trace = exchange["trace"]
             _aborted_time(trace, manifest)
-            pending = interrupted and "result" not in row
+            pending = not sealed and "result" not in row
             unmetered = pending and "meter" not in trace
-            last_observed = _serial_time(trace, last_observed, interrupted=unmetered)
+            unanswered = pending and "response" not in exchange and "final_response" not in trace
+            mid_call = unmetered or unanswered
+            last_observed = _serial_time(trace, last_observed, interrupted=mid_call)
             if not unmetered:
                 _check_meter_binding(row, trace)
-            unanswered = pending and "response" not in exchange and "final_response" not in trace
-            if not unanswered and not unmetered:
+            metadata = _recorded_request(exchange, row, plan["cases"], state["baseline"]["settings"],
+                                         interrupted=mid_call)
+            if not mid_call:
                 _check_final_response(exchange, trace)
-            mid_call = unmetered or unanswered
-            if interrupted and repeat == 0 and count == 1 and "started_ms" in trace:
+                calls = [e for e in trace["events"] if e["kind"] == "model_invocation"]
+                _check_totals(trace, row, manifest, calls)
+            if not sealed and repeat == 0 and count == 1 and "started_ms" in trace:
                 access.fresh_launch(launch, trace["started_ms"] // 1000)
             # Do not infer an end time for a trace that cuts off mid-call.
             if "started_ms" in trace and "finished_ms" in trace:
                 if trace["finished_ms"] - trace["started_ms"] > reserve["limits"]["wall_ms"]:
                     overruns.add(digest(row["attempt"]))
             if stopped_reads:
-                if interrupted and row["attempt"] in unfinished:
+                if not sealed and row["attempt"] in unfinished:
                     unfinished.remove(row["attempt"])
                 else:
                     require(not mid_call, "incomplete review packet")
-                    observed[_stopped_packet(exchange, row, abort, reading_keys)] = None
+                    observed[_stopped_packet(exchange, row, metadata, abort, reading_keys)] = None
             require(next(slots, None) == (row["case"], row["arm"]), "invalid case or arm order")
             if not interrupted or "overhead_micros" in trace:
                 require(funding.amount(trace["overhead_micros"]) == overhead, "prior overhead changed")
@@ -1086,7 +1178,7 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             require(jobs.pop(digest(row["attempt"]), None) == canonical(job), "prior work missing from abort")
         # Captures can be sealed later, but the first run must finish before the restart.
         prior_complete = not mid_call and count == len(plan["cases"]) * len(models)
-        if not interrupted:
+        if sealed:
             require(prior_complete, "incomplete signed capture")
     if jobs and probe is None:
         # A stop can precede a capture flush. The ledger must still cover
@@ -1211,6 +1303,7 @@ def _captures(state, folder, trust, reserve, launch, charges=None, *, passed_dra
     worker_evidence(folder, reserve, launch, state["baseline"]["hardware"])
     if not stopped:
         _capture_files(folder, complete=True)
+    originals = _originals(folder, complete=True)
     plan = state["plan"]
     head, pin = canonical(state), canonical(plan)
     models = _capture_models(state, reserve)
@@ -1226,10 +1319,14 @@ def _captures(state, folder, trust, reserve, launch, charges=None, *, passed_dra
         completed = manifest["finished"]
         refs.extend([digest(manifest["session"]), digest(manifest["archive"])])
         captures.append(manifest)
+        source = originals.get(f"run-{repeat}.jsonl")
+        original_pin = _original_pin(source.parent, trust, manifest) if source else None
+        if original_pin:
+            refs.append(original_pin)
         rows, last_finished = attempts(
             folder / f"run-{repeat}.jsonl", manifest, models, charges, seen,
             grades, plan["cases"], accounting, last_finished, settings=state["baseline"]["settings"],
-            passed_drafts=passed_drafts, reading_keys=reading_keys)
+            passed_drafts=passed_drafts, reading_keys=reading_keys, source=source, original_pin=original_pin)
         passes.append(dict(plan=pin, adapter=models["candidate"], rows=rows))
     require(len(set(refs)) == len(refs), "reused evidence")
     require(any(reading_keys.values()), "missing blind reader controls")
@@ -1245,6 +1342,7 @@ def _readers(state, folder, trust, runs, budget):
     review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
     fields(review, "head grades evidence " + GRADES_HASH + " signature")
     require(review["head"] == canonical(state) and review["grades"] == canonical(runs.grades), "unverified blind grades")
+    _check_review_expenses(folder, review, runs.accounting["overhead"])
     checks = _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust,
                              runs.reading_keys, runs.grades, runs.seen, runs.accounting["overhead"], budget)
     return review, checks

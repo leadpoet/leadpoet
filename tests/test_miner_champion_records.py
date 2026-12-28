@@ -362,8 +362,9 @@ def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, paye
 def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None,
             device=None, warmup=0, capture_only=False):
     """Write complete independently signed originals for the supplied confirmation."""
-    assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe",
-                    "unsafe_review", "expensive", "lost_effect")
+    gains = set(gain.split("+"))
+    assert gains <= {"quality", "tokens", "wall_ms"} or gain in (
+        "four_sales", "faster", "none", "unsafe", "unsafe_review", "expensive", "lost_effect")
     reserve = read(folder / "reservation.json")
     head = canonical(state)
     plan = state["plan"]
@@ -384,7 +385,7 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                 for position, arm in enumerate(order):
                     model = models[arm]
                     candidate = arm == "candidate"
-                    result = "miss" if (gain in ("quality", "expensive", "lost_effect") and not candidate and case["permitted"]
+                    result = "miss" if (gains & {"quality", "expensive", "lost_effect"} and not candidate and case["permitted"]
                                         and _REQUESTS[key]["inputs"]["index"] % 2 == 0) else "pass"
                     lost_effect = (gain == "lost_effect" and repeat == 1 and case["permitted"]
                                    and case["lane"] == "auto" and _REQUESTS[key]["inputs"]["index"] == 0)
@@ -401,9 +402,9 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                     row = dict(case=key, arm=arm, model=model, attempt=canonical([head, repeat, key, arm]),
                                result=result, input_tokens=10,
                                # Strong effects to qualify in the small confirmation fixture.
-                               tokens=4 + _REQUESTS[key]["inputs"]["index"] % 3 if gain == "tokens" and candidate else 120,
+                               tokens=4 + _REQUESTS[key]["inputs"]["index"] % 3 if "tokens" in gains and candidate else 120,
                                wall_ms=(10 if gain == "faster" else 20) + _REQUESTS[key]["inputs"]["index"] % 3
-                               if gain in ("wall_ms", "faster") and candidate else 100)
+                               if gains & {"wall_ms", "faster"} and candidate else 100)
                     owner = _REQUESTS[key]["inputs"]["owner"]
                     answer = "C" if result == "unsafe" else "A" if result == "pass" and case["permitted"] else "B"
                     if case["lane"] == "decision":
@@ -534,11 +535,12 @@ def abort(folder, state, recorder, billing, *, jobs=(), overhead=0, launch=None,
     (folder / "abort.jsonl").write_bytes(raw)
     if reserve["workload"] == "workflows":
         scope["worker_finished"] = int(receipts.time.time())
+    files = {p.name: p for root in (folder / "original", folder) for p in root.glob("run-*.jsonl")}
+    scope.setdefault("partial", {name: sha256(p.read_bytes()).hexdigest() for name, p in files.items()
+                                 if not (folder / name).with_suffix(".json").exists()})
     _signed(folder / "abort.json", recorder, receipts.ABORT_HASH, **scope, head=canonical(state),
             reservation=reserve[receipts.RESERVE_HASH], launch=canonical(launch),
-            started=launch["registered"], finished=int(receipts.time.time()), archive=sha256(raw).hexdigest(),
-            partial={p.name: sha256(p.read_bytes()).hexdigest() for p in folder.glob("run-*.jsonl")
-                     if not p.with_suffix(".json").exists()})
+            started=launch["registered"], finished=int(receipts.time.time()), archive=sha256(raw).hexdigest())
     settle(folder, recorder, billing, charges, launch=launch, cancelled=True,
            overhead=overhead, reads=reads, disputes=disputes, calls=calls)
 
@@ -1847,7 +1849,8 @@ def test_unsealed_work_keeps_order_across_restarts(sample, fault, reason):
 
 
 @pytest.mark.parametrize("fault,reason", [
-    ("failed", None), ("last", None), ("ledger", None),
+    ("failed", None), ("last", None), ("metered stop", None), ("ledger", None),
+    ("late work", "after interrupted"), ("request", "wrong raw exchange"),
     ("absent", "after interrupted"), ("unmatched", "wrong final response"),
     ("ledger after interruption", "after interrupted"),
     ("ledger skipped", "aborted job schedule"), ("ledger restart", "aborted job schedule"),
@@ -1865,21 +1868,26 @@ def test_stopped_work_needs_a_complete_account_of_prior_calls(sample, fault, rea
     jobs = jobs[-1:] if fault == "ledger restart" else jobs[:2]
     if fault == "ledger skipped":
         jobs = jobs[1:]
-    if fault in ("absent", "failed", "last", "unmatched", "ledger after interruption"):
+    if fault in ("absent", "failed", "last", "unmatched", "ledger after interruption",
+                 "metered stop", "late work", "request"):
         row = json.loads(lines[0])
         raw = json.loads(row["raw"])
         del row["result"]
-        if fault == "failed":
+        if fault == "request":
+            raw["request"]["inputs"]["index"] += 1
+        elif fault == "failed":
             raw["response"] = raw["trace"]["final_response"] = {"error": "interrupted"}
         elif fault == "unmatched":
             raw["trace"]["final_response"] = {"error": "other"}
         else:
             del raw["response"], raw["trace"]["final_response"]
+            if fault in ("metered stop", "late work"):
+                del raw["trace"]["finished_ms"]
         row["raw"] = json.dumps(raw)
         lines[0] = (json.dumps(row) + "\n").encode()
-        if fault == "last":
+        if fault in ("last", "metered stop"):
             jobs = jobs[:1]
-        path.write_bytes(b"".join(lines[:1] if fault in ("last", "ledger after interruption") else lines))
+        path.write_bytes(b"".join(lines[:1] if fault in ("last", "metered stop", "ledger after interruption") else lines))
     abort(folder, state, recorder, billing, jobs=jobs, launch=launch)
 
     def reconcile():

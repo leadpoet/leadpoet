@@ -120,6 +120,51 @@ def _sales_commitments(ids):
     return [(b, slot) for b in sorted(ids) for slot in range(BATCHES[b])]
 
 
+def _readiness_scope(ids):
+    """Verify both routing waves together. Selection still covers only the requested windows."""
+    from lab_arena import collection_sales_studies as studies
+
+    ids = _batches(ids)
+    routing = {batch for name in studies.OPUS_ROUTING
+               for batch in studies.STUDIES.get(name, {}).get("batches", {})}
+    if not routing.intersection(ids):
+        return ids
+    _check(set(ids) <= routing and len(routing) == len(studies.OPUS_ROUTING)
+           and {studies.OPUS_RETENTION_BATCHES.get(b) for b in routing} == set(studies.OPUS_ROUTING),
+           "Check the complete approved Opus routing roster separately")
+    return _batches(routing)
+
+
+def _opus_inputs(ids):
+    """Single public commitment. Each installed study independently verifies its own private wires."""
+    from lab_arena import collection_sales_workflows as sales, ranked_campaign
+
+    names = [n for n in sales.OPUS_COMPARISONS if n in sales.STUDIES
+             and set(ids).intersection(sales.STUDIES[n]["batches"])]
+    if not names:
+        return None
+    _check(len({sales.OPUS_COMPARISONS[n][0] for n in names}) == 1
+           and set(ids) == {b for n in names for b in sales.STUDIES[n]["batches"]},
+           "Check one Opus card at a time")
+    return ranked_campaign.digest({
+        n: dict(registration=sales.STUDIES[n],
+                scopes=sorted(summary["scope_sha256"] for _, _, _, summary in sales.opus_plan(n)))
+        for n in names})
+
+
+def _check_opus_order(routing, openings):
+    """Overflow batches continue the successful original ordering within a depth."""
+    seen, last = set(), {}
+    for name in sorted(openings, key=routing.get):
+        depth, _, _ = routing[name]
+        hashes = openings[name]
+        _check(len(set(hashes)) == len(hashes) and seen.isdisjoint(hashes)
+               and (depth not in last or last[depth] < hashes[0]), "Opus workflow order changed")
+        seen.update(hashes)
+        last[depth] = hashes[-1]
+
+
+
 def _probe_sales(ids, expected, staged):
     from lab_arena import broker, collection_prices, collection_sales_workflows as sales, ranked_campaign
     from lab_arena.collection_experiment import load_experiment
@@ -153,11 +198,14 @@ def _probe_sales(ids, expected, staged):
             manifests |= {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
     exports = []
     checked = []
+    opus_pin = _opus_inputs(ids)
+    routed = {}
     for batch in sorted(ids):
         raw = json.loads((OFFERS / (batch + ".json")).read_bytes()) if staged else manifests[batch]
         _check(load_experiment(raw, "").batch_id == batch and raw == manifests[batch], "Sales offer drift")
         exports.append((raw, batch))
         study = studies[batch]
+        requests = []
         model, = raw["routes"]
         rates = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
         rates.update(collection_prices.ranked_reservation_rates(model, raw["routes"][model]))
@@ -175,6 +223,8 @@ def _probe_sales(ids, expected, staged):
             else:
                 _check(turn == 0, "Unregistered history continuation")
                 first = study.next_body(key, wave=raw["wave"], job=job, exchanges=[], identity=None)
+            if opus_pin:
+                requests.append(ranked_campaign.digest(first))
             if linked:
                 _check(job["batch_id"] == row["parent_batch"]
                        and job["slot"] == row["parent_slot"] and job["model"] == model
@@ -184,6 +234,11 @@ def _probe_sales(ids, expected, staged):
                                                          max_output_tokens=first["max_tokens"])
             _check(reserve <= study._arms[model]["per_turn_provider_microusd"][turn], "Sales reservation drift")
             checked.append((batch, slot))
+        if opus_pin:
+            study.verify_opus(batch, requests)
+            if study._study in sales.OPUS_ROUTING:
+                routed[study._study] = requests
+    _check_opus_order(sales.OPUS_ROUTING, routed)
     _check(checked == expected, "Sales coverage differs")
     _check_export_readers(OFFERS, exports)
     archive, release = _live_release()
@@ -194,8 +249,11 @@ def _probe_sales(ids, expected, staged):
         _check(actual.is_file() and not actual.is_symlink()
                and actual.read_bytes() == (Path(sales.__file__).parent / name).read_bytes(),
                "Sales gateway source drift")
-    return dict(batches=sorted(ids), release=release, wires_sha256=ranked_campaign.digest(checked),
-                reservations_checked=len(checked))
+    proof = dict(batches=sorted(ids), release=release, wires_sha256=ranked_campaign.digest(checked),
+                 reservations_checked=len(checked))
+    if opus_pin:
+        proof["opus_inputs_sha256"] = opus_pin
+    return proof
 
 
 def probe_local(ids, *, staged=True):
@@ -282,8 +340,9 @@ def ready_batches(ids):
     """Hold the server-side locks until transaction commit or rollback."""
     from lab_arena.ranked_campaign import digest
 
-    ids = _batches(ids)
+    ids = _readiness_scope(ids)
     expected = _sales_commitments(ids) or _wires(_rosters(ids))
+    opus_pin = _opus_inputs(ids)
     args = [PYTHON, "-E", "-s", "-B", "-m", "scripts.collection_evaluation_readiness", *ids]
     command = f"cd {_COLLECTION}/pilot/runner && exec {shlex.join(args)}"
     argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -296,6 +355,11 @@ def ready_batches(ids):
                and payload.get("wires_sha256") == digest(expected)
                and type(payload.get("reservations_checked")) is int
                and payload["reservations_checked"] == len(expected), "Invalid gateway probe")
+        _check(payload.get("opus_inputs_sha256") == opus_pin, "Different Opus inputs on the gateway")
+        if opus_pin:
+            revision = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], text=True).strip()
+            _check(payload["release"] == revision, "Opus gateway release changed")
 
         def ensure_live():
             process.stdin.write("ping\n")

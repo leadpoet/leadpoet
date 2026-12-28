@@ -81,7 +81,7 @@ def export(state, body, folder, trust, destination):
 
 def marks(directory, archive, packets):
     calls = set()
-    votes, cost = receipts._rating_archive(directory, archive, packets, calls)
+    votes, cost = receipts._rating_archive(directory, archive, packets, calls, charges=set(), ceiling=0)
     require(not calls and not cost, "independent audit cannot dispatch paid calls")
     return votes
 

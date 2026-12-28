@@ -1,5 +1,36 @@
 # Routine Arena RDS migrations
 
+## Who can register an experiment
+
+Gavin and Pranav can each create an SN71 experiment and register its approved
+scope using their own authorized `leadpoet-lab` session. Start with the
+[Poet experiment card](https://github.com/leadpoet/Poet-26B/blob/main/docs/experiment-method-2026-12-10.md#what-needs-a-card)
+and reference it in the registration PR. The `pranav` suffix on the migration
+secret is a historical name. Check your access before handing off work.
+
+From the reviewed checkout, use the port of your authorized local tunnel
+and the verified regional RDS CA file.
+
+```sh
+aws sts get-caller-identity --profile leadpoet-lab --region us-east-1 --query Arn --output text
+python3.11 -B -m scripts.arena_rds_migration --check-access --local-port "$PORT" --ca-file "$CA"
+```
+
+Confirm your own LabOperator identity in the [production account](production-access.md).
+With `--check-access`, `ARENA_MIGRATION_READY` confirms a live TLS connection
+and the bounded `arena_migrator` role. An STS identity, queue preview or
+`--verify-only` result alone cannot establish migration access. A denial of
+`DescribeSecret` alone does not establish that the helper will fail. Never
+print the secret. If the live check fails, stop and resolve the exact failure
+without switching identities or changing access.
+
+Reconcile prior registration, selection and issuance before you
+[verify and apply](#verify-and-apply) the reviewed migration. Preserve any
+private review requirements. [Queue selection](collection-queue-access.md)
+is separate. Each call still needs a funded SN71 claim.
+
+## Connection and authority
+
 Use `scripts/arena_rds_migration.py` for reviewed, merged migrations with the
 normal `leadpoet-lab` profile. It does not read the RDS master secret and has no
 master-login fallback. It requires an existing localhost tunnel to the fixed
@@ -45,8 +76,8 @@ The dedicated secret name is `leadpoet/arena/migrations/pranav`. Its JSON has
 exactly `username`, `password`, `host`, `port`, `dbname`: username
 `arena_migrator`, fixed RDS hostname
 `leadpoet-subnet-arena.cgfmio6maf8s.us-east-1.rds.amazonaws.com`, numeric port
-`5432`, database `postgres`, and the generated password. Restrict normal Pranav
-secret-read access to its exact returned ARN and the verified normal principal.
+`5432`, database `postgres`, and the generated password. Restrict secret reads
+to the exact returned ARN and verified, authorized operator principals.
 Preserve scoped RDS metadata reads and existing authorized transport access.
 After this channel passes live verification, remove its routine master-secret
 read permission. Do not remove that permission before the replacement works.

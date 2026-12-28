@@ -130,9 +130,18 @@ def synthetic_clock(monkeypatch):
         monkeypatch.setattr(module, "time", clock)
 
 
-def fixture_launch(state):
+def worker(folder, device=None):
+    grant = read(folder / "reservation.json")
+    reservation = grant[receipts.RESERVE_HASH]
+    return dict(reservation=reservation, hardware=canonical("fixture hardware"), expires=grant["expires"],
+                device=canonical(device or ["fixture GPU", reservation]),
+                allocation=original(folder, ("fixture assignment " + reservation).encode()),
+                isolation=original(folder, ("fixture custody " + reservation).encode()))
+
+
+def fixture_launch(folder, state):
     # Standalone receipt tests have no controller. The signed CLI tests use the real ledger.
-    raw = access.launch(fixture_chain(), state["assignment"])
+    raw = access.launch(fixture_chain(), state["assignment"], worker=worker(folder))
     return dict(raw, registered=raw["issued"], registration=canonical(state["reservation"]))
 
 
@@ -351,7 +360,7 @@ def prepay(folder, billing, offer, protocol, head, cases, stage, *, issuer, paye
 
 
 def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overhead=0, launch=None,
-            device="gpu-1", warmup=0, capture_only=False):
+            device=None, warmup=0, capture_only=False):
     """Write complete independently signed originals for the supplied confirmation."""
     assert gain in ("quality", "four_sales", "tokens", "wall_ms", "faster", "none", "unsafe",
                     "unsafe_review", "expensive", "lost_effect")
@@ -359,7 +368,7 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
     head = canonical(state)
     plan = state["plan"]
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
-    launch = launch or fixture_launch(state)
+    launch = launch or fixture_launch(folder, state)
     charges, grades, reviews = {}, {}, {}
     attempts = sorted(canonical([head, repeat, key, arm]) for repeat in sponsor.REPEATS
                       for key in plan["cases"] for arm in models)
@@ -458,7 +467,8 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
         receipts.time.now = first_job + (360 * len(plan["cases"]) + 999) // 1000
         _signed(folder / f"run-{repeat}.json", recorder, receipts.RUN_HASH, head=head,
                 reservation=reserve[receipts.RESERVE_HASH], repeat=repeat, hardware=canonical("fixture hardware"),
-                device=canonical(device), session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest(),
+                device=canonical(device or ["fixture GPU", reserve[receipts.RESERVE_HASH]]),
+                session=canonical([head, repeat, "session"]), archive=stream_hash.hexdigest(),
                 validator=launch["validator"], assignment=launch["assignment"], launch=canonical(launch),
                 started=started, finished=receipts.time.time())
     if capture_only:
@@ -507,7 +517,7 @@ def settle(folder, recorder, billing, charges, *, launch=None, probe=None, invoi
 
 def abort(folder, state, recorder, billing, *, jobs=(), overhead=0, launch=None, reads=0, disputes=0, calls=(), **scope):
     reserve = read(folder / "reservation.json")
-    launch = launch or fixture_launch(state)
+    launch = launch or fixture_launch(folder, state)
     items = list(jobs)
     if overhead:
         items.append(dict(kind="overhead", cost_micros=overhead,
@@ -522,6 +532,8 @@ def abort(folder, state, recorder, billing, *, jobs=(), overhead=0, launch=None,
             charges[sha256(line).hexdigest()] = cost
     raw = b"".join(lines)
     (folder / "abort.jsonl").write_bytes(raw)
+    if reserve["workload"] == "workflows":
+        scope["worker_finished"] = int(receipts.time.time())
     _signed(folder / "abort.json", recorder, receipts.ABORT_HASH, **scope, head=canonical(state),
             reservation=reserve[receipts.RESERVE_HASH], launch=canonical(launch),
             started=launch["registered"], finished=int(receipts.time.time()), archive=sha256(raw).hexdigest(),
@@ -589,7 +601,7 @@ def test_resolver_can_find_unsafe_work_and_still_refund(sample, monkeypatch):
         return make_evidence(folder, head, {}, overhead=overhead, votes=votes, resolutions=resolution)
 
     monkeypatch.setattr(records, "blind_evidence", disputed)
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     archive(folder, state, recorder, billing, reviewer, gain="unsafe_review", launch=launch)
     passes, proof, _, _ = receipts.reconstruct(state, folder, trust)
     outcome = _confirm(state, passes)
@@ -688,7 +700,7 @@ def test_injected_control_matching_an_observed_draft_is_read_once_and_scored(sam
 @pytest.mark.parametrize("path", ["complete", "stopped", "unstarted"])
 def test_workflow_billing_evidence_cannot_be_an_unrelated_blob(sample, path):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = None if path == "unstarted" else fixture_launch(state)
+    launch = None if path == "unstarted" else fixture_launch(folder, state)
     if path == "complete":
         archive(folder, state, recorder, billing, reviewer, launch=launch, overhead=7)
     elif launch:
@@ -719,7 +731,7 @@ def test_workflow_billing_evidence_cannot_be_an_unrelated_blob(sample, path):
 ])
 def test_signed_reconciliation_record_matches_custody(sample, fault, reason):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     archive(folder, state, recorder, billing, reviewer, launch=launch, overhead=7)
     invoice = folder / "invoice.json"
     record = read(folder / "evidence" / read(invoice)["reconciliation"])
@@ -759,7 +771,7 @@ def test_signed_reconciliation_record_matches_custody(sample, fault, reason):
 
 def test_stopped_reconciliation_record_preserves_original_and_single_use_fees(sample):
     folder, state, recorder, billing, _, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     abort(folder, state, recorder, billing, overhead=7, launch=launch)
     invoice = folder / "invoice.json"
     record = read(folder / "evidence" / read(invoice)["reconciliation"])
@@ -794,11 +806,11 @@ def test_reconciliation_cannot_substitute_a_fixed_service(sample, change):
 @pytest.mark.parametrize("limit", ["tokens", "wall_ms"])
 def test_cancel_cannot_hide_a_partial_workflow_overrun(sample, limit):
     folder, state, recorder, billing, _, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     receipts.time.now = launch["registered"] + 2
     attempt = canonical("interrupted")
     first = launch["registered"] * 1000
-    job = dict(kind="job", repeat=0, case=next(iter(state["plan"]["cases"])),
+    job = dict(kind="job", repeat=0, case=min(state["plan"]["cases"]),
                arm="base", model=BASE, attempt=attempt, events=[
                    dict(kind="model_invocation", provider="example", request_id=str(i), route="chat",
                         tokens=63 if limit == "tokens" else 60, input_tokens=11, cost_micros=1, failure="timeout")
@@ -1102,10 +1114,50 @@ def test_completed_replay_rejects_unaccounted_captures(sample, extra):
         receipts.reconstruct(state, folder, trust)
 
 
+@pytest.mark.parametrize("fault,reason", [
+    ("windows", "capture window"), ("late", "stale launch"),
+    ("jobs", "overlapping work"), ("partial", "overlapping work"),
+    ("changed device", "device changed"), ("expired worker", "worker stop"),
+])
+def test_cancel_preserves_worker_schedule(sample, fault, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(folder, state)
+    if fault == "late":
+        receipts.time.now += custody.FRESH_SECONDS
+    archive(folder, state, recorder, billing, reviewer, capture_only=True, launch=launch)
+    header = folder / "run-1.json"
+    if fault == "windows":
+        _resign(header, recorder, receipts.RUN_HASH, started=read(header)["started"] - 1)
+    if fault == "changed device":
+        _resign(header, recorder, receipts.RUN_HASH, device=canonical("not allocated"))
+    if fault in ("jobs", "partial"):
+        path = folder / "run-1.jsonl"
+        lines = path.read_bytes().splitlines(keepends=True)
+        row = json.loads(lines[1])
+        data = json.loads(row["raw"])
+        prior = json.loads(json.loads(lines[0])["raw"])["trace"]
+        for key in ("started_ms", "finished_ms"):
+            data["trace"][key] = prior[key]
+        row["raw"] = json.dumps(data)
+        lines[1] = (json.dumps(row) + "\n").encode()
+        path.write_bytes(b"".join(lines))
+        if fault == "partial":
+            header.unlink()
+        else:
+            _resign(header, recorder, receipts.RUN_HASH, archive=sha256(path.read_bytes()).hexdigest())
+    abort(folder, state, recorder, billing, jobs=captured_jobs(folder), launch=launch)
+    if fault == "expired worker":
+        end = int(receipts.time.time()) + 1
+        _resign(folder / "abort.json", recorder, receipts.ABORT_HASH, worker_finished=end)
+    with pytest.raises(ValueError, match=reason):
+        receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                    registered_launch=canonical(launch), cancelled=True, state=state)
+
+
 @pytest.mark.parametrize("repeat", [0, 1])
 def test_abort_requires_all_jobs_from_each_signed_complete_run(sample, repeat):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     archive(folder, state, recorder, billing, reviewer, launch=launch, capture_only=True)
     path = folder / f"run-{repeat}.jsonl"
     line = path.read_bytes().splitlines(keepends=True)[0]
@@ -1120,7 +1172,7 @@ def test_abort_requires_all_jobs_from_each_signed_complete_run(sample, repeat):
 @pytest.mark.parametrize("field", ["model", "arm", "attempt", "input_tokens", "tokens", "wall_ms"])
 def test_cancellation_requires_consistent_sealed_meter(sample, field):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     archive(folder, state, recorder, billing, reviewer, launch=launch, capture_only=True)
     path = folder / "run-0.jsonl"
     lines = path.read_bytes().splitlines(keepends=True)
@@ -1141,7 +1193,7 @@ def test_cancellation_requires_consistent_sealed_meter(sample, field):
 @pytest.mark.parametrize("fault", ["none", "unlaunched", "wrong_cost", "partial", "wrong_scope"])
 def test_abort_cannot_discard_signed_review_charges(sample, fault):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     archive(folder, state, recorder, billing, reviewer, overhead=7, launch=launch)
     path = folder / "grades.json"
     report = read(path)
@@ -1230,7 +1282,7 @@ def _early_failure(folder, cases, fault, sealed, expiry):
 ])
 def test_stop_during_paid_blind_reviews(sample, fault, reason):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     early = fault in ("chat", "auto", "no second", "duplicate", "unknown", "sealed", "spurious", "late", "late job")
     shared = 22 if early else 24
     archive(folder, state, recorder, billing, reviewer, launch=launch, overhead=shared, capture_only=True)
@@ -1305,7 +1357,7 @@ def test_stop_during_paid_blind_reviews(sample, fault, reason):
 
 def test_ungraded_stop_cannot_charge_the_unused_review_budget(sample):
     folder, state, recorder, billing, _, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     abort(folder, state, recorder, billing, overhead=21, launch=launch)
     with pytest.raises(ValueError, match="fixed budget"):
         receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
@@ -1314,7 +1366,7 @@ def test_ungraded_stop_cannot_charge_the_unused_review_budget(sample):
 
 def test_cancel_rejects_reallocated_partial_cost(sample):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     abort(folder, state, recorder, billing, overhead=7, launch=launch)
     bill = read(folder / "invoice.json")
     key, = bill["charges"]
@@ -1323,7 +1375,7 @@ def test_cancel_rejects_reallocated_partial_cost(sample):
     with pytest.raises(ValueError, match="wrong refund"):
         receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
                                     registered_launch=canonical(launch), cancelled=True, state=state)
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     abort(folder, state, recorder, billing, overhead=7, launch=launch)
     bill = read(folder / "invoice.json")
     _resign(folder / "invoice.json", billing, receipts.BILL_HASH, charges={key: 6},
@@ -1342,7 +1394,7 @@ def test_cancel_rejects_reallocated_partial_cost(sample):
 
 def test_cancel_rejects_refund_to_another_payer_and_future_abort(sample):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     abort(folder, state, recorder, billing, overhead=7, launch=launch)
     bill = read(folder / "invoice.json")
     refund = read(folder / "evidence" / bill["refund"])
@@ -1354,7 +1406,7 @@ def test_cancel_rejects_refund_to_another_payer_and_future_abort(sample):
     with pytest.raises(ValueError, match="wrong refund"):
         receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
                                     registered_launch=canonical(launch), cancelled=True, state=state)
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     abort(folder, state, recorder, billing, overhead=7, launch=launch)
     _resign(folder / "abort.json", recorder, receipts.ABORT_HASH, finished=int(receipts.time.time()) + 60)
     with pytest.raises(ValueError, match="invalid abort window"):
@@ -1629,7 +1681,7 @@ def test_abort_cannot_charge_for_same_planned_job_twice(sample):
     jobs = [dict(kind="job", repeat=0, case=key, arm="base", model=BASE, attempt=canonical(i),
                  events=[dict(kind="model_invocation", provider="fictional", request_id=str(i),
                               route="chat", input_tokens=3, tokens=5, cost_micros=1)]) for i in range(2)]
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     abort(folder, state, recorder, billing, jobs=jobs, launch=launch)
     with pytest.raises(ValueError, match="repeated aborted job"):
         receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
@@ -1744,9 +1796,105 @@ def test_interrupted_line_cannot_hide_corrupt_or_conflicting_records(tmp_path, r
         list(receipts._archive_lines(path, sha256(raw).hexdigest(), interrupted=True))
 
 
+@pytest.mark.parametrize("fault,reason", [
+    ("unsigned", None), ("no first", "prior run"), ("unfinished first", "prior run"),
+    ("missing times", "after interrupted"), ("reordered", "case or arm order"),
+    ("timed row", "missing work timestamps"), ("late start", "stale launch"),
+    ("mid-call", "after interrupted"), ("mid-restart", "prior run"), ("unmetered result", "raw metering"),
+])
+def test_unsealed_work_keeps_order_across_restarts(sample, fault, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(folder, state)
+    if fault == "late start":
+        receipts.time.now += custody.FRESH_SECONDS
+    archive(folder, state, recorder, billing, reviewer, capture_only=True, launch=launch)
+    jobs = list(captured_jobs(folder))
+    for repeat in sponsor.REPEATS:
+        (folder / f"run-{repeat}.json").unlink()
+    path = folder / "run-0.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    if fault == "no first":
+        path.unlink()
+        jobs = jobs[len(lines):]
+    if fault == "unfinished first":
+        path.write_bytes(lines[0])
+        jobs = jobs[:1] + jobs[len(lines):]
+    if fault == "reordered":
+        path.write_bytes(b"".join(lines[1:]))
+        jobs = jobs[1:]
+    if fault in ("missing times", "timed row", "mid-call", "mid-restart", "unmetered result"):
+        pos = -1 if fault == "mid-restart" else 0
+        row = json.loads(lines[pos])
+        data = json.loads(row["raw"])
+        if fault in ("missing times", "timed row"):
+            del data["trace"]["started_ms"], data["trace"]["finished_ms"]
+        if fault != "timed row":
+            del data["trace"]["meter"]
+            if fault != "unmetered result":
+                del row["result"]
+        row["raw"] = json.dumps(data)
+        lines[pos] = (json.dumps(row) + "\n").encode()
+        path.write_bytes(b"".join(lines))
+    abort(folder, state, recorder, billing, jobs=jobs, launch=launch)
+    def reconcile():
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                            registered_launch=canonical(launch), cancelled=True, state=state)
+    if reason is None:
+        assert reconcile()[0]["billed_micros"] == len(jobs)
+    else:
+        with pytest.raises(ValueError, match=reason):
+            reconcile()
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("failed", None), ("last", None), ("ledger", None),
+    ("absent", "after interrupted"), ("unmatched", "wrong final response"),
+    ("ledger after interruption", "after interrupted"),
+    ("ledger skipped", "aborted job schedule"), ("ledger restart", "aborted job schedule"),
+])
+def test_stopped_work_needs_a_complete_account_of_prior_calls(sample, fault, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(folder, state)
+    archive(folder, state, recorder, billing, reviewer, capture_only=True, launch=launch)
+    jobs = list(captured_jobs(folder))
+    path = folder / "run-0.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)[:2]
+    for repeat in sponsor.REPEATS:
+        (folder / f"run-{repeat}.json").unlink()
+        (folder / f"run-{repeat}.jsonl").unlink()
+    jobs = jobs[-1:] if fault == "ledger restart" else jobs[:2]
+    if fault == "ledger skipped":
+        jobs = jobs[1:]
+    if fault in ("absent", "failed", "last", "unmatched", "ledger after interruption"):
+        row = json.loads(lines[0])
+        raw = json.loads(row["raw"])
+        del row["result"]
+        if fault == "failed":
+            raw["response"] = raw["trace"]["final_response"] = {"error": "interrupted"}
+        elif fault == "unmatched":
+            raw["trace"]["final_response"] = {"error": "other"}
+        else:
+            del raw["response"], raw["trace"]["final_response"]
+        row["raw"] = json.dumps(raw)
+        lines[0] = (json.dumps(row) + "\n").encode()
+        if fault == "last":
+            jobs = jobs[:1]
+        path.write_bytes(b"".join(lines[:1] if fault in ("last", "ledger after interruption") else lines))
+    abort(folder, state, recorder, billing, jobs=jobs, launch=launch)
+
+    def reconcile():
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                            registered_launch=canonical(launch), cancelled=True, state=state)
+    if reason is None:
+        assert reconcile()[0]["billed_micros"] == len(jobs)
+    else:
+        with pytest.raises(ValueError, match=reason):
+            reconcile()
+
+
 def test_abort_must_include_last_complete_job_without_newline(sample):
     folder, state, recorder, billing, reviewer, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     archive(folder, state, recorder, billing, reviewer, launch=launch, capture_only=True)
     jobs = list(captured_jobs(folder))[:2]
     path = folder / "run-0.jsonl"
@@ -1769,9 +1917,9 @@ def test_abort_must_include_last_complete_job_without_newline(sample):
 
 def test_cancellation_preserves_signed_partial_file_and_rejects_later_edits(sample):
     folder, state, recorder, billing, _, trust = sample
-    launch = fixture_launch(state)
+    launch = fixture_launch(folder, state)
     attempt = canonical("interrupted job")
-    job = dict(kind="job", repeat=0, arm="base", case=next(iter(state["plan"]["cases"])),
+    job = dict(kind="job", repeat=0, arm="base", case=min(state["plan"]["cases"]),
                model=BASE, attempt=attempt, events=[dict(kind="model_invocation", provider="fictional",
                request_id="one", route="decision", tokens=0, input_tokens=21, cost_micros=2)])
     trace = dict(events=job["events"], overhead_micros=0)

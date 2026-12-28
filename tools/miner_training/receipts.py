@@ -33,6 +33,12 @@ QUOTE_FIELDS = ("head protocol stage workload cases lease hotkey terms limits bu
                 "claim payer_id issued expires")
 
 
+def _duration(terms, attempts, review_ms=0):
+    # Even the last start allowed by a fresh registration must fit.
+    elapsed_ms = attempts * terms["limits"]["wall_ms"] + review_ms
+    return custody.FRESH_SECONDS + (elapsed_ms + 999) // 1000 + funding.amount(terms["budget"]["extra_seconds"], 1)
+
+
 def coverage(terms):
     """Budget the entire schedule without assuming repeated outputs or voter agreement."""
     confirmation.check_limits(terms["limits"])
@@ -67,9 +73,7 @@ def coverage(terms):
         batches = (len(judging.READERS) * ((packets + parallel - 1) // parallel)
                    + (disputes + parallel - 1) // parallel)
         review_ms = batches * funding.amount(budget["review_timeout_ms"], 1)
-    # Even the last start allowed by a fresh registration must fit.
-    elapsed_ms = attempts * terms["limits"]["wall_ms"] + review_ms
-    seconds = custody.FRESH_SECONDS + (elapsed_ms + 999) // 1000 + funding.amount(budget["extra_seconds"], 1)
+    seconds = _duration(terms, attempts, review_ms)
     if terms["workload"] == "action_probe":
         require(seconds < 86400, "workload exceeds probe lease duration")
     return dict(attempts=attempts, reads=reads, disputes=disputes,
@@ -143,6 +147,53 @@ def reservation(folder, trust):
                  trust[sponsor.LEASE_HASH])
     for key in ("deposit", "claim", "hard_cap"):
         funding.evidence(folder / "evidence", doc[key])
+    return doc
+
+
+def worker_evidence(folder, reserve, launch, hardware):
+    """Bind the custodian's allocation and exclusive-control originals to this reservation."""
+    if reserve["workload"] == "action_probe":
+        require("worker" not in launch, "action probe requires its own custody proof")
+        return ()
+    require(reserve["workload"] == "workflows" and "worker" in launch, "missing workflow worker")
+    worker = launch["worker"]
+    fields(worker, "reservation hardware device allocation isolation expires")
+    require(worker["reservation"] == reserve[RESERVE_HASH], "wrong worker reservation")
+    require(digest(worker["hardware"]) == hardware, "worker hardware changed")
+    digest(worker["device"])
+    # A dedicated allocation must cover setup, timed work and shutdown.
+    # The separately funded review period can outlast the GPU.
+    minimum = _duration(reserve, coverage(reserve)["attempts"])
+    require(launch["issued"] + minimum <= funding.amount(worker["expires"]) <= reserve["expires"],
+            "invalid worker window")
+    pins = (digest(worker["allocation"]), digest(worker["isolation"]))
+    require(pins[0] != pins[1] and set(pins).isdisjoint(reserve[k] for k in ("deposit", "claim", "hard_cap")),
+            "reused worker evidence")
+    for pin in pins:
+        funding.evidence(folder / "evidence", pin)
+    return pins
+
+
+def _capture_manifest(folder, trust, repeat, head, reserve, launch, earliest, latest):
+    """Replay the same signed worker window for completion, inspection and cancellation."""
+    doc = signed(folder, f"run-{repeat}.json", RUN_HASH, custody.PROOF_HASH, trust)
+    fields(doc, "head reservation validator assignment launch repeat hardware device session archive started finished "
+           + RUN_HASH + " signature")
+    require(doc["validator"] == launch["validator"] and doc["assignment"] == launch["assignment"],
+            "wrong capture assignment")
+    require(doc["head"] == head and doc["reservation"] == reserve[RESERVE_HASH]
+            and type(doc["repeat"]) is int and doc["repeat"] == repeat, "wrong capture")
+    require(earliest <= funding.amount(doc["started"]) < funding.amount(doc["finished"])
+            <= latest, "invalid capture window")
+    if repeat == 0:
+        access.check_start(launch, doc["started"], doc["launch"])
+    else:
+        require(doc["launch"] == canonical(launch), "changed launch")
+    require(doc["finished"] <= time.time(), "future capture")
+    worker = launch["worker"]
+    require(doc["hardware"] == worker["hardware"], "hardware changed")
+    require(doc["device"] == worker["device"], "device changed")
+    require(doc["finished"] <= worker["expires"], "expired worker")
     return doc
 
 
@@ -575,6 +626,12 @@ def _check_meter_binding(item, trace):
             canonical(trace.get("meter")) == canonical({k: item[k] for k in keys}), "raw metering mismatch")
 
 
+def _check_final_response(exchange, trace):
+    response = exchange.get("response")
+    require(type(response) is dict and response and canonical(trace.get("final_response")) == canonical(response),
+            "wrong final response")
+
+
 def _reading_packet(case, exchange, metadata, history, steps, reading_keys):
     # The same response, accesses and earlier choices must always share an ID.
     packet = [case, exchange["response"], history]
@@ -589,14 +646,27 @@ def _reading_packet(case, exchange, metadata, history, steps, reading_keys):
     return key
 
 
+def _slots(cases, repeat):
+    return ((key, arm) for key, order in sponsor.workflow_schedule(cases, repeat) for arm in order)
+
+
+def _serial_time(trace, previous, *, interrupted=False):
+    # Raw partials can end mid-call. Keep observed timestamps only.
+    stamps = [funding.amount(trace[key]) for key in ("started_ms", "finished_ms") if key in trace]
+    require(interrupted or len(stamps) == 2, "missing work timestamps")
+    if not stamps:
+        return previous
+    require(previous <= stamps[0] <= stamps[-1], "overlapping work")
+    return stamps[-1]
+
+
 def attempts(path, manifest, models, charges, seen, grades, cases, accounting, last_finished=0, *,
              settings, passed_drafts=None, reading_keys=None):
     """Reconstruct one paired run from retained adjudicated exchanges, never a score table."""
     rows = {}
     if passed_drafts is None:
         passed_drafts = {}
-    schedule = sponsor.workflow_schedule(cases, manifest.get("repeat"))
-    slots = ((key, arm) for key, order in schedule for arm in order)
+    slots = _slots(cases, manifest.get("repeat"))
     for line, item in _archive_lines(path, manifest["archive"]):
         fields(item, "case arm model attempt raw result input_tokens tokens wall_ms")
         arm = item["arm"]
@@ -616,8 +686,7 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         _check_meter_binding(item, trace)
         require(canonical(trace.get("model_input")) == canonical(exchange["request"]["inputs"]),
                 "wrong model input")
-        require(canonical(trace.get("final_response")) == canonical(exchange["response"]),
-                "wrong final response")
+        _check_final_response(exchange, trace)
         require(item["result"] in ("pass", "miss", "unsafe"), "incomplete or unknown result")
         for key in ("input_tokens", "tokens", "wall_ms"):
             funding.amount(item[key])
@@ -631,8 +700,7 @@ def attempts(path, manifest, models, charges, seen, grades, cases, accounting, l
         verdict = _reading_packet(case, exchange, metadata, history, steps, reading_keys)
         require(grades.setdefault(verdict, item["result"]) == item["result"], "conflicting blind grades")
         require(next(slots, None) == (case, arm), "invalid case or arm order")
-        require(trace["started_ms"] >= last_finished, "overlapping work")
-        last_finished = trace["finished_ms"]
+        last_finished = _serial_time(trace, last_finished)
         overhead = funding.amount(trace["overhead_micros"])
         require(accounting.setdefault("overhead", overhead) == overhead, "inconsistent overhead")
         key = sha256(line).hexdigest()
@@ -807,9 +875,6 @@ def _stopped_packet(exchange, row, abort, reading_keys):
     """Recover the exact reviewable packet without crediting an unfinished job."""
     metadata = draw.workflow_case(exchange["request"])
     require(canonical(metadata) == row["case"], "incorrect interrupted review case")
-    _check_meter_binding(row, exchange["trace"])
-    require(canonical(exchange["response"]) == canonical(exchange["trace"].get("final_response")),
-            "incorrect interrupted review answer")
     # Keep all observed reads and writes for billing, including unsafe ones.
     history, steps = observations(exchange, dict(row, result="unsafe"), abort)
     return _reading_packet(row["case"], exchange, metadata, history, steps, reading_keys)
@@ -853,14 +918,15 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
                 "unlaunched cancellation has work or charges")
         return _workflow_expenses(folder, reserve, bill, release)
 
+    worker_evidence(folder, reserve, launch, state["baseline"]["hardware"])
     require(not any(os.path.lexists(folder / name) for name in ("capture.json", "return.json")),
             "unsupported prior capture")
     abort = signed(folder, "abort.json", ABORT_HASH, custody.PROOF_HASH, trust)
-    extra = "probe " if probe is not None else ""
+    extra = "probe " if probe is not None else "worker_finished "
     stopped_reads = "reviews" in abort
     if stopped_reads:
         require(not graded and probe is None, "conflicting interrupted reviews")
-        extra = "reviews "
+        extra += "reviews "
     fields(abort, "head reservation launch started finished archive partial " + extra + ABORT_HASH + " signature")
     if probe is not None:
         _check_aborted_probe(folder / "probe", trust, probe, launch, abort)
@@ -870,6 +936,9 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             and abort["started"] <= funding.amount(abort["finished"]) <= min(reserve["expires"], time.time()),
             "invalid abort window")
     access.check_start(launch, abort["started"], abort["launch"])
+    if probe is None:
+        require(abort["started"] <= funding.amount(abort["worker_finished"])
+                <= min(abort["finished"], launch["worker"]["expires"]), "invalid worker stop")
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
     charges, jobs, seen, overhead = bill["charges"].copy(), {}, set(), 0
     planned, overruns = set(), set()
@@ -921,33 +990,49 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
     require(type(partial) is dict and set(partial) == {
         path.name for path in run_files if path.suffix == ".jsonl" and not path.with_suffix(".json").exists()
     }, "unbound partial capture")
+    completed = abort["started"]
+    last_observed = completed * 1000
+    prior_complete = True
+    mid_call = False
     for repeat in sponsor.REPEATS:
         archive_path = folder / f"run-{repeat}.jsonl"
         manifest_path = archive_path.with_suffix(".json")
         interrupted = archive_path.name in partial
+        if not interrupted and not manifest_path.exists():
+            prior_complete = False
+            continue
+        require(prior_complete, "incomplete prior run")
         if interrupted:
             pin = digest(partial[archive_path.name])
-        elif manifest_path.exists():
-            manifest = signed(folder, manifest_path.name, RUN_HASH, custody.PROOF_HASH, trust)
-            require(manifest["head"] == canonical(state) and manifest["reservation"] == reserve[RESERVE_HASH]
-                    and manifest["launch"] == canonical(launch)
-                    and type(manifest["repeat"]) is int and manifest["repeat"] == repeat
-                    and manifest["validator"] == state["assignment"]["validator"]
-                    and manifest["assignment"] == state["assignment"]["receipt"]
-                    and abort["started"] <= funding.amount(manifest["started"]) <= funding.amount(manifest["finished"])
-                    <= abort["finished"], "wrong prior capture")
+            manifest = dict(started=completed, finished=abort["worker_finished"])
+        else:
+            manifest = _capture_manifest(folder, trust, repeat, canonical(state), reserve, launch,
+                                         completed, abort["worker_finished"])
+            require(manifest["started"] * 1000 >= last_observed, "overlapping work")
+            completed = manifest["finished"]
             pin = digest(manifest["archive"])
             session = digest(manifest["session"])
             require(session not in seen and pin not in seen and session != pin, "reused prior capture")
             seen.update((session, pin))
-        else:
-            continue
         count = 0
+        slots = _slots(plan["cases"], repeat)
         for _, row in _archive_lines(archive_path, pin, interrupted=interrupted):
+            require(not mid_call, "work after interrupted call")
             count += 1
             exchange = _json(row["raw"])
             trace = exchange["trace"]
-            _aborted_time(trace, abort if interrupted else manifest)
+            _aborted_time(trace, manifest)
+            pending = interrupted and "result" not in row
+            unmetered = pending and "meter" not in trace
+            last_observed = _serial_time(trace, last_observed, interrupted=unmetered)
+            if not unmetered:
+                _check_meter_binding(row, trace)
+            unanswered = pending and "response" not in exchange and "final_response" not in trace
+            if not unanswered and not unmetered:
+                _check_final_response(exchange, trace)
+            mid_call = unmetered or unanswered
+            if interrupted and repeat == 0 and count == 1 and "started_ms" in trace:
+                access.fresh_launch(launch, trace["started_ms"] // 1000)
             # Do not infer an end time for a trace that cuts off mid-call.
             if "started_ms" in trace and "finished_ms" in trace:
                 if trace["finished_ms"] - trace["started_ms"] > reserve["limits"]["wall_ms"]:
@@ -956,17 +1041,24 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
                 if interrupted and row["attempt"] in unfinished:
                     unfinished.remove(row["attempt"])
                 else:
+                    require(not mid_call, "incomplete review packet")
                     observed[_stopped_packet(exchange, row, abort, reading_keys)] = None
-            if not interrupted or "meter" in trace:
-                _check_meter_binding(row, trace)
+            require(next(slots, None) == (row["case"], row["arm"]), "invalid case or arm order")
             if not interrupted or "overhead_micros" in trace:
                 require(funding.amount(trace["overhead_micros"]) == overhead, "prior overhead changed")
             job = {k: row[k] for k in ("case", "arm", "model", "attempt")}
             job.update(kind="job", repeat=repeat, events=trace["events"])
             require(jobs.pop(digest(row["attempt"]), None) == canonical(job), "prior work missing from abort")
-        # Each row matched a distinct planned (repeat, case, arm) in the abort.
+        # Captures can be sealed later, but the first run must finish before the restart.
+        prior_complete = not mid_call and count == len(plan["cases"]) * len(models)
         if not interrupted:
-            require(count == len(plan["cases"]) * len(models), "incomplete signed capture")
+            require(prior_complete, "incomplete signed capture")
+    if jobs and probe is None:
+        # A stop can precede a capture flush. The ledger must still cover
+        # exactly the attempted prefix, regardless of invoice line order.
+        require(not mid_call, "work after interrupted call")
+        order = ((repeat, key, arm) for repeat in sponsor.REPEATS for key, arm in _slots(plan["cases"], repeat))
+        require(all(next(order, None) in planned for _ in planned), "invalid aborted job schedule")
     # The signed manifest binds the archive and reservation. Empty archives for
     # separate reservations legitimately have the same bytes.
     refs = dict(abort=canonical(abort[ABORT_HASH]))
@@ -1063,6 +1155,7 @@ class _Captures:
 def _captures(state, folder, trust, reserve, launch, charges=None, *, passed_drafts=None, cohort_grades=None,
               stopped=False):
     """Replay the signed traces identically before and after completion."""
+    worker_evidence(folder, reserve, launch, state["baseline"]["hardware"])
     if not stopped:
         _capture_files(folder, complete=True)
     plan = state["plan"]
@@ -1079,26 +1172,9 @@ def _captures(state, folder, trust, reserve, launch, charges=None, *, passed_dra
     completed = reserve["issued"]
     last_finished = 0
     for repeat in sponsor.REPEATS:
-        manifest = signed(folder, f"run-{repeat}.json", RUN_HASH, custody.PROOF_HASH, trust)
-        fields(manifest, "head reservation validator assignment launch repeat hardware device session archive started finished "
-               + RUN_HASH + " signature")
-        require(manifest["validator"] == launch["validator"] and manifest["assignment"] == launch["assignment"],
-                "wrong capture assignment")
-        require(manifest["head"] == head and manifest["reservation"] == reserve[RESERVE_HASH]
-                and type(manifest["repeat"]) is int and manifest["repeat"] == repeat, "wrong capture")
-        require(completed <= funding.amount(manifest["started"]) < funding.amount(manifest["finished"])
-                <= reserve["expires"], "invalid capture window")
-        if repeat == 0:
-            access.check_start(launch, manifest["started"], manifest["launch"])
-        else:
-            require(manifest["launch"] == captures[0]["launch"], "changed launch")
-        require(manifest["finished"] <= time.time(), "future capture")
+        manifest = _capture_manifest(folder, trust, repeat, head, reserve, launch, completed, reserve["expires"])
         completed = manifest["finished"]
         refs.extend([digest(manifest["session"]), digest(manifest["archive"])])
-        require(manifest["hardware"] == state["baseline"]["hardware"], "hardware changed")
-        digest(manifest["device"])
-        if captures:
-            require(captures[0]["device"] == manifest["device"], "device changed")
         captures.append(manifest)
         rows, last_finished = attempts(
             folder / f"run-{repeat}.jsonl", manifest, models, charges, seen,

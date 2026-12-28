@@ -140,7 +140,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     from test_miner_champion import arena, audit_round
     from test_miner_champion_records import (
         FINAL_FAMILIES, archive, assignment, baseline, deposit_data, fixture_chain, fixture_pool,
-        funding_info, transfer_sources,
+        funding_info, transfer_sources, worker,
     )
     from tools.miner_training import access, champion as c, receipts, shadow
     from tools.miner_training.benchmark import write
@@ -166,7 +166,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
         write(target, sign_document(signer, screen.read(source), hash_field=kind))
 
     def launch(folder, drawn):
-        observation = access.launch(fixture_chain(), drawn["assignment"])
+        observation = access.launch(fixture_chain(), drawn["assignment"], worker=worker(folder))
         write(folder / "observation", observation)
         operator("launch-request", folder, folder / "observation", folder / "launch-request")
         signed(folder / "launch-request", folder / "signed-launch", x.recorder, c.LAUNCH_HASH)

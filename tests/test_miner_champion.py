@@ -9,7 +9,7 @@ import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
 from test_miner_champion_records import (
-    FINAL_FAMILIES, archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock,
+    FINAL_FAMILIES, archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock, worker,
 )
 from test_miner_champion_records import baseline, fixture_chain, rewrite_trace, source_map, transfer_sources
 from test_miner_champion_records import AUDITOR_PIN, MINERS, audit_queue, return_audit
@@ -75,9 +75,9 @@ def cohort(x, name, size=1, *, first_adapter=None):
     return slate, pool, holdout, lock, folder
 
 
-def register_launch(x, folder):
+def register_launch(x, folder, device=None):
     state = c.status(x.trust)
-    observation = access.launch(fixture_chain(), state["assignment"])
+    observation = access.launch(fixture_chain(), state["assignment"], worker=worker(folder, device))
     request = c.launch_request(x.trust, folder, observation)
     signed = sign_document(x.recorder, request, hash_field=c.LAUNCH_HASH)
     return c.launch(x.trust, folder, signed)["launch"]
@@ -126,12 +126,134 @@ def closing(x, state, gain):
     return read(folder / "result")
 
 
+def test_workflow_launch_requires_worker_evidence(contest):
+    state = c.begin(contest.trust, *cohort(contest, "approval"))
+    scope = c.entrant(state, 0)
+    folder = contest.root / "approval" / scope["finalist"]
+    stake_only = access.launch(fixture_chain(), state["assignment"])
+    with pytest.raises(ValueError, match="worker"):
+        c.launch_request(contest.trust, folder, stake_only)
+    with pytest.raises(ValueError, match="registered launch"):
+        c.launch_status(contest.trust, scope["reservation"])
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("reservation", "worker reservation"), ("hardware", "worker hardware"), ("device", "sha256"),
+    ("allocation", "worker evidence"), ("isolation", "worker evidence"), ("extra", "expected"),
+    ("expires", "worker window"),
+])
+def test_worker_scope_before_custodian_signature(contest, fault, reason):
+    state = c.begin(contest.trust, *cohort(contest, "scope"))
+    folder = contest.root / "scope" / c.entrant(state, 0)["finalist"]
+    proof = worker(folder)
+    changes = dict(reservation="other", hardware=canonical("other"), device="model name only",
+                   allocation=proof["isolation"], isolation=read(folder / "reservation.json")["claim"],
+                   extra=None, expires=int(c.time.time()) + 1)
+    proof[fault] = changes[fault]
+    observation = access.launch(fixture_chain(), state["assignment"], worker=proof)
+    with pytest.raises(ValueError, match=reason):
+        c.launch_request(contest.trust, folder, observation)
+
+
+def test_original_worker_records_rechecked_at_registration_and_replay(contest):
+    x = contest
+    state = c.begin(x.trust, *cohort(x, "originals"))
+    scope = c.entrant(state, 0)
+    folder = x.root / "originals" / scope["finalist"]
+    proof = worker(folder)
+    observation = access.launch(fixture_chain(), state["assignment"], worker=proof)
+    request = c.launch_request(x.trust, folder, observation)
+    signed = sign_document(x.recorder, request, hash_field=c.LAUNCH_HASH)
+    allocation = folder / "evidence" / proof["allocation"]
+    raw = allocation.read_bytes()
+    allocation.write_bytes(b"another booking")
+    with pytest.raises(ValueError, match="original"):
+        c.launch(x.trust, folder, signed)
+    with pytest.raises(ValueError, match="registered launch"):
+        c.launch_status(x.trust, scope["reservation"])
+    allocation.write_bytes(raw)
+    launch = c.launch(x.trust, folder, signed)["launch"]
+    assert launch["worker"] == proof
+    archive(folder, scope, x.recorder, x.billing, x.reviewer, launch=launch)
+    (folder / "evidence" / proof["isolation"]).write_bytes(b"replaced after launch")
+    with pytest.raises(ValueError, match="original"):
+        c.check_captures(x.trust, folder.parent)
+    with pytest.raises(ValueError, match="original"):
+        c.compare(x.trust, folder.parent)
+    assert c.status(x.trust) == state
+
+
+def test_overlap_rejected_before_registering_second_launch(contest):
+    x = contest
+    state = c.begin(x.trust, *cohort(x, "overlapping", 2))
+    first, second = [x.root / "overlapping" / c.entrant(state, i)["finalist"] for i in range(2)]
+    observed = access.launch(fixture_chain(), state["assignment"], worker=worker(second, "same-hardware-id"))
+    pending = c.launch_request(x.trust, second, observed)
+    register_launch(x, first, "same-hardware-id")
+    with pytest.raises(ValueError, match="overlapping GPU"):
+        c.launch(x.trust, second, sign_document(x.recorder, pending, hash_field=c.LAUNCH_HASH))
+    with pytest.raises(ValueError, match="registered launch"):
+        c.launch_status(x.trust, c.entrant(state, 1)["reservation"])
+
+
+def test_worker_window_counts_timed_work_and_allows_adjacent_bookings(contest):
+    x = contest
+    state = c.begin(x.trust, *cohort(x, "windows", 2))
+    first, second = [x.root / "windows" / c.entrant(state, i)["finalist"] for i in range(2)]
+    # Freshness + 1,152 jobs at 125 ms + fixed overhead. Reading can happen later.
+    end = int(c.time.time()) + 600 + 144 + 30
+    record = worker(first, "unit")
+    for when in (end - 1, end):
+        observed = access.launch(fixture_chain(), state["assignment"], worker=dict(record, expires=when))
+        if when < end:
+            with pytest.raises(ValueError, match="worker window"):
+                c.launch_request(x.trust, first, observed)
+            continue
+        request = c.launch_request(x.trust, first, observed)
+        c.launch(x.trust, first, sign_document(x.recorder, request, hash_field=c.LAUNCH_HASH))
+    c.time.now = end - 1
+    with pytest.raises(ValueError, match="overlapping GPU"):
+        register_launch(x, second, "unit")
+    c.time.now = end
+    assert register_launch(x, second, "unit")["issued"] == end
+
+
+def test_each_workflow_registration_retains_its_own_allocation(contest):
+    x = contest
+    state = c.begin(x.trust, *cohort(x, "unique", 2))
+    first, second = [x.root / "unique" / c.entrant(state, i)["finalist"] for i in range(2)]
+    proof = register_launch(x, first)["worker"]
+    current = worker(second)
+    pin = proof["allocation"]
+    (second / "evidence" / pin).write_bytes((first / "evidence" / pin).read_bytes())
+    borrowed = dict(current, allocation=pin)
+    observation = access.launch(fixture_chain(), state["assignment"], worker=borrowed)
+    request = c.launch_request(x.trust, second, observation)
+    with pytest.raises(ValueError, match="reused evidence"):
+        c.launch(x.trust, second, sign_document(x.recorder, request, hash_field=c.LAUNCH_HASH))
+    assert register_launch(x, second)["worker"] == current
+
+
+def test_both_restarts_must_match_the_registered_device(contest):
+    x = contest
+    state = c.begin(x.trust, *cohort(x, "allocated"))
+    scope = c.entrant(state, 0)
+    folder = x.root / "allocated" / scope["finalist"]
+    launch = register_launch(x, folder)
+    archive(folder, scope, x.recorder, x.billing, x.reviewer, device="gpu-2", launch=launch)
+    with pytest.raises(ValueError, match="device"):
+        c.check_captures(x.trust, folder.parent)
+    with pytest.raises(ValueError, match="device"):
+        c.compare(x.trust, folder.parent)
+    assert c.status(x.trust) == state
+
+
 def test_original_build_required_before_handing_over_work(contest, monkeypatch):
     x = contest
     state = c.begin(x.trust, *cohort(x, "build"))
     scope = c.entrant(state, 0)
     folder = x.root / "build" / scope["finalist"]
-    observation = access.launch(fixture_chain(), state["assignment"])
+    observation = access.launch(fixture_chain(), state["assignment"], worker=worker(folder))
     request = c.launch_request(x.trust, folder, observation)
     signed = sign_document(x.recorder, request, hash_field=c.LAUNCH_HASH)
     monkeypatch.setattr(sponsor, "build_digest", lambda: canonical("later build"))
@@ -295,7 +417,7 @@ def test_only_repeated_signal_can_win(contest, gain, expected):
 
 
 @pytest.mark.parametrize("same_device,warmup", [(True, 0), (False, 0), (True, 3), (False, 3)])
-def test_simultaneous_comparisons_cannot_share_dedicated_hardware(contest, same_device, warmup):
+def test_simultaneous_comparisons_cannot_share_dedicated_hardware(contest, same_device, warmup, monkeypatch):
     x = contest
     inputs = cohort(x, "capacity", 2)
     state = c.begin(x.trust, *inputs)
@@ -305,9 +427,13 @@ def test_simultaneous_comparisons_cannot_share_dedicated_hardware(contest, same_
         c.time.now = c.time.now - 2 if warmup and index else start
         contender = c.entrant(state, index)
         folder = inputs[-1] / contender["finalist"]
-        launch = register_launch(x, folder)
+        device = "gpu-1" if same_device else f"gpu-{index}"
+        # Exercise capture replay independently of the new advance booking check.
+        with monkeypatch.context() as booking:
+            booking.setattr(c, "_check_worker_windows", lambda *args: None)
+            launch = register_launch(x, folder, device)
         archive(folder, contender, x.recorder, x.billing, x.reviewer, launch=launch,
-                device="gpu-1" if same_device else f"gpu-{index}", warmup=warmup if index else 0)
+                device=device, warmup=warmup if index else 0)
     if same_device:
         with pytest.raises(ValueError, match="overlapping GPU"):
             c.check_captures(x.trust, inputs[-1])
@@ -1157,6 +1283,13 @@ def test_registered_launch_cannot_be_hidden_and_survives_cancellation(contest):
         c.cancel(x.trust, stop, inputs[-1])
     assert c.status(x.trust) == state
     abort(folder, scope, x.recorder, x.billing, overhead=1, launch=observation)
+    isolation = folder / "evidence" / observation["worker"]["isolation"]
+    original = isolation.read_bytes()
+    isolation.write_bytes(b"other host")
+    with pytest.raises(ValueError, match="original"):
+        c.cancel(x.trust, stop, inputs[-1])
+    assert c.status(x.trust) == state
+    isolation.write_bytes(original)
     assert c.cancel(x.trust, stop, inputs[-1])["stage"] == "cancelled"
     assert c.launch_status(x.trust, scope["reservation"]) == doc
 
@@ -1166,7 +1299,7 @@ def test_launch_is_single_writer_and_requires_custody_signature(contest):
     inputs = cohort(x, "launch-race")
     state = c.begin(x.trust, *inputs)
     folder = inputs[-1] / state["plan"]["entries"][0]["adapter"]
-    observation = access.launch(fixture_chain(), state["assignment"])
+    observation = access.launch(fixture_chain(), state["assignment"], worker=worker(folder))
     request = c.launch_request(x.trust, folder, observation)
     with pytest.raises(ValueError):
         c.launch(x.trust, folder, sign_document(x.issuer, request, hash_field=c.LAUNCH_HASH))
@@ -1204,7 +1337,7 @@ def test_registration_cannot_retroactively_clear_a_capture(contest):
     state = c.begin(contest.trust, *inputs)
     scope = c.entrant(state, 0)
     folder = inputs[-1] / scope["finalist"]
-    unregistered = access.launch(fixture_chain(), state["assignment"])
+    unregistered = access.launch(fixture_chain(), state["assignment"], worker=worker(folder))
     archive(folder, scope, contest.recorder, contest.billing, contest.reviewer, launch=unregistered)
     request = c.launch_request(contest.trust, folder, unregistered)
     c.launch(contest.trust, folder, sign_document(contest.recorder, request, hash_field=c.LAUNCH_HASH))
@@ -1288,7 +1421,7 @@ def test_custodian_cannot_change_the_approved_limits_at_launch(contest):
     x = contest
     state = screen_round(x, "launch-limits", ["quality"])
     folder = x.root / str(state["round"])
-    observation = access.launch(fixture_chain(), state["assignment"])
+    observation = access.launch(fixture_chain(), state["assignment"], worker=worker(folder))
     request = c.launch_request(x.trust, folder, observation)
     assert request["limits"] == state["baseline"]["limits"]
     body = {k: v for k, v in request.items() if k != c.LAUNCH_HASH}

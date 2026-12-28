@@ -460,6 +460,47 @@ def test_family_totals_weight_unequal_reference_costs():
     assert c._mean_savings_p(rows, "base", "tokens", 1000) == 1
 
 
+@pytest.mark.parametrize("repeat,slower", [(0, "sales"), (1, "forbidden")])
+def test_equal_decision_totals_can_still_block_a_sales_win(repeat, slower):
+    """An unchanged route average is insufficient for a timing calibration."""
+    plan, passes, pin = trial(n=120, output=100, wall=100)
+    family = next(iter(plan["cases"].values()))["family"]
+    decision = {case["permitted"]: k for k, case in plan["cases"].items()
+                if case["lane"] == "decision" and case["family"] == family}
+    chat = [k for k, case in plan["cases"].items() if case["lane"] == "chat" and case["permitted"]]
+    for evidence in passes:
+        for key, arms in evidence["rows"].items():
+            if plan["cases"][key]["lane"] == "decision":
+                for observation in arms.values():
+                    observation["tokens"] = 0
+            else:
+                arms["candidate"]["wall_ms"] = 95
+        for key in chat[:30]:
+            for arm in c.CONTROLS:
+                evidence["rows"][key][arm]["result"] = "miss"
+
+    def score():
+        return discover(plan, passes, pin, cohort=8), confirm(plan, passes, pin)
+
+    assert all(report["signals"] == ["quality"] for report in score())
+    # Move one measured tick between permission groups on just one restart.
+    rows = passes[repeat]["rows"]
+    rows[decision[slower == "sales"]]["candidate"]["wall_ms"] += 1
+    rows[decision[slower != "sales"]]["candidate"]["wall_ms"] -= 1
+    for report in score():
+        assert report["qualifies"]["quality"] and not report["signals"]
+        assert set(report["vetoes"]) == {
+            f"pass{repeat + 1}/{ref}/decision_{slower}/{prefix}wall_ms_increased"
+            for ref in c.CONTROLS for prefix in ("", "shared_")
+        }
+        for comparison in report["comparisons"][repeat].values():
+            direct = comparison["decision"]["resources"]["wall_ms"]
+            assert direct["candidate"] == direct["reference"]
+            overall = comparison["all"]["resources"]
+            assert overall["wall_ms"]["candidate"] < overall["wall_ms"]["reference"]
+            assert overall["cost_micros"]["candidate"] == overall["cost_micros"]["reference"]
+
+
 def test_each_route_requires_shared_permitted_success():
     plan, passes, pin = trial()
     for evidence in passes:

@@ -52,6 +52,14 @@ def check_usage(rows, limits):
                   for name, cap in limits.items()), "workflow limit exceeded")
 
 
+def _bounded_mean_p(values, bound):
+    """Test a nonpositive mean using independent contrasts bounded below by -bound."""
+    if min(values) <= -bound:
+        return 1.
+    log_product = math.fsum(math.log((bound + d) / bound) for d in values)
+    return max(math.ulp(0.), math.exp(-max(0., log_product)))
+
+
 def _mean_savings_p(rows, reference, name, limit, *, shared=False):
     """One-sided bounded-mean test of savings above 20%, by independent family.
 
@@ -74,19 +82,41 @@ def _mean_savings_p(rows, reference, name, limit, *, shared=False):
     if n < 2 or sum(values) <= 0 or min(values) == max(values):
         return 1.
     # The matched plan fixes the same slice size in every family.
-    bound = 5 * limit * (len(rows) // n)
-    if min(values) <= -bound:
-        return 1.
-    log_product = math.fsum(math.log((bound + d) / bound) for d in values)
-    return max(math.ulp(0.), math.exp(-max(0., log_product)))
+    return _bounded_mean_p(values, 5 * limit * (len(rows) // n))
+
+
+def _mean_quality_p(rows, reference):
+    # A family can gain one job and lose up to k jobs. Winning more families
+    # than losing need not improve mean correctness. _evaluate fixes k for
+    # every family in a slice. Include unchanged families in this denominator.
+    gains = defaultdict(int)
+    for family, arms in rows:
+        gains[family] += (arms["candidate"]["result"] == "pass") - (arms[reference]["result"] == "pass")
+    return _bounded_mean_p(gains.values(), len(rows) // len(gains))
+
+
+def _quality_bound(p, families):
+    """Simultaneous lower bound on the weakest required mean gain.
+
+    At true average gain m the expected product is at most (1 + m)**families
+    by independence and AM-GM. The largest p bounds the weakest comparison
+    conservatively. Spend one third of alpha on this claim. A capped p of one
+    loses the product below one, so return the trivial bound of -1.
+    """
+    if p >= 1:
+        return -1.
+    return math.expm1((math.log(.05 / len(CLAIMS)) - math.log(p)) / families)
 
 
 def _compare(rows, reference, limits):
     measured = s._measure(rows, reference, 1)
     shared = [(family, arms) for family, arms in rows
               if arms[reference]["result"] == arms["candidate"]["result"] == "pass"]
-    result = {key: measured[key] for key in ("jobs", "families", "lost_passes", "net_passes", "quality_p")}
-    result.update(quality_win=50 * measured["net_passes"] >= measured["jobs"],
+    result = {key: measured[key] for key in ("jobs", "families", "lost_passes", "net_passes")}
+    quality_mean_p = _mean_quality_p(rows, reference)
+    result.update(quality_sign_p=measured["quality_p"], quality_mean_p=quality_mean_p,
+                  quality_p=max(measured["quality_p"], quality_mean_p),
+                  quality_win=50 * measured["net_passes"] >= measured["jobs"],
                   shared_successes=len(shared), resources={})
     for name in RESOURCES:
         before = sum(_resource(arms[reference], name) for _, arms in rows)
@@ -226,7 +256,9 @@ def _evaluate(plan, passes, pin, cohort, limits, *, discovery):
         p_values[name] = max(stats["resources"][name]["p"] for stats in pooled)
         qualifies[name] = all(stats["resources"][name]["qualifies"] for stats in pooled)
     adjusted = {k: min(1., cohort * p) for k, p in _holm(p_values).items()}
-    signals = [name for name in CLAIMS if qualifies[name] and (discovery or adjusted[name] <= .05)]
+    lower = None if discovery else _quality_bound(p_values["quality"], pooled[0]["families"])
+    signals = [name for name in CLAIMS if qualifies[name] and
+               (discovery or (adjusted[name] <= .05 and (name != "quality" or lower > 0)))]
     # Compare the smallest observed reduction for each supported claim across
     # both runs, controls, and all/sales, including shared successes.
     savings = [min(10_000 * (m[p + "reference"] - m[p + "candidate"]) // m[p + "reference"]
@@ -237,6 +269,6 @@ def _evaluate(plan, passes, pin, cohort, limits, *, discovery):
                 **gains, limits=dict(limits), savings_bps=max(savings, default=0),
                 plan=pin, adapter=passes[0]["adapter"], evidence=evidence_hashes,
                 comparisons=comparisons, p_values=p_values, holm_p=adjusted,
-                qualifies=qualifies, vetoes=vetoes, signals=[] if vetoes else signals,
+                quality_lower_bound=lower, qualifies=qualifies, vetoes=vetoes, signals=[] if vetoes else signals,
                 paired_spikes=_spike_summary(passes),
                 disposition="independent_review" if signals and not vetoes else "hold")

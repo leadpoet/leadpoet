@@ -105,13 +105,15 @@ def test_tokens_and_json_safe():
 def test_quality_and_wall_use_same_claim_in_both_repeats():
     plan, passes, pin = trial(output=100, wall=75)
     assert confirm(plan, passes, pin)["signals"] == ["wall_ms"]
-    for evidence in passes:
-        changed = 0
-        for key, arms in evidence["rows"].items():
-            if plan["cases"][key]["permitted"] and plan["cases"][key]["lane"] == "chat" and changed < 18:
-                arms["base"]["result"] = arms["parent"]["result"] = "miss"
-                changed += 1
-    assert confirm(plan, passes, pin)["signals"] == ["quality", "wall_ms"]
+    sales = [k for k, case in plan["cases"].items() if case["permitted"] and case["lane"] == "chat"]
+    for n, expected in [(18, ["wall_ms"]), (27, ["quality", "wall_ms"])]:
+        for evidence in passes:
+            for key in sales[:n]:
+                for ref in c.CONTROLS:
+                    evidence["rows"][key][ref]["result"] = "miss"
+        report = confirm(plan, passes, pin)
+        assert report["qualifies"]["quality"] and report["signals"] == expected
+        assert report["p_values"]["quality"] == pytest.approx((6 / 7) ** n)
     for arms in passes[1]["rows"].values():
         arms["candidate"]["wall_ms"] = 100
     assert confirm(plan, passes, pin)["signals"] == ["quality"]
@@ -241,6 +243,48 @@ def test_pairing_and_fixed_pass_count():
             plan["cases"][s.canonical(["extra", key])] = deepcopy(case)
     with pytest.raises(ValueError, match="one matched"):
         confirm(plan, passes, s.canonical(plan))
+
+
+def test_quality_confirmation_requires_evidence_of_mean_job_improvement():
+    # Six one-job gains, repeated on the same families. Under a
+    # zero-mean null, +1 with probability 6/7 and -6 otherwise, observing all
+    # six wins is common. The remaining six families are always unchanged.
+    plan, passes, pin = trial(12, output=100)
+    eligible = [k for k, case in plan["cases"].items() if case["permitted"] and case["lane"] == "chat"]
+    for evidence in passes:
+        for key in eligible[:6]:
+            for ref in c.CONTROLS:
+                evidence["rows"][key][ref]["result"] = "miss"
+    found = discover(plan, passes, pin, cohort=8)
+    assert found["signals"] == ["quality"]
+    report = confirm(plan, passes, pin)
+    assert report["qualifies"]["quality"] and not report["vetoes"]
+    assert report["signals"] == []
+    assert report["p_values"]["quality"] == pytest.approx((6 / 7) ** 6)
+    all_jobs = report["comparisons"][0]["parent"]["all"]
+    assert all_jobs["quality_sign_p"] == 2 ** -6
+    assert all_jobs["quality_mean_p"] == pytest.approx((6 / 7) ** 6)
+    assert report["comparisons"][0]["parent"]["sales"]["quality_mean_p"] == pytest.approx((3 / 4) ** 6)
+
+
+def test_confirmation_bounds_the_smallest_mean_sales_gain_without_counting_restarts():
+    plan, passes, pin = trial(120, output=100)
+    sales = [k for k, case in plan["cases"].items() if case["permitted"] and case["lane"] == "chat"]
+    for repeat, evidence in enumerate(passes):
+        for ref, count in zip(c.CONTROLS, (32, 30 - repeat)):
+            for key in sales[:count]:
+                evidence["rows"][key][ref]["result"] = "miss"
+    assert discover(plan, passes, pin, cohort=8)["quality_lower_bound"] is None
+    report = confirm(plan, passes, pin)
+    # Parent on restart two, 29 improved jobs in distinct six-job families.
+    expected = ((.05 / 3) * (7 / 6) ** 29) ** (1 / 120) - 1
+    assert report["quality_lower_bound"] == pytest.approx(expected)
+    assert report["quality_lower_bound"] > 0 and report["signals"] == ["quality"]
+    for arms in passes[0]["rows"].values():
+        arms["candidate"]["result"] = "miss"
+    loss = confirm(plan, passes, pin)
+    assert loss["quality_lower_bound"] == -1 and not loss["signals"]
+    assert json.loads(json.dumps(loss, allow_nan=False)) == loss
 
 
 def test_holm_and_quality_threshold():

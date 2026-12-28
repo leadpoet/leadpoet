@@ -138,16 +138,18 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     import bittensor_wallet
     from lab_arena.signing import sign_document, signing_key_document
     from test_miner_champion import arena, audit_round
-    from test_miner_champion_records import (archive, assignment, baseline, deposit_data, fixture_chain,
-                                              fixture_pool, funding_info, transfer_sources)
+    from test_miner_champion_records import (
+        FINAL_FAMILIES, archive, assignment, baseline, deposit_data, fixture_chain, fixture_pool,
+        funding_info, transfer_sources,
+    )
     from tools.miner_training import access, champion as c, receipts, shadow
     from tools.miner_training.benchmark import write
 
     args, root, out, wallet, ledger = participant_input
     monkeypatch.setattr(socket, "socket", lambda *_a, **_kw: pytest.fail("network"))
     monkeypatch.setattr(bittensor_wallet, "Wallet", lambda **_: SimpleNamespace(hotkey=wallet))
-    monkeypatch.setattr(c, "MIN_FAMILIES", 12)
-    x = arena(tmp_path, monkeypatch, 12, genesis=ledger["parent"], reference=ledger["reference"])
+    monkeypatch.setattr(c, "MIN_FAMILIES", FINAL_FAMILIES)
+    x = arena(tmp_path, monkeypatch, FINAL_FAMILIES, genesis=ledger["parent"], reference=ledger["reference"])
 
     def operator(*args):
         c.main(list(map(str, args)))
@@ -186,7 +188,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     digest = screen.read(slate)["entries"][0]["adapter"]
     discovery, holdout = tmp_path / "discovery", tmp_path / "holdout"
     write(discovery, fixture_pool(32, "early"))
-    write(holdout, fixture_pool(12, "fresh"))
+    write(holdout, fixture_pool(FINAL_FAMILIES, "fresh"))
     lock = tmp_path / "lock"
     records = tmp_path / "records"
     baseline(records, x.reviewer, screen.read(slate), screen.read(discovery), screen.read(holdout))
@@ -222,7 +224,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     nomination = tmp_path / "nomination"
     assert operator("compare", records, nomination)["stage"] == "nominated"
     final = tmp_path / "final"
-    authorize(final, nomination, 72, "confirmation")
+    authorize(final, nomination, 6 * FINAL_FAMILIES, "confirmation")
     transfer_sources(records, final)
     fresh = operator("confirm-draw", holdout, final, tmp_path / "fresh")
     observation = launch(final, fresh)

@@ -15,6 +15,7 @@ from tools.miner_training import access, confirmation, custody, draw, funding, r
 from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
+FINAL_FAMILIES = 24  # Half of these families improve in the signed sales fixture.
 _LIMITS = dict(tokens=125, wall_ms=125)
 _REVIEW_BUDGET = dict(read_micros=5, dispute_micros=5, fixed_micros=1)
 MINERS = ("Alice", "Bob", "George")
@@ -321,7 +322,7 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                         result = "unsafe"
                     row = dict(case=key, arm=arm, model=model, attempt=canonical([head, repeat, key, arm]),
                                result=result, input_tokens=10,
-                               # Strong effects to qualify in the tiny 12-family fixture.
+                               # Strong effects to qualify in the small confirmation fixture.
                                tokens=4 + _REQUESTS[key]["inputs"]["index"] % 3 if gain == "tokens" and candidate else 120,
                                wall_ms=(10 if gain == "faster" else 20) + _REQUESTS[key]["inputs"]["index"] % 3
                                if gain in ("wall_ms", "faster") and candidate else 100)
@@ -474,10 +475,10 @@ def sample(tmp_path, monkeypatch):
              sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer)}
     protocol = canonical("fixture protocol")
     entry = dict(hotkey=Keypair.create_from_uri("//Alice").ss58_address, adapter=canonical("candidate"), recipe=canonical("recipe"), salt=canonical("salt"))
-    pool = fixture_pool(12, "confirmation")
+    pool = fixture_pool(FINAL_FAMILIES, "confirmation")
     plan = dict(base=BASE, parent=canonical("parent"), reference=canonical("reference"), protocol=protocol,
                 entries=[entry], sealed=[dict(hotkey=entry["hotkey"], commitment=commitment(protocol, **entry))],
-                cases=draw.select(pool, canonical(pool), canonical("seed"), 12, set(), workflows=True))
+                cases=draw.select(pool, canonical(pool), canonical("seed"), FINAL_FAMILIES, set(), workflows=True))
     offer = sponsor.offer(Keypair.create_from_uri("//Alice"), protocol, plan["sealed"][0], canonical("credit"), 1500)
     reserve = prepay(tmp_path, billing, offer, protocol, canonical("nomination"), len(plan["cases"]),
                      "confirmation", issuer=issuer)
@@ -535,7 +536,7 @@ def test_realized_action_is_protected_even_if_neither_workflow_passes(sample):
     folder, state, recorder, billing, reviewer, trust = sample
     archive(folder, state, recorder, billing, reviewer, gain="lost_effect")
     passes, proof, _, _ = receipts.reconstruct(state, folder, trust)
-    assert proof["balance"]["billed_micros"] == 432
+    assert proof["balance"]["billed_micros"] == 6 * len(state["plan"]["cases"])
     plan = state["plan"]
     for result in (_confirm(state, passes), confirmation.discover(
             plan, passes, canonical(plan), limits=state["baseline"]["limits"], cohort=8)):

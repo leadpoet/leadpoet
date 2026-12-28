@@ -7285,6 +7285,8 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval, history_part
             _check_sales_arm_opening(p, claim_eval, settle_eval, label, f"{number}-register-sales-{tag}-opening.sql",
                                      model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",
                                                          f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
+        if history_part == "sales-1":
+            _check_opus_decision_opening(p, claim_eval, settle_eval, first_only=True)
         if history_part == "sales-2":
             _check_sales_study_opening(p, claim_eval, settle_eval)
             _check_opus_decision_opening(p, claim_eval, settle_eval)
@@ -7686,8 +7688,8 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     assert choose(receipts[unpaid, 0])["changed_count"] == 2
 
 
-def _check_opus_decision_opening(p, claim_eval, settle_eval):
-    """The 1252 registration opens only two draws, even after both settle."""
+def _check_opus_decision_opening(p, claim_eval, settle_eval, *, first_only=False):
+    """1269 registers one pair. The separate receipt hold must leave only slot zero claimable."""
     from scripts.collection_queue_receipts import prepare as receipt
     from scripts.collection_scorecard import windows
 
@@ -7728,16 +7730,64 @@ def _check_opus_decision_opening(p, claim_eval, settle_eval):
     assert set(after) - set(before) == set(row["scopes"])
     assert {k for k in row["scopes"] if after[k]["enabled"]} == {row["scopes"][0]}
     assert _ledger_fingerprints(p) == ledger
+    if first_only:
+        hold = (root / "1270-opus-decision-1252-first-receipt.sql").read_text()
+        contract = """
+            SELECT jsonb_build_array(
+              (SELECT to_jsonb(nspacl) FROM pg_namespace WHERE nspname='public'),
+              (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.oid) FROM pg_proc f WHERE f.oid IN
+                ('public.collection_evaluation_release_v1(text)'::regprocedure,
+                 'public.collection_evaluation_job_guard_v1()'::regprocedure)))
+        """
+        original = p.sql(contract, owner=True)
+        with pytest.raises(p.driver.Error, match="opening or registered roster differs"):
+            migrate(hold.replace(row["scopes"][0], "0"*64))
+        # A failure after the first replacement must roll back that change and the grant.
+        with pytest.raises(p.driver.Error, match="1252 unknown predecessor"):
+            migrate(hold.replace("(guard,' IF NEW.slot <> ALL(e.canary_slots)'", "(guard,'missing marker'"))
+        assert p.sql(contract, owner=True) == original
+        migrate(hold)
+        installed = p.sql(contract, owner=True)
+        assert installed[0] == original[0]
+        for old, new in zip(original[1], installed[1], strict=True):
+            assert old["prosrc"] != new["prosrc"]
+            assert {**old, "prosrc": new["prosrc"]} == new
+        migrate(hold)
+        assert p.sql(contract, owner=True) == installed
+        assert p.sql(grants, owner=True) == after
+        assert _ledger_fingerprints(p) == ledger
     with pytest.raises(p.driver.Error, match="receipt is not approved"):
         choose(receipts[1])
     assert choose(receipts[0])["changed_count"] == 2
     registered = _registrations(p, [batch])[batch]["batch"]
-    for slot in range(2):
-        job = claim_eval(batch, registered["harness_commit"], registered["scenario_ids"], registered["models"],
-                         registered["budgets"], {model: route}, model)
+
+    def claim():
+        return claim_eval(batch, registered["harness_commit"], registered["scenario_ids"], registered["models"],
+                          registered["budgets"], {model: route}, model)
+
+    if first_only:
+        assert state(p, batch, model)["eligible_slots"] == [0]
+        with pytest.raises(p.driver.Error, match="prior activity"):
+            migrate(hold)
+    for slot in range(1 if first_only else 2):
+        job = claim()
         assert job is not None, (slot, state(p, batch, model))
         assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, cap)
+        if first_only:
+            assert claim() is None
+            with pytest.raises(p.driver.Error, match="1252 first signed receipt requires review"):
+                p.sql("""
+                    INSERT INTO public.collection_jobs
+                    SELECT new_job.* FROM public.collection_jobs j
+                    CROSS JOIN LATERAL jsonb_populate_record(NULL::public.collection_jobs,
+                      to_jsonb(j) || jsonb_build_object('job_id', gen_random_uuid(), 'slot', 1,
+                                                        'scenario_id', 'OpusOriginalDecisionw1d1-s2')) new_job
+                    WHERE j.job_id=%s RETURNING slot
+                """, (job["job_id"],), owner=True)
         settle_eval(job, route, f"opus-decision-{slot}", roster=batch, other_roster="unrelated", plain_refused=True)
+        if first_only:
+            assert state(p, batch, model)["eligible_slots"] == []
+            assert claim() is None  # A settled bill alone cannot release the second question.
         current = p.sql(grants, owner=True)
         assert {k for k in row["scopes"] if current[k]["enabled"]} == {row["scopes"][0]}
         for data in receipts[1:]:

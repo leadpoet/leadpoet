@@ -529,3 +529,29 @@ def test_comparison_requires_current_reasoning_and_output_capacity(monkeypatch):
     for limit, extra in ((8191, required), (None, required), (8192, ["reasoning"]), (8192, [])):
         with pytest.raises(prices.CatalogError):
             quote(limit, extra)
+
+
+def test_overflow_requires_the_four_distinct_settled_first_pairs(monkeypatch):
+    from lab_arena import collection_sales_studies as studies
+
+    source = "DO $open$\nBEGIN\n  UPDATE scopes;\nEND $open$;"
+    hold = prepare.workflow_opening_guard
+    assert hold({"prefix": "OpusOriginalDecision"}, source) == source
+    parts = [{"prefix": studies.OPUS_COMPARISONS[n][1], "batches": {"pool-" + "9"*64: count}}
+             for n, (_, p, count) in studies.OPUS_ROUTING.items() if p == 2]
+    assert len(parts) == 2
+    with pytest.raises(ValueError, match="original Opus opening pairs"):
+        hold(parts[0], source)
+    for name, (depth, part, count) in studies.OPUS_ROUTING.items():
+        if part == 1:
+            study = dict(prefix=studies.OPUS_COMPARISONS[name][1], models=[ranked.OPUS_56],
+                         batches={"pool-" + str(depth)*64: count})
+            monkeypatch.setitem(studies.STUDIES, name, study)
+    for entry in parts:
+        sql = hold(entry, source)
+        assert sql.index("collection_evaluation_canary_complete_v1") < sql.index("UPDATE scopes")
+        assert all(sql.count("pool-" + str(d)*64) == 1 for d in range(1, 5))
+    with pytest.raises(ValueError):
+        hold(parts[0], "unexpected")
+    with pytest.raises(ValueError):
+        hold(dict(parts[0], batches={"pool-" + "1"*64: 78}), source)

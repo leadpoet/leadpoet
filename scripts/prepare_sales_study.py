@@ -88,6 +88,37 @@ def digest_of(scopes):
     return sha256("".join(lines).encode()).hexdigest()
 
 
+def workflow_opening_guard(entry, register):
+    """The two overflow batches cannot open before all four original pairs settle.
+
+    The release owner independently checks their signed audit and the original
+    card. This database guard adds a live prerequisite to the opening transaction.
+    """
+    overflow = {studies.OPUS_COMPARISONS[n][1] for n, (_, part, _) in studies.OPUS_ROUTING.items() if part == 2}
+    if entry["prefix"] not in overflow:
+        return register
+    first = []
+    for name, (_, part, count) in studies.OPUS_ROUTING.items():
+        if part != 1:
+            continue
+        pins = studies.STUDIES.get(name)
+        sales._require(pins and pins["prefix"] == studies.OPUS_COMPARISONS[name][1]
+                       and pins["models"] == [ranked.OPUS_56] and len(pins["batches"]) == 1,
+                       "register all original Opus opening pairs first")
+        bid, = pins["batches"]
+        sales._require(re.fullmatch(r"pool-[0-9a-f]{64}", bid) and pins["batches"][bid] == count,
+                       "invalid original Opus batch")
+        first.append(bid)
+    sales._require(len(set(first)) == len(first) == 4 and not set(first).intersection(entry["batches"]),
+                   "Opus original opening batches differ")
+    anchor = "DO $open$\nBEGIN\n"
+    names = ",".join(f"'{bid}'" for bid in sorted(first))
+    gate = (f"  IF EXISTS (SELECT FROM unnest(ARRAY[{names}]) AS t(bid)\n"
+            "             WHERE public.collection_evaluation_canary_complete_v1(bid) IS NOT TRUE)\n"
+            "  THEN RAISE EXCEPTION 'Opus overflow requires all four settled opening pairs'; END IF;\n")
+    return swap(register, (anchor, anchor + gate, 1))
+
+
 def migrations(card, label, entry, rows, scopes, number):
     """{file name: SQL}"""
     sales._require(all(re.fullmatch(r"[A-Za-z0-9 .-]{3,60}", v) for v in (card, label)), "invalid card or label")
@@ -131,7 +162,7 @@ def migrations(card, label, entry, rows, scopes, number):
         ("WHERE a.enabled AND w.opening)<>5", f"WHERE a.enabled AND w.opening)<>{len(first)}", 1),
         ("must open exactly five pairs", f"must open exactly {len(first)} pairs", 1),
         ("eval_1182", f"eval_{number}", opening.count("eval_1182")))
-    register = register.replace(old, label)
+    register = workflow_opening_guard(entry, register.replace(old, label))
     wave_one = "ARRAY[\n" + ",\n".join(f"    '{r['bid']}'" for r in sorted(first, key=lambda r: r["bid"])) + "]"
 
     def release(n, targets, *changes):

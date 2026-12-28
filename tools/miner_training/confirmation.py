@@ -2,6 +2,7 @@
 
 import math
 from collections import defaultdict
+from itertools import combinations
 
 from . import screen as s
 
@@ -36,6 +37,38 @@ def _tails(metric, name, prefix, rows, reference):
 
 def _resource(obs, name):
     return obs["tokens"] + obs["input_tokens"] if name == "total_tokens" else obs[name]
+
+
+def check_power(scenarios):
+    """Check whole-round counts, never conditional on nominating a finalist.
+
+    Each outcome is the exact set of surviving claims. This keeps the
+    joint result observable and counts any false claim once, even alongside
+    a real improvement. Separate scenarios cannot average away a failure.
+    """
+    claims = {"+".join(group) or "none": set(group)
+              for n in range(len(CLAIMS) + 1) for group in combinations(CLAIMS, n)}
+    s.require(type(scenarios) is list, "missing power scenarios")
+    seen, plan = set(), {}
+    for row in scenarios:
+        s.fields(row, "scenario alternative rounds outcomes")
+        scenario = s.digest(row["scenario"])
+        s.require(scenario not in plan, "duplicate power scenario")
+        name, n, counts = row["alternative"], row["rounds"], row["outcomes"]
+        s.require(type(name) is str and name in claims, "invalid power alternative")
+        s.fields(counts, " ".join(claims))
+        s.require(type(n) is int and n > 0 and all(type(v) is int and v >= 0 for v in counts.values())
+                  and sum(counts.values()) == n, "invalid power counts")
+        plan[scenario] = [name, n]
+        true = claims[name]
+        if len(true) == 1:
+            wins = sum(value for outcome, value in counts.items() if true <= claims[outcome])
+            s.require(5 * wins >= 4 * n, "insufficient full-round power")
+        false_wins = sum(value for outcome, value in counts.items() if claims[outcome] - true)
+        s.require(20 * false_wins <= n, "excess family-wise false positives")
+        seen.add(name)
+    s.require(seen == claims.keys(), "incomplete power scenarios")
+    return s.canonical(plan)
 
 
 def check_limits(limits):

@@ -216,7 +216,7 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
         record_root = folder.parent if stage == "discovery" else folder
         write(record_root / "assignment.json", assignment(x.issuer, stage, screen.canonical(screen.read(head))))
 
-    authorize(records / digest, lock, 192, "discovery", slate, lock)
+    authorize(records / digest, lock, 192, "discovery", slate, lock, records)
     drawn = operator("draw", slate, discovery, holdout, lock, records, tmp_path / "draw")
     observation = launch(records / digest, drawn)
     single = operator("entrant", digest, tmp_path / "entrant")
@@ -224,8 +224,8 @@ def test_signed_cli_round(participant_input, tmp_path, monkeypatch, capsys):
     nomination = tmp_path / "nomination"
     assert operator("compare", records, nomination)["stage"] == "nominated"
     final = tmp_path / "final"
-    authorize(final, nomination, 6 * FINAL_FAMILIES, "confirmation")
     transfer_sources(records, final)
+    authorize(final, nomination, 6 * FINAL_FAMILIES, "confirmation", final)
     fresh = operator("confirm-draw", holdout, final, tmp_path / "fresh")
     observation = launch(final, fresh)
     archive(final, fresh, x.recorder, x.billing, x.reviewer, launch=observation)

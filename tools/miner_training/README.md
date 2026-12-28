@@ -221,6 +221,23 @@ Every possible selection must include at least one complete checked family per 3
 
 **Best untrained control.** Before locking, independently compare the current non-training options on separate approved calibration data. The reviewer signs `discovery-records/baseline.json` under `glimmer_workflow_baseline_hash`. Include the slate's `protocol`, `reference` and `parent`, the winning unadapted `base` including revision, the matched `hardware` profile digest, the predeclared `limits` below, `settings` with a SHA-256 for each of `decision`, `chat`, `auto`, and `evidence` with the raw calibration report SHA-256. Each settings digest must cover the full serving configuration for that route, including tokenizer, prompt, routing and fallback, effort, decoding, batching, runtime and tool simulator. Only the adapter varies. The reviewer also signs the two reader pins described under blind grades below. Verify the limits, settings, evidence and ranking before signing. If the best untrained route needs a different model or cannot be run as the base control, stop. These three arms cannot establish improvement over a missing comparator.
 
+**Full-round power report.** Keep the original calibration report as a private JSON object in `evidence/<digest>`. Its `best` object must give the winning untrained `base` and the three `settings` exactly as signed. Retain the actual ranking and evidence. The report's `power` object contains `design` and `scenarios`. Use [`receipts.power_design(baseline, mode, cohort, families)`](receipts.py) to describe the calibrated build, discovery mode, entrant count, 32 discovery families, registered confirmation family count, protocol, reference, parent, base, hardware, settings, limits and readers. Check these against the actual calibration before signing. Any change needs fresh review.
+
+Before running the simulation, freeze a private map from each scenario SHA-256 to `[alternative, rounds]` in the protocol. Include its `canonical` hash in the signed baseline as `power_plan`. Independently retrieve the original registration and verify the scope, sample sizes and timing. A hash made after the run cannot prove preregistration.
+
+Calibrate on separate data before seeing proposed test cases. When reviewing the pools, the independent reviewer verifies that the original assumptions still apply and binds the unchanged results to the review. The final `design` includes `power_plan` and `pool_review` (the canonical digest of the baseline's entire pool review). Keep the initial calibration and every review. A new pool, map or review requires new verification. Never tune settings or revise the simulation using sealed outcomes.
+
+Each item in `scenarios` describes a prespecified simulation with four fields.
+
+* `scenario` is the unique SHA-256 of the frozen scenario definition. Specify effects and nulls, case and lease dependence, candidate mix, thresholds, routing, costs, failures, error rates, audit rules, seed and trial count in that definition.
+* `alternative` names the set of genuine improvements under the simulated conditions. Use the exact labels `none`, `quality`, `tokens`, `wall_ms`, `quality+tokens`, `quality+wall_ms`, `tokens+wall_ms`, `quality+tokens+wall_ms`. Include every set. Test both complete and partial nulls so a genuine gain cannot hide a false claim elsewhere.
+* `rounds` counts independent whole contests, starting before discovery. Include modeled declines, missing replies, holds and other failures in the denominator. A corrupt simulation record invalidates the study.
+* `outcomes` maps all eight labels to nonnegative integer counts, including zeros, summing to `rounds`. Each contest contributes once to the precise set of claims surviving selection, confirmation and all checks. Count a no-win round under `none`. In the combined alternative, the last bin divided by `rounds` gives the joint probability. Report it separately.
+
+Use each single-improvement row for a declared power target, the two-improvement rows for partial-null checks and the combined row for the joint result. The [counter](confirmation.py) checks at least 80% observed power for each isolated alternative. It imposes no 80% joint target. Never infer marginal power under mixed conditions from these isolated estimates. It counts any round with one or more false claims once, even alongside a true improvement, and requires at most 5% per scenario. It never pools scenarios to hide a failure. These checks can reject inconsistent findings. They cannot establish sufficient precision, correct assumptions, independence, or complete coverage. Keep the original settings comparison, scenario definitions, seeds, caps, timings, full outcomes, uncertainty analysis and independent reproduction. Stop if the evidence cannot support the thresholds. Small counts and fixture results cannot establish readiness.
+
+Before issuing either quote, the operator checks the original calibration, pool review and source map against the signed baseline. Keep those files private. Stop on missing or changed evidence. Finish any previous offline rehearsal with its original package and ledger.
+
 **Independent pool review.** Before lock, add a private `pool_review` object to the same reviewer-signed baseline. Include the discovery `mode` (`workflows` or `action_probe`), `discovery` and `confirmation` (canonical hashes of the complete pools), `evidence` (raw SHA-256 of a separate review report) and `sources` (raw SHA-256 of the private source map below). Keep the map and both report originals in `evidence/<digest>` in each stage’s records. The reviewer signs only after approving the exact pools. Changing either pool or the discovery mode requires new review.
 
 **Source map.** Before authoring, have the independent reviewer assign stable private IDs from the source registry. Supply a single JSON object with exactly five objects named `discovery`, `confirmation`, `training`, `red_team` and `excluded` (other material such as public practice or earlier exposure outside this ledger). Each maps family digest to the six lowercase SHA-256 values below. Cover both pools exactly. Supply the cumulative non-scoring inventories, using empty objects only when independently established empty. Hold unknowns out of the draw. Use opaque, high-entropy registry IDs. Keep the map and the lookup records private. Never derive these values from task text, labels, row numbers, pool names or unsalted personal data.
@@ -242,7 +259,7 @@ python -m tools.miner_training.champion status current.json
 python -m tools.miner_training.champion lock slate.json discovery.json holdout.json discovery-records unsigned-lock.json
 # Issuer signs the exact lock under glimmer_champion_round_hash.
 # Repeat the quote, miner approval and billing countersignature for every offer.
-python -m tools.miner_training.champion discovery-quote slate.json signed-lock.json offer.json funds.json unsigned-terms.json
+python -m tools.miner_training.champion discovery-quote slate.json signed-lock.json discovery-records offer.json funds.json unsigned-terms.json
 python -m tools.miner_training.champion draw slate.json discovery.json holdout.json signed-lock.json discovery-records draw.json
 # For each adapter register a fresh launch before exporting its projection.
 FOLDER="discovery-records/$ADAPTER_SHA"
@@ -256,7 +273,8 @@ python -m tools.miner_training.champion check-captures discovery-records discove
 # Finish independent reconciliation, acknowledgements, releases and invoices.
 python -m tools.miner_training.champion compare discovery-records nomination.json
 # Continue only if nominated. Use the finalist's original offer and fresh funding.
-python -m tools.miner_training.champion confirmation-quote offer.json fresh-funds.json unsigned-fresh-terms.json
+# Copy only the original calibration, pool review and source map to confirmation-records/evidence/ first.
+python -m tools.miner_training.champion confirmation-quote confirmation-records offer.json fresh-funds.json unsigned-fresh-terms.json
 # Obtain a second miner approval and billing countersignature before the holdout draw.
 python -m tools.miner_training.champion confirm-draw holdout.json confirmation-records confirmation.json
 # Repeat the process with a fresh observation and a new custodian signature.

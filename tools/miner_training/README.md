@@ -201,7 +201,7 @@ python3.11 -B -m scripts.collection_queue_receipts --rehearse-delivery "$NEW_DIR
 python3.11 -B -m scripts.collection_queue_receipts --verify-delivery "$MANIFEST_SHA256" "$NEW_DIR"
 ```
 
-The [offline tool](../../scripts/collection_delivery.py) creates two temporary
+The [offline tool](https://github.com/leadpoet/leadpoet/blob/main/scripts/collection_delivery.py) creates two temporary
 signing keys in memory on the same machine. Each signature covers the ordered
 roster through the manifest digest. The acknowledgment also covers the signed
 sender record. Keep the pin printed to stderr before packet creation. A lost

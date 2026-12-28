@@ -189,6 +189,32 @@ Use the paired [bounded-mean test](https://arxiv.org/abs/2010.09686) in addition
 
 Use the worst p-value across controls, restarts, subsets and required tests for each claim. Discovery uses effect sizes to nominate one candidate. Its Holm and Bonferroni adjustments across claims and entrants are diagnostic only. Only independent confirmation can establish a win. It requires the same effect threshold and Holm-adjusted significance at 5% across the three claims. These are per-round checks. They give no guarantee about future cases or indefinite repeated challenges.
 
+### Verify the excluded handoff offline
+
+The twelve delivery checks contain only synthetic transport markers. Each route
+gets four. From the subnet source checkout, choose a new private directory
+outside Git. Save the returned `manifest_sha256` separately. On a second read
+use that original value, never a replacement calculated from the returned files.
+
+```sh
+python3.11 -B -m scripts.collection_queue_receipts --rehearse-delivery "$NEW_DIR"
+python3.11 -B -m scripts.collection_queue_receipts --verify-delivery "$MANIFEST_SHA256" "$NEW_DIR"
+```
+
+The [offline tool](../../scripts/collection_delivery.py) creates two temporary
+signing keys in memory on the same machine. Each signature covers the ordered
+roster through the manifest digest. The acknowledgment also covers the signed
+sender record. Keep the pin printed to stderr before packet creation. A lost
+final summary can be replayed from both signed records. If either is missing,
+preserve the partial directory and stop. The CLI discards the keys and cannot
+recreate a missing signature. Duplicate writes are refused within that directory
+only. A live receiver would need a shared claim and nonce registry and a separate
+exclusion audit against the source map. A complete replay reports 12 verified
+packets and zero native deliveries. Neither review nor
+rehearsal creates a claim, authorizes a retry, proves separate custody or checks
+the network. Keep the markers out of training and scoring. Actual transport
+still requires an independently approved release and a funded native claim.
+
 ### Private operator commands
 
 Use the single backed-up [accounting ledger](#prepaying-the-full-comparison). Keep five independent signing keys pinned in `/etc/sn71/miner-training.json` for the lease issuer, custody recorder, billing verifier, return reviewer and independent auditor (`glimmer_independent_audit_hash`). The auditor's `der` and `hash` pin must differ from all other roles including the two blind readers. Add `champion` with `genesis` (approved starting adapter tensor digest), `reference` (raw reference file SHA-256) and `families` (approved confirmation size, minimum 5120). Before the first lock, verify the actual starting adapter against its independently approved identity and the reference schema. A schema file, a digest alone or a specialist for a different serving engine cannot stand in for an approved control. If no compatible starting adapter has been approved, stop. Changing those pins or resetting the ledger breaks continuity. Keep the original snapshots and approval records.

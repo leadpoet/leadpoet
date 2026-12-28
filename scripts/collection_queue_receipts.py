@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 # The native wire contract is owned by migrations 844 and 875.
@@ -112,7 +113,12 @@ def review(paths, *, progress=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipts", type=Path, nargs="+", help="private receipts intended to run together")
-    parser.add_argument("--progress", action="store_true", help="operator-only read of existing assignments")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--progress", action="store_true", help="operator-only read of existing assignments")
+    mode.add_argument("--rehearse-delivery", action="store_true",
+                      help="exercise the excluded Glimmer packets in one new private directory")
+    mode.add_argument("--verify-delivery", metavar="MANIFEST_SHA256",
+                      help="recheck an offline rehearsal against the original manifest pin")
     parser.add_argument("--local-port", type=int)
     parser.add_argument("--ca-file", type=Path)
     args = parser.parse_args(argv)
@@ -122,8 +128,22 @@ def main(argv=None):
     elif args.local_port is not None or args.ca_file is not None:
         parser.error("Connection settings require --progress.")
     try:
-        result = review(args.receipts, progress=(args.local_port, args.ca_file) if args.progress else None)
-    except (OSError, ValueError, RecursionError):
+        if args.rehearse_delivery or args.verify_delivery is not None:
+            from scripts import collection_delivery
+            if len(args.receipts) != 1:
+                parser.error("An offline delivery rehearsal uses exactly one directory.")
+            root = args.receipts[0]
+            if args.rehearse_delivery:
+                def opened(pin):
+                    print("Offline delivery manifest SHA-256", pin, file=sys.stderr, flush=True)
+                result = collection_delivery.rehearse(root, opened=opened)
+            else:
+                result = collection_delivery.review(root, args.verify_delivery)
+        else:
+            result = review(args.receipts, progress=(args.local_port, args.ca_file) if args.progress else None)
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        if args.rehearse_delivery or args.verify_delivery is not None:
+            parser.error("Check the private delivery directory, original manifest pin and signed records.")
         parser.error("Check private file permissions, receipt structure and overlapping draws.")
     except Exception as exc:
         # Database errors can contain query parameters. Never disclose them.

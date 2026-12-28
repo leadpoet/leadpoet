@@ -303,6 +303,44 @@ def test_eight_token_boundary_preserves_exact_decoded_output(output, accepted):
     assert trace == {"output_ids": output, "output_text": repr(output)}
 
 
+@pytest.mark.parametrize("length,values,rounded,answer,route", [
+    (1, [1., 3., 1.], [.106507, .786986, .106507], "B", "chat"),
+    (257, [6.063791751861572, 1.658354640007019, 4.6274213790893555],
+     [.800000011920929, .00976861547678709, .19023142755031586], "A", "chat"),
+    (r.MAX_INPUT_TOKENS - 1, [2.5009853839874268, 1.0814564228057861, -2.306044101715088],
+     [.7999999523162842, .1934623122215271, .00653767678886652], "A", "decision"),
+])
+def test_last_position_replays_on_both_sides_of_cutoff(length, values, rounded, answer, route):
+    prompt = list(range(length))
+    choices = [17, 5, 81]
+
+    class Scores:
+        def __getitem__(self, indices):
+            assert indices == (0, -1, choices)
+            return SimpleNamespace(float=lambda: vector(values))
+
+    def vector(values):
+        return SimpleNamespace(cpu=lambda: FakeTensor(values))
+
+    def forward(*, input_ids, attention_mask, use_cache, logits_to_keep):
+        assert input_ids == [prompt] and attention_mask == [[1] * length]
+        assert logits_to_keep == 1 and not use_cache
+        return SimpleNamespace(logits=Scores())
+
+    backend = object.__new__(RealBackend)
+    backend.torch = SimpleNamespace(tensor=lambda x, **kw: x, ones_like=lambda x: [[1] * len(x[0])],
+                                    inference_mode=nullcontext, softmax=lambda x, dim: vector(rounded))
+    backend.model = forward
+    trace = {}
+    trace["decision_answer"], trace["decision_confidence"] = backend.decision(prompt, choices, trace)
+    assert trace["decision_logits"] == values and trace["decision_answer"] == answer
+    assert results.auto_route(trace) == route
+    # An otherwise close float32 result cannot change the captured route.
+    if (max(rounded) >= r.CONFIDENCE) != (route == "decision"):
+        with pytest.raises(ValueError, match="inconsistent probabilities"):
+            results.auto_route(dict(trace, decision_probabilities=rounded, decision_confidence=max(rounded)))
+
+
 def test_nonfinite_decision_is_a_failure_with_json_safe_trace():
     import json
 

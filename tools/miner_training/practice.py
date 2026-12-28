@@ -144,9 +144,14 @@ def update(tuned, tokenizer, optimizer, exercises):
     total = 0.0
     for ids, labels in batch:
         tokens = torch.tensor([ids], device=device)
-        output = tuned(input_ids=tokens, attention_mask=torch.ones_like(tokens), use_cache=False)
+        # The final prompt position predicts the first answer token. Keep
+        # that position and the full suffix, then drop the unused last logit.
+        start = next(i for i, label in enumerate(labels) if label != -100)
+        targets = labels[start:]
+        output = tuned(input_ids=tokens, attention_mask=torch.ones_like(tokens),
+                       logits_to_keep=len(targets) + 1, use_cache=False)
         loss = torch.nn.functional.cross_entropy(
-            output.logits[0, :-1].float(), torch.tensor(labels[1:], device=device),
+            output.logits[0, :-1].float(), torch.tensor(targets, device=device),
             reduction="sum", ignore_index=-100) / count
         loss.backward()
         total += loss.detach().item()

@@ -7,7 +7,8 @@ from . import confirmation, custody, replay
 from .adapter import read_regular_file
 from .benchmark import schedule
 from .intake import _json
-from .runtime import CHOICES, CONFIDENCE, CURRENT_DATE, EFFORT, MAX_INPUT_TOKENS, MAX_NEW_TOKENS
+from .runtime import (CHOICES, CONFIDENCE, CURRENT_DATE, EFFORT, MAX_INPUT_TOKENS, MAX_NEW_TOKENS,
+                      decision_probabilities)
 from .sales import grade, is_practice
 from .screen import canonical, digest, fields, read, require, sales_gains, screen
 from .sponsor import (ARMS, REPEATS, RETURN_HASH, ZERO, authority, check_admission, check_leases, job, make_plan,
@@ -20,9 +21,7 @@ def auto_route(trace):
     require(type(logits) is list and type(probs) is list and len(logits) == len(probs) == len(CHOICES) and
             all(type(p) in (float, int) and math.isfinite(p) for p in probs + logits),
             "nonfinite decision")
-    exp = [math.exp(v - max(logits)) for v in logits]
-    normalizer = sum(exp)
-    expected = [v / normalizer for v in exp]
+    expected = decision_probabilities(logits)
     require(all(0 <= p <= 1 and abs(p - q) <= 1e-5 for p, q in zip(probs, expected))
             and (max(expected) >= CONFIDENCE) == (max(probs) >= CONFIDENCE)
             and expected.index(max(expected)) == probs.index(max(probs)), "inconsistent probabilities")

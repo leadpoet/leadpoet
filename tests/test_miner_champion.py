@@ -472,6 +472,80 @@ def test_unverified_baseline_never_retires_or_charges_a_draw(contest, fault):
         assert db.execute("SELECT COUNT(*) FROM used").fetchone()[0] == 0
 
 
+def test_power_report_cannot_follow_a_changed_source_review(contest):
+    from test_miner_champion_records import _resign, original
+
+    slate, pool, holdout, lock, records = cohort(contest, "rereview")
+    review = dict(lock["baseline"]["pool_review"], evidence=original(records, b"revised key review"))
+    _resign(records / "baseline.json", contest.reviewer, receipts.BASELINE_HASH, pool_review=review)
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match="power design"):
+            c.request(db, state, contest.trust, slate, pool, holdout, records)
+
+
+def test_signed_calibration_matches_exact_design_and_winner(contest):
+    from test_miner_champion_records import _resign, original
+
+    slate, pool, holdout, lock, folder = cohort(contest, "scope")
+    data = (folder / "evidence" / lock["baseline"]["evidence"]).read_bytes()
+    report = json.loads(data)
+    design = report["power"]["design"]
+    changes = dict(protocol=canonical("unrelated"), reference=canonical("other schema"), parent=canonical("parent"),
+                   mode="action_probe", hardware=canonical("different"), cohort=True,
+                   build=canonical("old"), discovery_families=16, confirmation_families=FINAL_FAMILIES+1,
+                   pool_review=canonical("reused"), power_plan=canonical("unregistered"),
+                   base="another model", limits=dict(tokens=1024, wall_ms=125), readers={},
+                   settings=dict(design["settings"], auto=canonical("old fallback")))
+    assert changes.keys() == design.keys()
+    with c.ledger(contest.trust) as (db, state):
+        def reject(modified, reason):
+            _resign(folder / "baseline.json", contest.reviewer, receipts.BASELINE_HASH,
+                    evidence=original(folder, json.dumps(modified).encode()))
+            with pytest.raises(ValueError, match=reason):
+                c.request(db, state, contest.trust, slate, pool, holdout, folder)
+
+        for name, value in changes.items():
+            power = dict(report["power"], design={**design, name: value})
+            reject(dict(report, power=power), "wrong power design")
+        for key in ("settings", "base"):
+            reject(dict(report, best={**report["best"], key: changes[key]}), "best untrained control")
+        rows = report["power"]["scenarios"]
+        reject(dict(report, power=dict(report["power"], scenarios=[
+            *rows, dict(rows[0], scenario=canonical("added later"))])), "changed power plan")
+        rows[0]["outcomes"].update(none=949, quality=51)
+        reject(report, "family-wise")
+        rows[0]["outcomes"].update(none=1000, quality=0)
+        rows[1]["outcomes"].update(none=201, quality=799)
+        reject(report, "insufficient full-round power")
+        assert not db.execute("SELECT 1 FROM retired").fetchone()
+        assert not db.execute("SELECT 1 FROM used").fetchone()
+
+
+def test_discovery_quote_requires_current_calibration(contest):
+    from test_miner_champion_records import funding_info
+
+    slate, _, _, lock, records = cohort(contest, "quote")
+    offer = slate["offers"][0]
+    info = funding_info(records, offer, canonical(lock), 192, "discovery")
+    (records / "evidence" / lock["baseline"]["evidence"]).write_bytes(b"other study")
+    with pytest.raises(ValueError, match="original"):
+        c.quote(contest.trust, offer, info, slate=slate, lock=lock, records=records)
+
+
+def test_signed_baseline_requires_a_power_report_before_draw(contest):
+    from test_miner_champion_records import _resign, original
+
+    slate, pool, holdout, _, records = cohort(contest, "unpowered")
+    raw = b'{"notes":"sales power below target and no null study"}'
+    _resign(records / "baseline.json", contest.reviewer, receipts.BASELINE_HASH,
+            evidence=original(records, raw))
+    with c.ledger(contest.trust) as (db, state):
+        with pytest.raises(ValueError, match="power"):
+            c.request(db, state, contest.trust, slate, pool, holdout, records)
+        assert not db.execute("SELECT 1 FROM retired").fetchone()
+        assert not db.execute("SELECT 1 FROM used").fetchone()
+
+
 @pytest.mark.parametrize("stage", ["discovery", "confirmation"])
 def test_issuer_cannot_lock_a_different_valid_pool_after_independent_review(contest, stage):
     slate, pool, holdout, _, records = cohort(contest, "reviewed")
@@ -495,7 +569,11 @@ def reviewed_request(x, inputs, sources):
         del review["sources"]
     else:
         review["sources"] = original(folder, json.dumps(sources, sort_keys=True).encode())
-    _resign(folder / "baseline.json", x.reviewer, receipts.BASELINE_HASH, pool_review=review)
+    # The synthetic reviewer also binds the unchanged trial results to the new private source review.
+    report = json.loads((folder / "evidence" / lock["baseline"]["evidence"]).read_bytes())
+    report["power"]["design"]["pool_review"] = canonical(review)
+    _resign(folder / "baseline.json", x.reviewer, receipts.BASELINE_HASH, pool_review=review,
+            evidence=original(folder, json.dumps(report).encode()))
     with c.ledger(x.trust) as (db, state):
         return c.request(db, state, x.trust, slate, pool, holdout, folder)
 
@@ -727,6 +805,16 @@ def test_nominated_finalist_needs_new_prepaid_holdout(contest):
     archive(path, first, contest.recorder, contest.billing, contest.reviewer, launch=launch)
     state = c.compare(contest.trust, folder)
     assert state["stage"] == "nominated" and not state["plan"]["cases"]
+
+    from test_miner_champion_records import funding_info
+
+    fresh = folder / "confirmation"
+    info = funding_info(fresh, state["offer"], canonical(state), contest.policy["families"] * 6, "confirmation")
+    transfer_sources(folder, fresh)
+    assert c.quote(contest.trust, state["offer"], info, records=fresh)["stage"] == "confirmation"
+    (fresh / "evidence" / state["baseline"]["evidence"]).write_bytes(b"other study")
+    with pytest.raises(ValueError, match="original"):
+        c.quote(contest.trust, state["offer"], info, records=fresh)
     with pytest.raises(ValueError, match="wrong funding scope"):
         c.confirm_draw(contest.trust, holdout, path)
     with c.ledger(contest.trust) as (db, live):
@@ -825,7 +913,7 @@ def test_approval_is_limited_to_one_stage_and_frozen_cap(contest, monkeypatch, c
     terms = {k: document[k] for k in receipts.QUOTE_FIELDS.split()}
     info = {k: terms[k] for k in ("budget", "prepaid_micros", "deposit", "claim", "payer_id", "hard_cap", "issued", "expires")}
     from lab_arena.signing import signing_key_document
-    unsigned = c.quote(x.trust, offer, info, slate=slate, lock=lock)
+    unsigned = c.quote(x.trust, offer, info, slate=slate, lock=lock, records=records)
     assert unsigned == sponsor.unsigned(terms, receipts.QUOTE_HASH)
     write(folder / "terms", sign_document(x.issuer, unsigned, hash_field=receipts.QUOTE_HASH))
     write(folder / "unsigned", unsigned)
@@ -850,7 +938,7 @@ def test_approval_is_limited_to_one_stage_and_frozen_cap(contest, monkeypatch, c
     with monkeypatch.context() as clock:
         clock.setattr(receipts.time, "time", lambda: report["handoff_by"])
         with pytest.raises(ValueError, match="no time for approval"):
-            c.quote(x.trust, offer, info, slate=slate, lock=lock)
+            c.quote(x.trust, offer, info, slate=slate, lock=lock, records=records)
         clock.setattr(receipts.time, "time", lambda: report["handoff_by"] + 1)
         assert participant.main([*args, "1500"]) == 2
         clock.setattr(receipts.time, "time", lambda: terms["expires"])

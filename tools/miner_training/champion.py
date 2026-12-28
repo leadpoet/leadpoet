@@ -104,7 +104,7 @@ def _lock(db, state, trust, slate, pool, holdout, records, mode, assets):
     require(all(adapter not in roster for _, _, adapter in exposed),
             "adapter already exposed against this incumbent")
     check_assets(records if assets is None else assets, slate, exposed=exposed)
-    baseline, sources = receipts.baseline(records, trust, slate)
+    baseline, sources = receipts.baseline(records, trust, slate, mode=mode)
     retired = {row[0] for row in db.execute("SELECT id FROM retired")}
     discovery = canonical(pool)
     confirmation_pin = canonical(holdout)
@@ -112,8 +112,7 @@ def _lock(db, state, trust, slate, pool, holdout, records, mode, assets):
     draw.available(holdout, confirmation_pin, trust["champion"]["families"], retired, workflows=True)
     require(identifiers(pool, pool).isdisjoint(identifiers(holdout, holdout)), "overlapping confirmation pool")
     review = baseline["pool_review"]
-    require(review["mode"] == mode and review["discovery"] == discovery
-            and review["confirmation"] == confirmation_pin, "unreviewed pool or mode")
+    require(review["discovery"] == discovery and review["confirmation"] == confirmation_pin, "unreviewed pool")
     registered = db.execute("SELECT identity,owner,cumulative FROM champion_registry")
     additions = draw.check_sources(sources, pool, holdout, registered)
     return sponsor.unsigned(dict(scope=RULES, previous=canonical(state), slate=canonical(slate),
@@ -143,7 +142,7 @@ def sample(db, pool, pin, count, context, *, workflows=True):
     return seed, cases
 
 
-def quote(trust, offer, funding_info, *, slate=None, lock=None):
+def quote(trust, offer, funding_info, *, records, slate=None, lock=None):
     """Build a miner-visible payment request without exporting a plan, seed or labels."""
     fields(funding_info, "budget prepaid_micros deposit hard_cap claim payer_id issued expires")
     state = status(trust)
@@ -151,6 +150,10 @@ def quote(trust, offer, funding_info, *, slate=None, lock=None):
         verify(lock, ROUND_HASH, sponsor.LEASE_HASH, trust)
         require(lock["previous"] == canonical(state) and lock["slate"] == canonical(slate)
                 and lock["build"] == sponsor.build_digest() and offer in slate["offers"], "wrong lock")
+        baseline, _ = receipts.baseline(records, trust, slate, mode=lock["mode"])
+        require(canonical(baseline) == canonical(lock["baseline"]) and
+                all(baseline["pool_review"][key] == lock[key] for key in ("discovery", "confirmation")),
+                "unreviewed baseline or pool")
         stage, head, protocol, count = "discovery", canonical(lock), slate["protocol"], sponsor.FAMILIES
     else:
         require(state["stage"] == "nominated" and state["offer"] == offer
@@ -158,7 +161,8 @@ def quote(trust, offer, funding_info, *, slate=None, lock=None):
         require(state["build"] == sponsor.build_digest(), "different confirmation build")
         stage, head, protocol = "confirmation", canonical(state), state["plan"]["protocol"]
         count = trust["champion"]["families"]
-    baseline = lock["baseline"] if lock is not None else state["baseline"]
+        baseline = state["baseline"]
+        receipts.baseline_originals(records, baseline)
     terms = dict(**funding_info, head=head, protocol=protocol, stage=stage, cases=count * 6,
                  workload=lock["mode"] if lock is not None else "workflows", limits=baseline["limits"],
                  lease=offer["lease"], hotkey=offer["sealed"]["hotkey"], terms=sponsor.ZERO)
@@ -677,8 +681,8 @@ def main(argv=None):
     command("statement", "offer", "closed")
     command("lock", "slate", "pool", "holdout", "records").add_argument(
         "--mode", choices=("workflows", "action_probe"), default="workflows")
-    command("discovery-quote", "slate", "lock", "offer", "funds")
-    command("confirmation-quote", "offer", "funds")
+    command("discovery-quote", "slate", "lock", "records", "offer", "funds")
+    command("confirmation-quote", "records", "offer", "funds")
     command("draw", "slate", "pool", "holdout", "lock", "records")
     command("entrant", "adapter")
     command("launch-request", "folder", "observation")
@@ -708,7 +712,7 @@ def main(argv=None):
                              args.records, args.mode, assets=args.slate.parent)
     elif args.command in ("discovery-quote", "confirmation-quote"):
         context = dict(slate=load(args.slate), lock=load(args.lock)) if args.command == "discovery-quote" else {}
-        result = quote(trust, load(args.offer), load(args.funds), **context)
+        result = quote(trust, load(args.offer), load(args.funds), records=args.records, **context)
     elif args.command == "draw":
         result = begin(trust, load(args.slate), load(args.pool), load(args.holdout), load(args.lock),
                        args.records, assets=args.slate.parent)

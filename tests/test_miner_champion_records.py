@@ -149,22 +149,93 @@ def source_map(pool, holdout):
 
 
 def transfer_sources(records, confirm):
-    pin = read(records / "baseline.json")["pool_review"]["sources"]
-    assert original(confirm, (records / "evidence" / pin).read_bytes()) == pin
+    (confirm / "evidence").mkdir(parents=True, exist_ok=True)
+    doc = read(records / "baseline.json")
+    for pin in (doc["evidence"], doc["pool_review"]["sources"], doc["pool_review"]["evidence"]):
+        assert original(confirm, (records / "evidence" / pin).read_bytes()) == pin
+
+
+def power_rows():
+    # Hand-counted schema fixtures only. No measurements or release evidence.
+    labels = ("none", "quality", "tokens", "wall_ms", "quality+tokens",
+              "quality+wall_ms", "tokens+wall_ms", "quality+tokens+wall_ms")
+    rows = {}
+    for name in labels:
+        counts = dict.fromkeys(labels, 0)
+        counts[name] = 800
+        counts["none"] += 200
+        rows[name] = dict(scenario=canonical(["fixture", name]), alternative=name, rounds=1000, outcomes=counts)
+    return rows
+
+
+def test_power_checks_require_every_null_and_alternative():
+    rows = power_rows()
+    joint = "quality+tokens+wall_ms"
+    # A separately reported joint probability may be zero. Never combine
+    # wins from different scenarios to infer the joint outcome.
+    rows[joint]["outcomes"].update({joint: 0, "none": 1000})
+    confirmation.check_power(list(rows.values()))
+    with pytest.raises(ValueError, match="duplicate power scenario"):
+        confirmation.check_power([*rows.values(), rows[joint]])
+    for absent in rows:
+        with pytest.raises(ValueError, match="incomplete power"):
+            confirmation.check_power([v for k, v in rows.items() if k != absent])
+    for name in ("quality", "tokens", "wall_ms"):
+        # One weaker scenario still fails alongside the original good one.
+        weaker = dict(rows[name]["outcomes"], none=201)
+        weaker[name] = 799
+        with pytest.raises(ValueError, match="insufficient full-round power"):
+            confirmation.check_power([*rows.values(), dict(rows[name], scenario=canonical("harder"), outcomes=weaker)])
+
+
+@pytest.mark.parametrize("truth,wrong", [
+    ("none", "quality+tokens"), ("tokens", "quality+tokens+wall_ms"), ("tokens+wall_ms", "quality+wall_ms"),
+])
+def test_count_each_round_with_any_false_claim_once(truth, wrong):
+    rows = power_rows()
+    counts = rows[truth]["outcomes"]
+    counts["none"] -= 50
+    counts[wrong] = 50
+    confirmation.check_power(list(rows.values()))
+    counts["none"] -= 1
+    counts["quality"] += 1
+    with pytest.raises(ValueError, match="family-wise"):
+        confirmation.check_power(list(rows.values()))
+
+
+def test_power_counts_are_complete_nonnegative_and_integer():
+    rows = list(power_rows().values())
+    first = rows[0]
+    counts = first["outcomes"]
+    for invalid in [dict(first, rounds=0, outcomes=dict.fromkeys(counts, 0)), dict(first, rounds=1000.0),
+                    dict(first, rounds=True, outcomes=dict.fromkeys(counts, 0) | {"none": 1}),
+                    dict(first, rounds=999), dict(first, alternative="other"),
+                    dict(first, outcomes=dict(counts, quality=False)),
+                    dict(first, outcomes=dict(counts, quality=-1, none=1001)),
+                    dict(first, outcomes=dict(counts, none=1000.0)),
+                    dict(first, outcomes={"none": 1000}), dict(first, outcomes=dict(counts, other=0))]:
+        with pytest.raises(ValueError):
+            confirmation.check_power([invalid, *rows[1:]])
 
 
 def baseline(folder, reviewer, slate, pool, holdout, mode="workflows"):
     (folder / "evidence").mkdir(parents=True, exist_ok=True)
     settings = {lane: canonical(["best non-training settings", lane]) for lane in LANES}
-    return _signed(folder / "baseline.json", reviewer, receipts.BASELINE_HASH,
-                   protocol=slate["protocol"], base=BASE, parent=slate["parent"], reference=slate["reference"],
-                   hardware=canonical("fixture hardware"), settings=settings, limits=_LIMITS,
-                   pool_review=dict(mode=mode, discovery=canonical(pool), confirmation=canonical(holdout),
-                                    sources=original(folder, json.dumps(source_map(pool, holdout), sort_keys=True).encode()),
-                                    evidence=original(folder, b"fixture source and key review")),
-                   readers={name: dict(der=s.public_key_der.hex(), hash=s.public_key_hash)
-                            for name, s in _READERS.items()},
-                   evidence=original(folder, b"fixture calibration"))
+    body = dict(protocol=slate["protocol"], base=BASE, parent=slate["parent"], reference=slate["reference"],
+                hardware=canonical("fixture hardware"), settings=settings, limits=_LIMITS,
+                pool_review=dict(mode=mode, discovery=canonical(pool), confirmation=canonical(holdout),
+                                 sources=original(folder, json.dumps(source_map(pool, holdout), sort_keys=True).encode()),
+                                 evidence=original(folder, b"fixture source and key review")),
+                readers={name: dict(der=s.public_key_der.hex(), hash=s.public_key_hash)
+                         for name, s in _READERS.items()})
+    families = len({case["family"] for case in holdout.values()})
+    scenarios = list(power_rows().values())
+    body["power_plan"] = canonical({r["scenario"]: [r["alternative"], r["rounds"]] for r in scenarios})
+    design = receipts.power_design(body, mode, len(slate["entries"]), families)
+    calibration = dict(best=dict(base=BASE, settings=settings),
+                       power=dict(design=design, scenarios=scenarios))
+    return _signed(folder / "baseline.json", reviewer, receipts.BASELINE_HASH, **body,
+                   evidence=original(folder, json.dumps(calibration).encode()))
 
 
 def rating(result):
@@ -251,9 +322,6 @@ def funding_info(folder, offer, head, cases, stage, *, payer=None, claim=None):
     context = (stage + head + offer["lease"]).encode()
     issued = int(receipts.time.time()) - 30
     discovery = stage == "discovery"
-    if not discovery:
-        original(folder, b"fixture calibration")
-        original(folder, b"fixture source and key review")
     credit = deposit_data(offer["sealed"]) if discovery else context + b"credit"
     budget = (dict(job_micros=1, read_micros=0, dispute_micros=0, fixed_micros=348, extra_seconds=30)
               if discovery else

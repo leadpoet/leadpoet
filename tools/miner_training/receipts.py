@@ -164,21 +164,40 @@ def signed(folder, name, kind, issuer, trust):
     return doc
 
 
+def power_design(doc, mode, cohort, families):
+    """The independently calibrated design, before any draw."""
+    pins = {k: doc[k] for k in ("protocol", "base", "reference", "parent", "hardware", "settings", "limits", "readers")}
+    return dict(**pins, build=sponsor.build_digest(), mode=mode, cohort=cohort,
+                pool_review=canonical(doc["pool_review"]), power_plan=digest(doc["power_plan"]),
+                discovery_families=sponsor.FAMILIES, confirmation_families=families)
+
+
+def check_calibration(raw, design):
+    """Reviewers still have to reproduce the simulation and verify its assumptions."""
+    report = _json(raw)
+    require(type(report) is dict and "power" in report, "missing calibration power report")
+    power = report["power"]
+    fields(power, "design scenarios")
+    require(canonical(power["design"]) == canonical(design), "wrong power design")
+    require(report.get("best") == {k: design[k] for k in ("base", "settings")}, "wrong best untrained control")
+    require(confirmation.check_power(power["scenarios"]) == design["power_plan"], "changed power plan")
+
+
 def baseline_originals(folder, doc):
     """Keep the independent reviews and their private source map through replay."""
     review = doc["pool_review"]
     fields(review, "mode discovery confirmation evidence sources")
     pins = (review["sources"], review["evidence"], doc["evidence"])
     require(len({digest(key) for key in pins}) == 3, "separate pool review required")
-    for report in (doc, review):
-        funding.evidence(folder / "evidence", report["evidence"])
-    return _json(funding.evidence(folder / "evidence", review["sources"]))
+    funding.evidence(folder / "evidence", review["evidence"])
+    calibration = funding.evidence(folder / "evidence", doc["evidence"])
+    return _json(funding.evidence(folder / "evidence", review["sources"])), calibration
 
 
-def baseline(folder, trust, slate):
+def baseline(folder, trust, slate, *, mode="workflows"):
     """The reviewer approves the controls and the exact task pools before lock."""
     doc = signed(folder, "baseline.json", BASELINE_HASH, sponsor.RETURN_HASH, trust)
-    fields(doc, "protocol reference parent base hardware settings limits readers evidence pool_review " + BASELINE_HASH + " signature")
+    fields(doc, "protocol reference parent base hardware settings limits readers evidence pool_review power_plan " + BASELINE_HASH + " signature")
     confirmation.check_limits(doc["limits"])
     fields(doc["readers"], " ".join(judging.READERS))
     keys = [trust[k] for k in (sponsor.LEASE_HASH, sponsor.RETURN_HASH, custody.PROOF_HASH, funding.FUND_HASH, AUDIT_HASH)]
@@ -191,7 +210,11 @@ def baseline(folder, trust, slate):
     fields(doc["settings"], " ".join(LANES))
     for pin in doc["settings"].values():
         digest(pin)
-    return doc, baseline_originals(folder, doc)
+    sources, calibration = baseline_originals(folder, doc)
+    require(doc["pool_review"]["mode"] == mode, "unreviewed pool or mode")
+    design = power_design(doc, mode, len(slate["entries"]), trust["champion"]["families"])
+    check_calibration(calibration, design)
+    return doc, sources
 
 
 def _charge(event, seen):

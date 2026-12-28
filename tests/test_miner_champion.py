@@ -8,7 +8,9 @@ from bittensor_wallet import Keypair
 import pytest
 
 from lab_arena.signing import LocalSigner, sign_document
-from test_miner_champion_records import archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock
+from test_miner_champion_records import (
+    FINAL_FAMILIES, archive, assignment, deposit_data, fixture_pool, prepay, synthetic_clock,
+)
 from test_miner_champion_records import baseline, fixture_chain, rewrite_trace, source_map, transfer_sources
 from test_miner_champion_records import AUDITOR_PIN, MINERS, audit_queue, return_audit
 from tools.miner_training import access, champion as c, custody, funding, receipts, shadow, sponsor
@@ -39,8 +41,8 @@ def arena(root, monkeypatch, count, *, genesis=None, reference=None):
 
 @pytest.fixture
 def contest(tmp_path, monkeypatch):
-    monkeypatch.setattr(c, "MIN_FAMILIES", 12)
-    x = arena(tmp_path, monkeypatch, 12)
+    monkeypatch.setattr(c, "MIN_FAMILIES", FINAL_FAMILIES)
+    x = arena(tmp_path, monkeypatch, FINAL_FAMILIES)
     # These controller tests use symbolic tensor IDs. The signed participant
     # CLI test and intake tests run the verifier on actual safetensors.
     x.inspections = []

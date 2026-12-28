@@ -47,7 +47,9 @@ def test_auditor_sees_only_blind_jobs_and_finish_replays_their_votes(contest, ca
         kinds[packet["lane"], allowed] += 1
     # Every refusal and every shared answer appears once. An improvement adds
     # the other answer for the same request, regardless of arm or restart.
-    assert kinds == {("chat", True): 18, ("auto", True): 18, ("chat", False): 12, ("auto", False): 12}
+    n = x.policy["families"]
+    assert kinds == {("chat", True): n + n // 2, ("auto", True): n + n // 2,
+                     ("chat", False): n, ("auto", False): n}
     report = return_audit(folder, queue)
     votes = folder / "evidence" / report["archive"]
     unsigned_audit = folder / "unsigned-audit"

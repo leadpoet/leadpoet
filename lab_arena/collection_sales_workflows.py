@@ -8,7 +8,7 @@ import json
 from lab_arena import broker, ranked_campaign as ranked
 from lab_arena.collection_pool import job_reward_rate
 from lab_arena.collection_prices import SALES_SOL_ROUTES
-from lab_arena.collection_sales_studies import STUDIES
+from lab_arena.collection_sales_studies import OPUS_COMPARISONS, STUDIES, approved_opus_batch
 from lead_order_vault import trust, vault
 from lead_order_vault.envelope import RECEIPT_SCHEMA
 
@@ -71,6 +71,7 @@ ATTEMPTS = {ranked.GLM_54: "-2"}
 
 LOW_REASONING = {"effort": "low", "exclude": False}
 LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
+OPUS_MEDIUM = {"effort": "medium", "exclude": False}
 
 
 def policy(model):
@@ -131,7 +132,7 @@ def _continues(turn, text):
         return False
 
 
-def _body(arm, messages, turn, index):
+def _body(arm, messages, turn, index, *, study=None):
     model = arm["model"]
     _require(
         arm["revision"] == ranked.REVISIONS[model] and arm["policy"] == policy(model),
@@ -149,7 +150,11 @@ def _body(arm, messages, turn, index):
         ),
     )
     # Only a design that pins a setting sends one. Every earlier arm keeps the provider default.
-    if "reasoning" in arm:
+    if study in OPUS_COMPARISONS:
+        _require(model == ranked.OPUS_56 and ranked.digest(arm.get("reasoning")) == ranked.digest(OPUS_MEDIUM),
+                 "Opus comparison reasoning drift")
+        body["reasoning"] = dict(OPUS_MEDIUM)
+    elif "reasoning" in arm:
         _require(model in LOW_REASONING_ARMS and arm["reasoning"] == LOW_REASONING, "sales reasoning drift")
         body["reasoning"] = dict(arm["reasoning"])
     else:
@@ -232,6 +237,19 @@ class SalesWorkflows:
                      and {len(keys) for keys in data["assignments"].values()} == {len(self._cases)},
                      "sales study models or cases differ")
             count = sum(matched["batches"].values())
+            if self._study in OPUS_COMPARISONS:
+                _, prefix, size = OPUS_COMPARISONS[self._study]
+                _require(matched["models"] == [ranked.OPUS_56] and len(plan["arms"]) == 1
+                         and matched["prefix"] == plan["prefix"] == prefix and count == size
+                         and all(c["wave"] == 1 and len(c["turns"]) == 1 for c in self._cases),
+                         "Opus comparison roster differs")
+                arm = self._arms[ranked.OPUS_56]
+                _require(arm["input_bytes"] == 6144 and arm["per_turn_provider_microusd"] == [192185]
+                         and plan["output_limit"] == 8192 and plan["reasoning"] == "medium"
+                         and arm["assignment_digest"] == ranked.digest(data["assignments"][ranked.OPUS_56]),
+                         "Opus comparison limits differ")
+            else:
+                _require(ranked.OPUS_56 not in self._arms, "unregistered Opus comparison")
         _require(len(self._positions) == count, "sales assignment collision")
         first = [
             "sha256:"
@@ -284,7 +302,7 @@ class SalesWorkflows:
         generations = set()
         for index, turn in enumerate(case["turns"]):
             messages.append(dict(role="user", content=turn["user"]))
-            body = _body(arm, messages, turn, index)
+            body = _body(arm, messages, turn, index, study=self._study)
             if index == len(exchanges):
                 return body
             event = exchanges[index]
@@ -378,7 +396,9 @@ class SalesWorkflows:
             text = history[index]
             _require(type(text) is str and _continues(turn, text), "invalid sales continuation")
             messages.append(dict(role="assistant", content=text))
-        body = _body(self._arms[model], messages, turn, index)
+        if self._study in OPUS_COMPARISONS:
+            _require(approved_opus_batch(self._slots[assignment]["batch_id"], model), "unapproved Opus batch")
+        body = _body(self._arms[model], messages, turn, index, study=self._study)
         prefix = vault._evaluation_request_binding(messages, index)
         expected = dict(
             model=model,
@@ -426,6 +446,8 @@ class SalesWorkflows:
         manifest = self._manifests_by_batch.get(bid)
         if manifest is None:
             raise ValueError("unregistered sales offer")
+        if self._study in OPUS_COMPARISONS:
+            _require(approved_opus_batch(bid, ranked.OPUS_56), "unapproved Opus batch")
         return load_for(raw, manifest, bid)
 
 

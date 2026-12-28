@@ -379,3 +379,132 @@ def test_the_module_text_loads_back(study):
     space = {}
     exec(prepare.module({NAME: entry}), space)
     assert space["STUDIES"] == {NAME: entry}
+
+
+def opus_example(name):
+    """Generate only public toy data with the paired comparison's exact assignment count."""
+    _, prefix, count = sales.OPUS_COMPARISONS[name]
+    model = ranked.OPUS_56
+    ids = [ranked.digest([name, i]) for i in range(count)]
+    schema = dict(type="object", properties={"answer": {"type": "string", "enum": ["A", "B", "C"]}},
+                  required=["answer"], additionalProperties=False)
+    cases = [dict(id=a, wave=1, turns=[dict(user=f"Toy task {i}", schema=schema, checks={})])
+             for i, a in enumerate(ids)]
+    templates = dict(cases=cases, assignments={model: ids}, system="Answer the toy.", suite="fictional")
+    arm = dict(model=model, revision=ranked.REVISIONS[model], policy=sales.policy(model), input_bytes=6144,
+               per_turn_provider_microusd=[192185], assignment_digest=ranked.digest(ids),
+               reasoning={"effort": "medium", "exclude": False})
+    limits = dict(assignments=count, requests=count, provider_microusd=192185 * count, emissions_microusd=249841 * count)
+    plan = dict(prefix=prefix, suite_sha256="fictional", arms=[arm], wave_limits=[dict(wave=1, **limits)],
+                output_limit=8192, reasoning="medium", **limits)
+    return ranked.wire_bytes(templates), ranked.wire_bytes(plan)
+
+
+@pytest.mark.parametrize("name", sorted(sales.OPUS_COMPARISONS))
+def test_original_opus_needs_separate_approval_and_exact_wire(name, monkeypatch):
+    from lab_arena import collection_prices as prices, collection_sales_studies as studies
+
+    model = ranked.OPUS_56
+    templates, design = opus_example(name)
+    pins, rows, scopes = prepare.pin(name, SOURCE, templates, design)
+    only, = rows
+    bid = only["bid"]
+    count = studies.OPUS_COMPARISONS[name][2]
+    assert only["slots"] == count and only["model"] == model and only["route"] == "google-vertex/global"
+    assert scopes[0]["slot_count"] == 2 and scopes[0]["max_spend_microusd"] == 384370
+    assert sum(s["opening"] for s in scopes) == 1 and sum(s["slot_count"] for s in scopes) == count
+    assert name not in sales.STUDIES and bid not in studies.OPUS_RETENTION_BATCHES
+    monkeypatch.setitem(sales.STUDIES, name, pins)
+    monkeypatch.setattr(index, "BATCHES", index.BATCHES | pins["batches"])
+    loaded = sales.SalesWorkflows(templates, design)
+    manifest, = loaded.manifests()
+    key = next(iter(loaded._slots))
+    job = dict(loaded._slots[key], reward_rate_bps=13000)
+    body = loaded.next_body(key, wave=1, job=job, exchanges=[], identity=None)
+    assert body["reasoning"] == {"effort": "medium", "exclude": False}
+    assert body["provider"] == sales.policy(model)
+    request = dict(claim(body, []), zero_retention=False)
+    # Installing the study, or adding a different batch, is insufficient.
+    monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, "pool-" + "0"*64, name)
+    assert prices.sales_safety_routes(bid) is None
+    with pytest.raises(ValueError, match="unapproved Opus batch"):
+        loaded.offer(manifest)
+    with pytest.raises(ValueError, match="unapproved Opus batch"):
+        loaded.check_claim(key, request)
+    monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, bid, name)
+    assert loaded.offer(manifest).batch_id == bid
+    assert loaded.check_claim(key, request) == loaded._slots[key]
+    routes = {model: "google-vertex/global"}
+    assert prices.safety_retention_allowed(bid, routes, model)
+    assert not prices.safety_retention_allowed(bid, routes, model, correction=True)
+    assert not prices.safety_retention_allowed(bid, {model: "anthropic"}, model)
+    assert not prices.safety_retention_allowed(bid, routes, ranked.FABLE)
+    with monkeypatch.context() as changed:
+        changed.setitem(studies.STUDIES[name], "models", [ranked.FABLE])
+        assert not studies.approved_opus_batch(bid, ranked.FABLE)
+        assert prices.sales_safety_routes(bid) is None
+    for bad in (claim(body, []), dict(request, zero_retention=True), dict(request, route="openai"),
+                dict(request, request_hash=ranked.digest(dict(body, reasoning={"effort": "low", "exclude": False}))),
+                dict(request, response_schema_sha256="sha256:" + "0"*64)):
+        with pytest.raises(ValueError, match="registered wire"):
+            loaded.check_claim(key, bad)
+    with pytest.raises(ValueError, match="study differs"):
+        sales.SalesWorkflows(templates.replace(b"Toy task 0", b"Different task"), design)
+    with pytest.raises(ValueError, match="study differs"):
+        sales.SalesWorkflows(templates, design.replace(b"medium", b"low"))
+
+
+def test_comparison_rejects_changed_design_and_legacy_opus_keeps_its_default():
+    name = "opus-decision-1252"
+    templates, design = opus_example(name)
+    plan = json.loads(design)
+    arm, = plan["arms"]
+    turn = json.loads(templates)["cases"][0]["turns"][0]
+    messages = [{"role": "system", "content": "Answer the toy."}, {"role": "user", "content": turn["user"]}]
+    with pytest.raises(ValueError, match="reasoning drift"):
+        sales._body(arm, messages, turn, 0)
+    unpinned = {k: v for k, v in arm.items() if k != "reasoning"}
+    assert "reasoning" not in sales._body(unpinned, messages, turn, 0)
+    for bad in (unpinned, dict(arm, reasoning={"effort": "low", "exclude": False}),
+                dict(arm, reasoning={"effort": "medium", "exclude": 0}),
+                dict(arm, reasoning={"effort": "medium", "exclude": False, "max_tokens": 400})):
+        with pytest.raises(ValueError, match="reasoning drift"):
+            sales._body(bad, messages, turn, 0, study=name)
+    for bad in (dict(arm, input_bytes=8192), dict(arm, assignment_digest="0"*64),
+                dict(arm, per_turn_provider_microusd=[192186]),
+                dict(arm, policy={**arm["policy"], "allow_fallbacks": True})):
+        with pytest.raises(ValueError):
+            prepare.pin(name, SOURCE, templates, ranked.wire_bytes(dict(plan, arms=[bad])))
+    with pytest.raises(ValueError):
+        prepare.pin("unrelated-comparison", SOURCE, templates, design)
+    with pytest.raises(ValueError, match="scope differs"):
+        prepare.pin(name, SOURCE, templates, ranked.wire_bytes(dict(plan, wave_limits=[])))
+
+
+def test_comparison_requires_current_reasoning_and_output_capacity(monkeypatch):
+    import io
+    from lab_arena import collection_prices as prices, collection_sales_studies as studies
+
+    name, bid, model = "opus-decision-1252", "pool-" + "1"*64, ranked.OPUS_56
+    _, prefix, count = studies.OPUS_COMPARISONS[name]
+    monkeypatch.setitem(studies.STUDIES, name, dict(models=[model], prefix=prefix, batches={bid: count}))
+    monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, bid, name)
+    routes = {model: "google-vertex/global"}
+
+    def quote(limit, extra):
+        row = dict(tag=routes[model], status=0, model_id=model, name="Google | " + ranked.REVISIONS[model],
+                   provider_name="Google", max_completion_tokens=limit,
+                   supported_parameters=["max_tokens", "response_format", "structured_outputs", *extra],
+                   pricing={"prompt": "0.000004", "completion": "0.00002"})
+
+        def read(request, timeout):
+            data = [] if request.full_url.endswith("/endpoints/zdr") else {"id": model, "endpoints": [row]}
+            return io.BytesIO(json.dumps({"data": data}).encode())
+
+        return prices.endpoint_prices(routes, roster=bid, open_url=read)
+
+    required = ["reasoning", "reasoning_effort"]
+    assert quote(8192, required)["safety_retention"] == {"roster": bid, "models": [model]}
+    for limit, extra in ((8191, required), (None, required), (8192, ["reasoning"]), (8192, [])):
+        with pytest.raises(prices.CatalogError):
+            quote(limit, extra)

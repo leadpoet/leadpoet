@@ -1,10 +1,11 @@
-"""Pin one matched study on new private cases and write its three migrations. It registers and selects nothing itself.
+"""Pin one matched private study and write its applicable migrations. It registers and selects nothing itself.
 
     python -m scripts.prepare_sales_study <private folder> --name fresh-code-832 --card <Poet card> --source <Poet commit>
                                           --number 1188
 
-The folder holds templates.json (private) and design.json (public) from Poet's node/sales_fresh_collect.py. This adds the
-study to lab_arena/collection_sales_studies.py and writes
+The folder holds templates.json (private) and design.json (public) from Poet's node/sales_fresh_collect.py
+or node/opus_original_run.py. This adds the study to lab_arena/collection_sales_studies.py without
+authorizing any new retention exception. It writes the following migrations for nonempty phases.
 
     <number>    registers every batch and opens the first two slots of each first-wave batch
     <number+1>  opens the rest of the first wave, once every opening pair is accepted and billed
@@ -52,8 +53,18 @@ def pin(name, source, templates, design):
             scopes.append(dict(summary, wave=wave, opening=wave == 1 and start == 0))
     finally:
         del studies.STUDIES[name]
+    routes = ranked.SCORECARD_ROUTES
+    if name in studies.OPUS_COMPARISONS:
+        # Offline preparation only. Do not add to the runtime retention allowlist.
+        routes = {ranked.OPUS_56: "google-vertex/global"}
+        count = studies.OPUS_COMPARISONS[name][2]
+        sales._require(len(rows) == 1 and plan["wave_limits"] == [
+            dict(wave=1, assignments=count, requests=count, provider_microusd=192185 * count,
+                 emissions_microusd=249841 * count)], "Opus comparison scope differs")
+        for key, slot in study._slots.items():
+            study.next_body(key, wave=1, job=dict(slot, reward_rate_bps=13000), exchanges=[], identity=None)
     sales._require({r["bid"]: r["slots"] for r in rows.values()} == entry["batches"]
-                   and set(ranked.SCORECARD_ROUTES.items()) >= {(r["model"], r["route"]) for r in rows.values()},
+                   and set(routes.items()) >= {(r["model"], r["route"]) for r in rows.values()},
                    "the study's queue receipts or routes differ")
     for limit in plan["wave_limits"]:
         mine = [r for r in rows.values() if r["wave"] == limit["wave"]]
@@ -176,6 +187,8 @@ def main(argv=None):
     templates = read_file(a.folder / "templates.json", maximum=32 << 20)
     design = read_file(a.folder / "design.json", maximum=64 << 10)
     entry, rows, scopes = pin(a.name, a.source, templates, design)
+    if a.name in studies.OPUS_COMPARISONS:
+        sales._require(a.card == studies.OPUS_COMPARISONS[a.name][0], "wrong Opus comparison card")
     files = migrations(a.card, a.label or a.name.replace("-", " ").capitalize(), entry, rows, scopes, a.number)
     for name in files:
         sales._require(not list((ROOT / "scripts").glob(name.split("-")[0] + "-*.sql")), f"migration {name} exists")

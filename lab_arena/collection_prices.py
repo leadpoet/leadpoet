@@ -81,14 +81,17 @@ SALES_SOL_ROUTES = {"openai/gpt-6.2-sol": "openai"}
 
 
 def sales_safety_routes(roster):
-    """The one-model route map of a Sales 1000 batch with its own retention approval, or None.
+    """The one-model route map of a sales batch with its own retention approval, or None.
 
-    Approved by Gavin on December 25 for these fictional cases only, with no training use: Astra and Sol
-    on OpenAI, then Opus 5.6 and Fable 5.2 on Google. Each batch digest pins its exact cases, model,
-    route and output limit, so no other roster can match.
+    The December 25 approvals cover only the named fictional sales cases. Original Opus comparisons
+    require their own batch authorization on Google Vertex Global. Neither approval allows training.
+    Each digest commits to the exact cases, model, route and output limit.
     """
     from lab_arena.collection_sales_index import LATER_ARMS
-    from lab_arena.ranked_campaign import SALES_RETAINED_ROUTES
+    from lab_arena.collection_sales_studies import approved_opus_batch
+    from lab_arena.ranked_campaign import OPUS_56, SALES_RETAINED_ROUTES
+    if approved_opus_batch(roster, OPUS_56):
+        return {OPUS_56: "google-vertex/global"}
     return next((routes for routes in (SALES_ASTRA_ROUTES, SALES_SOL_ROUTES, *SALES_RETAINED_ROUTES)
                  if any(roster in LATER_ARMS.get(model, {}) for model in routes)), None)
 
@@ -234,6 +237,13 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
         # Opus 5.6 and Fable 5.2 are in no zero-retention list. Their approved batches say so on the wire.
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url,
                                     unlisted=model in allowed and {model: route} in ranked_campaign.SALES_RETAINED_ROUTES)
+        if model == ranked_campaign.OPUS_56 and model in allowed:
+            from lab_arena.collection_sales_studies import approved_opus_batch
+            if approved_opus_batch(roster, model):
+                limit = endpoint.get("max_completion_tokens")
+                if (type(limit) is not int or limit < 8192
+                        or not {"reasoning", "reasoning_effort"} <= set(endpoint.get("supported_parameters") or ())):
+                    raise CatalogError("configured_endpoint_unavailable", "Opus comparison settings unsupported")
         if not ranked_eval_routes and (correction or model in CORRECTION_TEACHERS):
             _teacher_permission(model, route, revisions[model], endpoint, open_url)
         if ranked_eval_routes:

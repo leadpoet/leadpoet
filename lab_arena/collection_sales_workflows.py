@@ -8,7 +8,7 @@ import json
 from lab_arena import broker, ranked_campaign as ranked
 from lab_arena.collection_pool import job_reward_rate
 from lab_arena.collection_prices import SALES_SOL_ROUTES
-from lab_arena.collection_sales_studies import OPUS_COMPARISONS, STUDIES, approved_opus_batch, opus_caps
+from lab_arena.collection_sales_studies import OPUS_COMPARISONS, OPUS_ROUTING, STUDIES, approved_opus_batch, opus_caps
 from lead_order_vault import trust, vault
 from lead_order_vault.envelope import RECEIPT_SCHEMA
 
@@ -210,6 +210,28 @@ def _prior(arm, body, event, index, identity, job):
     return message["content"]
 
 
+def _receipt_plan(batch, wave, depth, scenarios, model, cap):
+    """One serializer for the private offer and its public slot projection."""
+    from scripts.collection_queue_receipts import prepare
+    from scripts.collection_scorecard import windows
+
+    for start, stop in windows(len(scenarios)):
+        rows = [[batch, i, scenarios[i], model, 1, cap] for i in range(start, stop)]
+        doc, summary = prepare(f"sales-1000-dev1-{batch[5:21]}-{start}-{stop}", rows)
+        yield wave, depth, doc, summary
+
+
+def opus_plan(name):
+    """Rebuild only public receipts. Never select, grant access or return a case."""
+    _, prefix, count = OPUS_COMPARISONS[name]
+    batch, = STUDIES[name]["batches"]
+    _require(approved_opus_batch(batch, ranked.OPUS_56), "unapproved Opus batch")
+    caps = opus_caps(name)
+    scenarios = [f"{prefix}w1d{len(caps)}-s{i+1}" for i in range(count)]
+    return _receipt_plan(batch, 1, len(caps), scenarios, ranked.OPUS_56, sum(caps))
+
+
+
 class SalesWorkflows:
     """Verify both private input and public design before opening a workflow."""
 
@@ -238,6 +260,7 @@ class SalesWorkflows:
                      "sales study models or cases differ")
             count = sum(matched["batches"].values())
             if self._study in OPUS_COMPARISONS:
+                self._opus_design = plan
                 _, prefix, size = OPUS_COMPARISONS[self._study]
                 caps = opus_caps(self._study)
                 _require(matched["models"] == [ranked.OPUS_56] and len(plan["arms"]) == 1
@@ -369,20 +392,44 @@ class SalesWorkflows:
 
     def plan(self):
         """Canonical native queue receipts. These carry no approval or selection authority."""
-        from scripts.collection_queue_receipts import prepare
-        from scripts.collection_scorecard import windows
-
         for manifest in self.manifests():
             batch = "pool-" + ranked.digest(manifest)
             (arm,) = manifest["arms"]
-            for start, stop in windows(len(manifest["cases"])):
-                ids = [
-                    [batch, i, manifest["cases"][i]["scenario_id"], arm["model"], 1, arm["budget_microusd"]]
-                    for i in range(start, stop)
-                ]
-                name = f"sales-1000-dev1-{batch[5:21]}-{start}-{stop}"
-                doc, summary = prepare(name, ids)
-                yield manifest["wave"], manifest["depth"], doc, summary
+            yield from _receipt_plan(batch, manifest["wave"], manifest["depth"],
+                                     [row["scenario_id"] for row in manifest["cases"]],
+                                     arm["model"], arm["budget_microusd"])
+
+    def verify_opus(self, batch, requests):
+        """Bind every reconstructed body to the sealed order under the deployment locks."""
+        name = self._study
+        card, prefix, count = OPUS_COMPARISONS[name]
+        model = ranked.OPUS_56
+        _require(approved_opus_batch(batch, model) and set(self._manifests_by_batch) == {batch}
+                 and len(requests) == len(self._slots) == count, "Opus manifest or coverage changed")
+        design = self._opus_design
+        ordered = sorted(self._slots, key=lambda k: self._slots[k]["slot"])
+        caps = opus_caps(name)
+        depth, cap = len(caps), sum(caps)
+        limits = dict(assignments=count, requests=count * depth, provider_microusd=count * cap,
+                      emissions_microusd=count * ((13 * cap + 9) // 10))
+        _require(ranked.digest([dict(wave=1, **limits)]) == ranked.digest(design["wave_limits"])
+                 and all(type(design[k]) is int and design[k] == v for k, v in limits.items()),
+                 "Opus design limits changed")
+        _require(all(self._slots[key] == dict(batch_id=batch, slot=i, model=model, attempt=1,
+                     budget_microusd=cap, harness_commit=STUDIES[name]["source"], mode="live",
+                     price_microusd=0, scenario_id=f"{prefix}w1d{depth}-s{i+1}") for i, key in enumerate(ordered)),
+                 "Opus native slots changed")
+        manifest = design["manifest_sha256"]
+        _require(ranked.digest(ordered) == self._arms[model]["assignment_digest"], "Opus assignment order changed")
+        if name in OPUS_ROUTING:
+            _require(requests == sorted(requests)
+                     and ranked.digest([card, name, manifest, ordered, requests]) == design["opening_sha256"],
+                     "Opus workflow opening changed")
+        else:
+            _require(ranked.digest([card, requests]) == manifest
+                     and ordered == [ranked.digest([manifest, h]) for h in requests],
+                     "Opus question or assignment changed")
+        _require(list(self.plan()) == list(opus_plan(name)), "Opus public receipt differs from installed plan")
 
     def check_claim(self, assignment, claim):
         """Reconstruct the wire independently. The DB must still bind slot, lease and receipt chain."""

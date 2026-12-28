@@ -85,4 +85,10 @@ STUDIES = {'fresh-code-832': {'prefix': 'SalesFreshCode',
                        'batches': {'pool-75197f05d0aca2323758512c20417e7e59b647d53222880eb44870aa93a549e3': 100,
                                    'pool-42b30e5c27a51d556c0baf4f9054c3b3882f76ee2a1a78e28aecfcc01d9aff5a': 100,
                                    'pool-3b67bf7835770974bb76b0b7979d2d61b22589c76f2e47e3e56fe7b3910b0406': 860,
-                                   'pool-d656826a9d7f44e71a0dc33dc70b6ce82783fb0e035c351908e9438d53e3995f': 860}}}
+                                   'pool-d656826a9d7f44e71a0dc33dc70b6ce82783fb0e035c351908e9438d53e3995f': 860}},
+ 'opus-decision-1252': {'prefix': 'OpusOriginalDecision',
+                        'source': '97a3cd9813dc7eede867fd2a5c68a21872d9ca3d',
+                        'templates': '3fdb3ffd56801197618132d4358881d94e880bf1fc59611e1cd9b8a38e4747dc',
+                        'design': '84089cff9dd20c1c1ac5321e61ea26e75f0b70fe301f2eb4e902923adf85d556',
+                        'models': ['anthropic/claude-opus-5.6'],
+                        'batches': {'pool-0b62f29ac5bbbd32e514cec6d1f20b0433a73e140898891f9d4207a8f29d450a': 3168}}}

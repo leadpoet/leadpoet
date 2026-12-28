@@ -403,10 +403,130 @@ def opus_example(name):
     return ranked.wire_bytes(templates), ranked.wire_bytes(plan)
 
 
+def test_private_opus_wires_checked_on_gateway_without_copying_cases(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+    import io
+    from lab_arena import collection_sales_studies as studies
+
+    name = "opus-decision-1252"
+    monkeypatch.delitem(studies.STUDIES, name)
+    templates, design = map(json.loads, opus_example(name))
+    model = ranked.OPUS_56
+    arm, = design["arms"]
+    hashes = []
+    for case in templates["cases"]:
+        turn, = case["turns"]
+        messages = [dict(role="system", content=templates["system"]), dict(role="user", content=turn["user"])]
+        hashes.append(ranked.digest(sales._body(arm, messages, turn, 0, study=name)))
+    card = studies.OPUS_COMPARISONS[name][0]
+    manifest = design["manifest_sha256"] = ranked.digest([card, hashes])
+    keys = templates["assignments"][model] = [ranked.digest([manifest, h]) for h in hashes]
+    for key, case in zip(keys, templates["cases"]):
+        case["id"] = key
+    arm["assignment_digest"] = ranked.digest(keys)
+    raw, spec = map(ranked.wire_bytes, (templates, design))
+    entry, _, scopes = prepare.pin(name, SOURCE, raw, spec)
+    batch, = entry["batches"]
+    monkeypatch.setitem(studies.STUDIES, name, entry)
+    monkeypatch.setattr(index, "BATCHES", index.BATCHES | entry["batches"])
+    with pytest.raises(ValueError, match="unapproved"):
+        sales.opus_plan(name)
+    monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, batch, name)
+    root = tmp_path / name
+    root.mkdir(mode=0o700)
+    for file, data in (("templates.json", raw), ("design.json", spec)):
+        (root / file).write_bytes(data)
+        (root / file).chmod(0o600)
+    monkeypatch.setattr(ready, "INPUTS", tmp_path)
+    monkeypatch.setattr(ready, "_live_release", lambda: (Path(sales.__file__).parents[1], "a" * 40))
+    monkeypatch.setattr(ready, "_check_export_readers", lambda *a: None)
+    proof = ready.probe_local([batch], staged=False)
+    assert set(proof) == {"batches", "release", "reservations_checked", "wires_sha256", "opus_inputs_sha256"}
+    assert proof["opus_inputs_sha256"] == ranked.digest({
+        name: dict(registration=entry, scopes=sorted(s["scope_sha256"] for s in scopes))})
+    assert proof["reservations_checked"] == 3168
+    original = sales.SalesWorkflows.next_body
+    with monkeypatch.context() as moved:
+        def alter(self, *args, **kwargs):
+            body = original(self, *args, **kwargs)
+            if kwargs["job"]["slot"] == 3167:
+                body["messages"][-1]["content"] = "different question"
+            return body
+        moved.setattr(sales.SalesWorkflows, "next_body", alter)
+        with pytest.raises(ValueError, match="question or assignment"):
+            ready.probe_local([batch], staged=False)
+
+    @contextmanager
+    def channel(argv):
+        yield SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO("pong\n")), json.dumps(reply)
+    monkeypatch.setattr(ready, "_probe_channel", channel)
+    monkeypatch.setattr(ready.subprocess, "check_output", lambda *a, **kw: "a" * 40)
+    reply = proof.copy()
+    with ready.ready_batches([batch]) as ping:
+        assert ping() == proof
+    for field, wrong in (("opus_inputs_sha256", "e" * 64), ("opus_inputs_sha256", None), ("release", "b" * 40)):
+        reply = {**proof, field: wrong}
+        with pytest.raises(ValueError), ready.ready_batches([batch]):
+            pytest.fail("changed operator or gateway binding")
+
+
+def test_routing_selection_checks_both_waves_without_expanding_the_order(monkeypatch):
+    from lab_arena import collection_sales_studies as studies
+    groups = [[], []]
+    ordinary = "pool-" + ranked.digest("other")
+    assert ready._readiness_scope([ordinary]) == (ordinary,)
+    for name, (_, part, count) in studies.OPUS_ROUTING.items():
+        batch = "pool-" + ranked.digest(name)
+        groups[part - 1].append(batch)
+        monkeypatch.setitem(studies.STUDIES, name, {"batches": {batch: count}})
+        monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, batch, name)
+    both = tuple(sorted(groups[0] + groups[1]))
+    assert len(both) == 6
+    for ordered in groups:
+        assert ready._readiness_scope(ordered) == both
+    assert list(map(len, groups)) == [4, 2]
+    with pytest.raises(ValueError, match="separately"):
+        ready._readiness_scope([ordinary, *groups[0]])
+    monkeypatch.delitem(studies.OPUS_RETENTION_BATCHES, groups[1][0])
+    with pytest.raises(ValueError, match="complete"):
+        ready._readiness_scope(groups[0])
+
+
+def test_opus_workflows_reject_repeats_and_overflow_reordering():
+    routing = {"first": (1, 1, 2), "overflow": (1, 2, 2), "other": (2, 1, 1)}
+    valid = {"first": ["a", "b"], "overflow": ["c", "d"], "other": ["e"]}
+    ready._check_opus_order(routing, valid)
+    for change in (dict(first=["a", "a"]), dict(overflow=["a", "x"]),
+                   dict(overflow=["0", "1"]), dict(other=["b"])):
+        with pytest.raises(ValueError, match="order"):
+            ready._check_opus_order(routing, valid | change)
+
+
+def test_1252_public_batch_is_distinct_from_retention_approval():
+    from lab_arena import collection_prices as prices, collection_sales_studies as studies
+
+    name = "opus-decision-1252"
+    bid = "pool-0b62f29ac5bbbd32e514cec6d1f20b0433a73e140898891f9d4207a8f29d450a"
+    entry = sales.STUDIES[name]
+    assert entry["batches"] == {bid: 3168} and index.BATCHES[bid] == 3168
+    assert entry["models"] == [ranked.OPUS_56] and entry["prefix"] == "OpusOriginalDecision"
+    assert entry["source"] == "97a3cd9813dc7eede867fd2a5c68a21872d9ca3d"
+    assert (entry["templates"], entry["design"]) == (
+        "3fdb3ffd56801197618132d4358881d94e880bf1fc59611e1cd9b8a38e4747dc",
+        "84089cff9dd20c1c1ac5321e61ea26e75f0b70fe301f2eb4e902923adf85d556")
+    assert bid not in studies.OPUS_RETENTION_BATCHES
+    assert not studies.approved_opus_batch(bid, ranked.OPUS_56)
+    assert prices.sales_safety_routes(bid) is None
+    with pytest.raises(ValueError, match="already registered"):
+        prepare.pin(name, SOURCE, *opus_example(name))
+
+
 @pytest.mark.parametrize("name", sorted(sales.OPUS_COMPARISONS))
 def test_original_opus_needs_separate_approval_and_exact_wire(name, monkeypatch):
     from lab_arena import collection_prices as prices, collection_sales_studies as studies
 
+    # Exercise the pre-registration path with a toy batch, even after a real study is pinned.
+    monkeypatch.delitem(studies.STUDIES, name, raising=False)
     model = ranked.OPUS_56
     templates, design = opus_example(name)
     pins, rows, scopes = prepare.pin(name, SOURCE, templates, design)
@@ -475,8 +595,9 @@ def test_original_opus_needs_separate_approval_and_exact_wire(name, monkeypatch)
         sales.SalesWorkflows(templates, design.replace(b"medium", b"low"))
 
 
-def test_comparison_rejects_changed_design_and_legacy_opus_keeps_its_default():
+def test_comparison_rejects_changed_design_and_legacy_opus_keeps_its_default(monkeypatch):
     name = "opus-decision-1252"
+    monkeypatch.delitem(sales.STUDIES, name, raising=False)
     templates, design = opus_example(name)
     plan = json.loads(design)
     arm, = plan["arms"]

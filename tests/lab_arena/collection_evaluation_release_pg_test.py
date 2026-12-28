@@ -7287,6 +7287,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval, history_part
                                                          f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
         if history_part == "sales-2":
             _check_sales_study_opening(p, claim_eval, settle_eval)
+            _check_opus_decision_opening(p, claim_eval, settle_eval)
             _check_cancel_fresh_sales(p)
     else:
         # Later registrations need the precedence windows. The paired part also opens them.
@@ -7683,6 +7684,70 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     migrate(rest)
     assert enabled() - was == ids({1, 2, 3}) - opening and _ledger_fingerprints(p) == ledger
     assert choose(receipts[unpaid, 0])["changed_count"] == 2
+
+
+def _check_opus_decision_opening(p, claim_eval, settle_eval):
+    """The 1252 registration opens only two draws, even after both settle."""
+    from scripts.collection_queue_receipts import prepare as receipt
+    from scripts.collection_scorecard import windows
+
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    register = (root / "1269-opus-decision-1252-register.sql").read_text()
+    (row,) = _read_rows(register, "$pins$")
+    batch, model, route, cap = row["bid"], row["model"], row["route"], row["cap"]
+    assert (row["slots"], row["depth"], row["wave"], cap, route) == (3168, 1, 1, 192185, "google-vertex/global")
+    assert len(row["scopes"]) == 160
+    receipts = []
+    for part, (start, stop) in enumerate(windows(row["slots"])):
+        doc, summary = receipt(f"sales-1000-dev1-{batch[5:21]}-{start}-{stop}", [
+            [batch, i, f"OpusOriginalDecisionw1d1-s{i+1}", model, 1, cap] for i in range(start, stop)])
+        assert summary["scope_sha256"] == row["scopes"][part]
+        receipts.append(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+
+    def migrate(sql):
+        with closing(p.driver.connect(**p.dsn)) as conn:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE rate_test_migrator")
+                cur.execute(sql)
+
+    def choose(data):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL ROLE arena_queue_priority")
+            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s,true)", (data,))
+            return cur.fetchone()[0]
+
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    before, ledger = p.sql(grants, owner=True), _ledger_fingerprints(p)
+    with pytest.raises(p.driver.Error, match="registration digest differs"):
+        migrate(register.replace('"cap":192185', '"cap":192186', 1))
+    migrate(register)
+    migrate(register)
+    after = p.sql(grants, owner=True)
+    assert {k: after[k] for k in before} == before
+    assert set(after) - set(before) == set(row["scopes"])
+    assert {k for k in row["scopes"] if after[k]["enabled"]} == {row["scopes"][0]}
+    assert _ledger_fingerprints(p) == ledger
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        choose(receipts[1])
+    assert choose(receipts[0])["changed_count"] == 2
+    registered = _registrations(p, [batch])[batch]["batch"]
+    for slot in range(2):
+        job = claim_eval(batch, registered["harness_commit"], registered["scenario_ids"], registered["models"],
+                         registered["budgets"], {model: route}, model)
+        assert job is not None, (slot, state(p, batch, model))
+        assert (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, cap)
+        settle_eval(job, route, f"opus-decision-{slot}", roster=batch, other_roster="unrelated", plain_refused=True)
+        current = p.sql(grants, owner=True)
+        assert {k for k in row["scopes"] if current[k]["enabled"]} == {row["scopes"][0]}
+        for data in receipts[1:]:
+            with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                choose(data)
+        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s",
+                     (batch,), owner=True) == 2
+    with pytest.raises(p.driver.Error, match="prior activity"):
+        migrate(register)
+    assert {k: current[k] for k in before} == before
 
 
 def _check_sales_study_opening(p, claim_eval, settle_eval):

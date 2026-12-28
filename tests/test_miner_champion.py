@@ -405,15 +405,30 @@ def test_two_successive_champions_share_one_lineage(contest, capsys):
         c.finish(x.trust, x.root / "2", win2["review"])
 
 
-@pytest.mark.parametrize("gain,expected", [("tokens", "replaced"), ("unsafe", "retained"),
-                                            ("none", "retained"), ("quality", "retained"),
-                                            ("expensive", "retained")])
-def test_only_repeated_signal_can_win(contest, gain, expected):
-    x = contest
-    state = screen_round(x, "one", ["tokens"])
-    result = closing(x, state, gain)
-    assert result["stage"] == expected
-    assert result["champion"] == (state["finalist"] if expected == "replaced" else x.policy["genesis"])
+@pytest.mark.parametrize("discovery,confirmation,signals,claims", [
+    ("tokens", "tokens", ["tokens"], ["tokens"]),
+    ("tokens", "wall_ms", ["wall_ms"], []),
+    ("wall_ms", "tokens", ["tokens"], []),
+    ("tokens+wall_ms", "wall_ms", ["wall_ms"], ["wall_ms"]),
+    ("tokens", "tokens+wall_ms", ["tokens", "wall_ms"], ["tokens"]),
+    ("tokens+wall_ms", "tokens+wall_ms", ["tokens", "wall_ms"], ["tokens", "wall_ms"]),
+    # Too few shared successes to confirm the efficiency gains alongside the sales gain.
+    ("quality+tokens+wall_ms", "quality+tokens+wall_ms", ["quality"], ["quality"]),
+    ("tokens", "unsafe", [], []),
+    ("tokens", "none", [], []),
+    ("tokens", "quality", ["quality"], []),
+    ("tokens", "expensive", [], []),
+])
+def test_only_repeated_signal_can_win(contest, discovery, confirmation, signals, claims):
+    state = screen_round(contest, "one", [discovery])
+    assert state["signals"] == discovery.split("+")
+    result = closing(contest, state, confirmation)
+    assert result["review"]["result"]["signals"] == signals
+    assert result["claims"] == claims
+    assert result["stage"] == ("replaced" if claims else "retained")
+    assert result["champion"] == (state["finalist"] if claims else contest.policy["genesis"])
+    assert result["review"]["previous"] == canonical(state)
+    assert c.status(contest.trust) == result
 
 
 @pytest.mark.parametrize("same_device,warmup", [(True, 0), (False, 0), (True, 3), (False, 3)])

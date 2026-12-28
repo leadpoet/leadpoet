@@ -2,60 +2,13 @@
 
 from functools import partial
 from hashlib import sha256
-import json
-import re
 
-from . import access, audit, champion, confirmation, draw, funding, receipts, sponsor
+from . import access, audit, champion, confirmation, funding, receipts, sponsor
 from .adapter import read_regular_file
 from .benchmark import private_output
+from .exchanges import finish, original
 from .intake import _json
-from .screen import canonical, digest, fields, require
-
-
-def _encode(value):
-    return json.dumps(value, allow_nan=False, separators=(",", ":"))
-
-
-def _line(row):
-    data = (_encode(row) + "\n").encode()
-    require(len(data) <= receipts.LINE_LIMIT, "oversized exchange")
-    return data
-
-
-def original(raw):
-    """Index one already archived exchange without rewriting its original JSON text."""
-    require(type(raw) is str, "expected original JSON text")
-    exchange = _json(raw)
-    fields(exchange, "request response trace")
-    case = canonical(draw.workflow_case(exchange["request"]))
-    trace = exchange["trace"]
-    require(type(trace) is dict and "overhead_micros" not in trace and "result" not in trace,
-            "expected ungraded trace")
-    meter = trace.get("meter")
-    fields(meter, "arm model attempt input_tokens tokens wall_ms")
-    return _line(dict(case=case, raw=raw, **meter))
-
-
-def _attach(raw, overhead):
-    """Insert one field. Do not normalize whitespace, escapes or recorded numbers."""
-    # The complete top-level object and nonempty trace have already been checked.
-    decoder = json.JSONDecoder()
-    start = raw.index("{") + 1
-    while True:
-        key, end = decoder.raw_decode(raw, raw.index('"', start))
-        start = re.compile(r"\s*:\s*").match(raw, end).end()
-        if key == "trace":
-            return raw[:start + 1] + f'"overhead_micros":{overhead},' + raw[start + 1:]
-        _, start = decoder.raw_decode(raw, start)
-
-
-def finish(line, result, overhead_micros):
-    """Create a distinct unsigned line. Only the result and common overhead are added."""
-    item = _json(line)
-    require(original(item["raw"]) == line, "changed ungraded line")
-    require(result in ("pass", "miss", "unsafe"), "missing final result")
-    raw = _attach(item["raw"], funding.amount(overhead_micros))
-    return _line(dict(item, raw=raw, result=result))
+from .screen import canonical, digest, require
 
 
 def _registered(trust, reservation):
@@ -74,7 +27,7 @@ def _inputs(trust, folder):
     access.verify_launch(launch, state["assignment"], registered=True)
     receipts.worker_evidence(folder, reserve, launch, state["baseline"]["hardware"])
     source = folder / "original"
-    receipts._capture_files(source, complete=True)
+    require(receipts._originals(folder, complete=True), "missing original directory")
     captures = []
     previous = reserve["issued"]
     for repeat in sponsor.REPEATS:
@@ -153,8 +106,7 @@ def prepare(trust, folder, destination):
 
 def _assemble(scope, folder, trust, launch, cohort_grades, drafts, *, staging):
     review = _json(read_regular_file(folder / "readings-index.json"))
-    expenses = _json(read_regular_file(folder / "expenses.json"))
-    fields(expenses, "evidence overhead_micros")
+    expenses = receipts.review_expenses(folder)
     overhead = expenses["overhead_micros"]
     expected, state, models, packets, grades, runs, original_refs = _prepare(
         trust, folder, staging, evidence=expenses["evidence"], overhead=overhead)

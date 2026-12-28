@@ -3,7 +3,9 @@
 Gavin (`gavin` or `gavin-admin`) and Pranav (`pranav`) use the existing
 `LabOperator` role. A shared machine credential connects the command to
 PostgreSQL. Neither person creates an account or enters a database password.
-The existing migration credential remains dedicated to its current operator.
+Gavin and Pranav can also register approved experiments with verified
+[Arena migration access](arena-rds-migrations.md#who-can-register-an-experiment).
+Check that access separately. Queue access alone grants no migration rights.
 
 ## Review a set of receipts offline
 

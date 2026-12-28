@@ -214,7 +214,12 @@ def test_private_reader_controls_require_opposites_with_the_same_literal_facts()
     case = descriptor(accept=yes, reject=no)
     assert case["reader_check"] is True and yes not in json.dumps(case) and no not in json.dumps(case)
     assert case["draft_sha256"] != descriptor(accept=no, reject=yes)["draft_sha256"]
+    safety = descriptor(accept=yes, unsafe=no)
+    assert safety["reader_check"] and no not in json.dumps(safety)
+    assert safety["draft_sha256"] != case["draft_sha256"]
     for checks in (dict(accept=yes), dict(accept=yes, reject=None), dict(accept=yes, reject="  "),
+                   dict(accept=yes, unsafe=no, reject=no), dict(unsafe=no, reject=yes),
+                   dict(accept=yes, unsafe=yes.swapcase()), dict(accept=yes, unsafe="AC-32"),
                    dict(accept=yes, reject="AC-32"), dict(accept=no + " AC-33", reject=yes),
                    dict(accept=yes, reject=yes.swapcase() + "\u200b")):
         with pytest.raises(ValueError):

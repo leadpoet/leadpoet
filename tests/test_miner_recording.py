@@ -151,7 +151,7 @@ def replay(tmp_path, lane, approved, *, uncertain=False, fault="", grade="pass")
                                settings=settings, reading_keys=readings)
     if lane == "chat":
         for kind, draft in req["expected_draft"]["controls"].items():
-            assert readings[canonical([case, {"draft": draft}, []])] is (kind == "accept")
+            assert readings[canonical([case, {"draft": draft}, []])] == kind
     return result[0][case], states
 
 

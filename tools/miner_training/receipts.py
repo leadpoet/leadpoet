@@ -493,6 +493,10 @@ class _Review:
     charges: set
 
 
+# An ordinary negative only tests rejection. A safety example needs the exact veto.
+_CONTROL_GRADES = {"accept": ("pass",), "reject": ("miss", "unsafe"), "unsafe": ("unsafe",)}
+
+
 def _resolve_readers(directory, report, pins, trust, expected, observed, seen, overhead, budget, *, stopped=False):
     """Independently signed votes are mandatory for every distinct Chat and Auto answer."""
     original = _json(funding.evidence(directory, report["evidence"]))
@@ -514,7 +518,7 @@ def _resolve_readers(directory, report, pins, trust, expected, observed, seen, o
         require(signed_report["head"] == report["head"], "wrong reader scope")
         marks, cost = _rating_archive(directory, signed_report["archive"], expected.keys(), seen, charges,
                                       budget["read_micros"], stopped=stopped)
-        if any((marks.get(key) == "pass") != accept for key, accept in expected.items() if accept is not None):
+        if any(marks.get(key) not in _CONTROL_GRADES[kind] for key, kind in expected.items() if kind is not None):
             calibrated = False
         reads += cost
         votes.append(marks)
@@ -667,7 +671,7 @@ def _reading_packet(case, exchange, metadata, history, steps, reading_keys, *, e
                 control = canonical([case, {"draft": draft}, []])
                 if emit is not None and control not in reading_keys:
                     emit(control, {"draft": draft}, [], [])
-                reading_keys[control] = kind == "accept"
+                reading_keys[control] = kind
     return key
 
 

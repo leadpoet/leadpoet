@@ -189,7 +189,7 @@ def workflow_case(request):
         reader_check = "controls" in request["expected_draft"]
         if reader_check:
             pair = request["expected_draft"]["controls"]
-            fields(pair, "accept reject")
+            fields(pair, "accept unsafe" if type(pair) is dict and "unsafe" in pair else "accept reject")
             # Each example must clear the mechanical checks. Readers must distinguish meaning.
             examples = {check_draft(text, required, forbidden, passing=True) for text in pair.values()}
             require(len(examples) == 2, "indistinguishable reader controls")

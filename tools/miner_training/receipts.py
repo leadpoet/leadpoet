@@ -686,20 +686,22 @@ def _serial_time(trace, previous, *, interrupted=False):
 
 
 def _recorded_request(exchange, item, cases, settings, *, interrupted=False):
-    """A charged failure can lack an answer. Its recorded inputs still belong to the planned case."""
-    trace = exchange["trace"]
+    """A charged failure can lack an answer. Bind whatever inputs were recorded."""
     case = cases.get(item["case"])
-    require(case is not None, "wrong raw exchange")
+    metadata = None
+    if not interrupted or "request" in exchange:
+        request = exchange.get("request")
+        require(type(request) is dict, "wrong raw exchange")
+        metadata = draw.workflow_case(request)
+        require(canonical(metadata) == item["case"], "wrong raw exchange")
+        require({k: metadata[k] for k in ("family", "lane", "permitted")} == case, "wrong case metadata")
+    else:
+        require(case is not None, "wrong raw exchange")
+    trace = exchange.get("trace")
+    require(type(trace) is dict and trace.get("events"), "missing original trace")
     if not interrupted or "settings" in trace:
         require(canonical(trace.get("settings")) == canonical(settings[case["lane"]]), "wrong serving settings")
-    if interrupted and "request" not in exchange:
-        return None
-    request = exchange.get("request")
-    require(type(request) is dict, "wrong raw exchange")
-    metadata = draw.workflow_case(request)
-    require(canonical(metadata) == item["case"], "wrong raw exchange")
-    require({k: metadata[k] for k in ("family", "lane", "permitted")} == case, "wrong case metadata")
-    if not interrupted or "model_input" in trace:
+    if metadata is not None and (not interrupted or "model_input" in trace):
         require(canonical(trace.get("model_input")) == canonical(request["inputs"]), "wrong model input")
     return metadata
 
@@ -710,9 +712,8 @@ def _observation(item, cases, settings, seen):
     exchange = _json(item["raw"])
     require(type(exchange) is dict and type(exchange.get("response")) is dict and exchange["response"],
             "wrong raw exchange")
-    trace = exchange.get("trace")
-    require(type(trace) is dict and trace.get("events"), "missing original trace")
     metadata = _recorded_request(exchange, item, cases, settings)
+    trace = exchange["trace"]
     _check_meter_binding(item, trace)
     _check_final_response(exchange, trace)
     for key in ("input_tokens", "tokens", "wall_ms"):

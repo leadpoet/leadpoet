@@ -99,6 +99,36 @@ def test_public_action_encoding():
         p.encode_action(ChoiceTokenizer(), "local-demo", "missing")
 
 
+def test_practice_suffix_matches_full_masked_loss_and_gradients(monkeypatch):
+    torch = pytest.importorskip("torch")
+    # A one-token prefix and a longer prefix with two answer tokens. Each
+    # example includes its end token, with a different last answer.
+    batch = [([0, 3, 5], [-100, 3, 5]), ([2, 4, 1, 2, 0, 5], [-100, -100, -100, 2, 0, 5])]
+    monkeypatch.setattr(p, "encode", lambda _, exercise: exercise)
+
+    class Projection(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.table = torch.nn.Parameter(torch.arange(36).view(6, 6).float() / 30)
+            self.windows = []
+
+        def forward(self, input_ids, *, attention_mask, logits_to_keep, use_cache):
+            assert not use_cache and attention_mask.all()
+            self.windows.append((input_ids.tolist()[0], logits_to_keep))
+            return SimpleNamespace(logits=self.table[input_ids[:, -logits_to_keep:]])
+
+    projection = Projection()
+    full = torch.nn.Parameter(projection.table.detach().clone())
+    reference = sum(torch.nn.functional.cross_entropy(full[ids[:-1]], torch.tensor(labels[1:]),
+                    ignore_index=-100, reduction="sum") for ids, labels in batch) / 5
+    reference.backward()
+    torch.nn.utils.clip_grad_norm_([full], 1.)
+    optimizer = torch.optim.SGD(projection.parameters(), lr=0)
+    assert p.update(projection, None, optimizer, batch) == pytest.approx(reference.item())
+    assert projection.windows == [(batch[0][0], 3), (batch[1][0], 4)]
+    torch.testing.assert_close(projection.table.grad, full.grad)
+
+
 def test_miner_update(tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("peft")
@@ -122,8 +152,9 @@ def test_miner_update(tmp_path):
         def prepare_inputs_for_generation(self, *args, **kwargs):
             raise AssertionError("must not generate")
 
-        def forward(self, input_ids, **kwargs):
-            ones = torch.ones((*input_ids.shape, 8))
+        def forward(self, input_ids, *, logits_to_keep, **kwargs):
+            assert logits_to_keep == 3
+            ones = torch.ones((*input_ids[:, -logits_to_keep:].shape, 8))
             x = self.layers[0].q_proj(ones)
             return SimpleNamespace(logits=nn.functional.pad(x, (0, 200001)))
 

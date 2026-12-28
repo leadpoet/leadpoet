@@ -95,6 +95,15 @@ The [Teutonic-I report](https://teutonic.ai/paper.html) describes comparing each
 
 ## Miner contract
 
+Keep the full prompt in all arms. The action probe asks Glimmer for the final
+position only. The practice loss needs the position just before the answer
+through the end of the sequence. Use a build supporting
+[`logits_to_keep`](https://github.com/huggingface/transformers/blob/v5.23.0/src/transformers/models/muse_glimmer/modeling_muse_glimmer.py#L1172-L1181).
+This reduces the size of the vocabulary projection. It does not shorten the
+answer. Use [the same softmax](runtime.py) on the captured logits for the Auto
+decision and replay. Verify label and route parity near 0.80 on the intended
+hardware before accepting a build. A different kernel can change rounding.
+
 Before any real run, register the study and clear the owning lab's independent review, preflight, rights, provenance, parity and funding gates. These utilities grant no permission. No customer data, private tests, generated reasoning labels or borrowed teacher answers. Follow the [model card](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) and [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md). No messages are sent.
 
 [practice.py](practice.py) is a miner-side example, using a locally supplied BF16 base at the revision in [screen.py](screen.py), its tokenizer and the miner's PyTorch and PEFT environment. The example trains a direct answer (`QUOTE` or `ESCALATE`) and end marker on fictional policy labels. It illustrates a single update. For the public multiple-choice probe, `practice.encode_action(tokenizer, seed, case_id)` encodes the actual A/B/C target instead. Neither exercise tests full sales workflows. The direct-answer prefix is masked. Serving must force that identical opening at medium effort. This example does not teach the model to generate the recipient header. The CPU validator needs the pinned local tokenizer and compatible Transformers. It never loads model weights or requires CUDA.

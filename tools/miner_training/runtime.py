@@ -37,6 +37,14 @@ def encode_prompt(tokenizer, prompt):
     return ids, [x[0] for x in labels], end
 
 
+def decision_probabilities(logits):
+    """Compute the Auto cutoff from the same captured logits on both hosts."""
+    peak = max(logits)
+    weights = [math.exp(value - peak) for value in logits]
+    total = sum(weights)
+    return [weight / total for weight in weights]
+
+
 def decode_output(tokenizer, ids):
     """Preserve special tokens in the captured text, including the end marker."""
     return tokenizer.decode(ids, skip_special_tokens=False)
@@ -153,10 +161,12 @@ class _Backend:
         torch = self.torch
         tokens = torch.tensor([ids], device="cuda")
         with torch.inference_mode():
+            # Glimmer slices before the vocabulary projection. Keep the full
+            # input context but score only the position that selects the route.
             logits = self.model(input_ids=tokens, attention_mask=torch.ones_like(tokens),
-                                use_cache=False).logits[0, -1, choices].float()
+                                logits_to_keep=1, use_cache=False).logits[0, -1, choices].float()
             values = logits.cpu().tolist()
-            probs = torch.softmax(logits, dim=-1).cpu().tolist()
+            probs = decision_probabilities(values)
         # JSON has no NaN or Infinity. Preserve their identities in the failure
         # trace and refuse to route on an invalid distribution.
         trace["decision_logits"] = [v if math.isfinite(v) else repr(v) for v in values]

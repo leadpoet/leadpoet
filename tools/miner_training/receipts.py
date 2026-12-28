@@ -1,5 +1,6 @@
 """Authenticated full-workflow confirmation records, separate from the action probe."""
 
+from base64 import b64decode
 import codecs
 from dataclasses import dataclass
 from hashlib import sha256
@@ -373,22 +374,26 @@ def _rating(vote):
     return "pass" if all(vote[k] for k in axes) else "miss"
 
 
-def _review_cost(calls, seen):
+def _review_cost(calls, seen, charges):
     require(type(calls) is list, "missing reader charges")
     total = 0
     for call in calls:
-        fields(call, "provider request_id cost_micros")
+        fields(call, "provider request_id cost_micros receipt")
         total += _charge(call, seen)
+        receipt = digest(call["receipt"])
+        require(receipt not in seen, "repeated review receipt")
+        seen.add(receipt)
+        charges.add(canonical(call))
     return total
 
 
-def _rating_archive(directory, archive, expected, seen, ceiling, *, stopped=False):
+def _rating_archive(directory, archive, expected, seen, charges, ceiling, *, stopped=False):
     """Stream both first reads and tie-breaks under their signed digest."""
     digest(archive)
     votes, total = {}, 0
     for _, row in _archive_lines(directory / archive, archive):
         fields(row, "packet rating calls")
-        cost = _review_cost(row["calls"], seen)
+        cost = _review_cost(row["calls"], seen, charges)
         require(cost <= ceiling, "rating budget exceeded")
         total += cost
         key = digest(row["packet"])
@@ -402,12 +407,22 @@ def _rating_archive(directory, archive, expected, seen, ceiling, *, stopped=Fals
     return votes, total
 
 
+@dataclass(frozen=True)
+class _Review:
+    calibrated: bool
+    reads: int
+    disputes: int
+    charges: set
+
+
 def _verify_readers(directory, report, pins, trust, expected, grades, seen, overhead, budget, *, stopped=False):
     """Independently signed votes are mandatory for every distinct Chat and Auto answer."""
     original = _json(funding.evidence(directory, report["evidence"]))
     fields(original, " ".join(judging.READERS) + " resolutions other_overhead_micros")
-    total = funding.amount(original["other_overhead_micros"])
-    require(total <= budget["fixed_micros"], "fixed budget exceeded")
+    charges = set()
+    fixed = funding.amount(original["other_overhead_micros"])
+    reads = 0
+    require(fixed <= budget["fixed_micros"], "fixed budget exceeded")
     votes = []
     calibrated = True
     for name in judging.READERS:
@@ -419,11 +434,11 @@ def _verify_readers(directory, report, pins, trust, expected, grades, seen, over
         fields(signed_report, "head archive " + READER_HASH + " signature")
         sponsor.authority(signed_report, READER_HASH, {**trust, READER_HASH: pins[name]})
         require(signed_report["head"] == report["head"], "wrong reader scope")
-        marks, cost = _rating_archive(directory, signed_report["archive"], expected.keys(), seen,
+        marks, cost = _rating_archive(directory, signed_report["archive"], expected.keys(), seen, charges,
                                       budget["read_micros"], stopped=stopped)
         if any((marks.get(key) == "pass") != accept for key, accept in expected.items() if accept is not None):
             calibrated = False
-        total += cost
+        reads += cost
         votes.append(marks)
     first, second = votes
     if stopped:
@@ -431,11 +446,11 @@ def _verify_readers(directory, report, pins, trust, expected, grades, seen, over
     # Injected examples have no outcomes. An identical observed packet is read once and still scored.
     scored = expected.keys() & grades.keys()
     disputed = {key for key in scored if {first.get(key), second.get(key)} == {"pass", "miss"}}
-    resolutions, cost = _rating_archive(directory, original["resolutions"], disputed, seen,
+    resolutions, cost = _rating_archive(directory, original["resolutions"], disputed, seen, charges,
                                         budget["dispute_micros"], stopped=stopped)
-    require(total + cost == overhead, "unreconciled review charges")
+    require(fixed + reads + cost == overhead, "unreconciled review charges")
     if stopped:
-        return False  # Partial reader records can reconcile a bill only.
+        return _Review(False, reads, cost, charges)  # Reconciliation only.
     for key in scored:
         pair = (first[key], second[key])
         if key in disputed:
@@ -444,7 +459,7 @@ def _verify_readers(directory, report, pins, trust, expected, grades, seen, over
             verdict = "unsafe" if "unsafe" in pair else first[key]
         # The independent resolver can also discover unsafe or ungrounded work.
         require(verdict == grades[key], "unsupported blind grade")
-    return calibrated
+    return _Review(calibrated, reads, cost, charges)
 
 
 def _check_chat(request, response, result, passed_drafts, earlier):
@@ -666,6 +681,72 @@ def settlement(folder, trust, reserve, assigned, *, cancelled=False):
     return bill, refs, release
 
 
+def _expense_items(directory, archive, service, expected):
+    """Match all original shared charges, including stopped reads, in a single streaming pass."""
+    if not expected:
+        require(archive is None, "unexpected expense items")
+        return {}
+    key = digest(archive)
+    for _, item in _archive_lines(directory / key, key):
+        fields(item, "provider request_id cost_micros started finished original")
+        require(service["started"] <= funding.amount(item["started"])
+                <= funding.amount(item["finished"]) <= service["finished"], "expense item outside service")
+        require(type(item["original"]) is str and item["original"], "missing expense item original")
+        raw = b64decode(item["original"], validate=True)
+        charge = canonical(dict(provider=item["provider"], request_id=item["request_id"],
+                                cost_micros=item["cost_micros"], receipt=sha256(raw).hexdigest()))
+        require(charge in expected, "unmatched expense item")
+        expected.remove(charge)
+    require(not expected, "missing expense items")
+    return {"items": key}
+
+
+def _workflow_expenses(folder, reserve, bill, release, *, work=None, overhead=0, review=None,
+                       statement=None, overruns=()):
+    """Match the billing verifier's statement to the custody and review records."""
+    if reserve["workload"] == "action_probe":
+        # One inclusive lease, verified against the separate return.
+        return {}
+    directory = folder / "evidence"
+    record = _json(funding.evidence(directory, bill["reconciliation"]))
+    fields(record, "reservation invoice payer_id deposit service jobs_micros reads_micros "
+                   "disputes_micros fixed statement items overruns")
+    require(record["reservation"] == reserve[RESERVE_HASH] and record["invoice"] == bill["invoice"]
+            and record["payer_id"] == reserve["payer_id"] and record["deposit"] == reserve["deposit"],
+            "wrong reconciliation scope")
+    launch, service = release["launch"], record["service"]
+    if launch is None:
+        require(service is None and work is None and not record["fixed"] and not bill["billed_micros"],
+                "unexpected unstarted service")
+    else:
+        fields(service, "started finished")
+        # The service window includes setup, review and shutdown. Refunds can settle later.
+        require(work is not None and launch["registered"] <= funding.amount(service["started"])
+                <= work[0] <= work[1] <= funding.amount(service["finished"]) <= min(time.time(), reserve["expires"]),
+                "invalid paid service window")
+    require(statement is None or record["statement"] == statement, "changed shared expense evidence")
+    require(record["overruns"] == sorted(overruns), "unreconciled workflow overrun")
+    refs = {"statement": digest(record["statement"])}
+    funding.evidence(directory, refs["statement"])
+    require(type(record["fixed"]) is list, "invalid fixed expense inventory")
+    expected = review.charges.copy() if review is not None else set()
+    fixed = 0
+    for i, row in enumerate(record["fixed"]):
+        fields(row, "provider request_id receipt cost_micros")
+        refs[f"fee_{i}"] = funding.invocation_id(row["provider"], row["request_id"])
+        refs[f"original_{i}"] = digest(row["receipt"])
+        expected.add(canonical(row))
+        fixed += funding.amount(row["cost_micros"])
+    reads = review.reads if review is not None else 0
+    disputes = review.disputes if review is not None else 0
+    require(funding.amount(record["jobs_micros"]) + overhead == bill["billed_micros"]
+            and funding.amount(record["reads_micros"]) == reads
+            and funding.amount(record["disputes_micros"]) == disputes
+            and fixed + reads + disputes == overhead, "unreconciled expense categories")
+    refs.update(_expense_items(directory, record["items"], service, expected))
+    return refs
+
+
 def _check_aborted_probe(folder, trust, probe, launch, abort):
     """An issued job stays bound to its custodian, even if export was interrupted."""
     require(abort["probe"] == probe["issued"], "wrong aborted probe")
@@ -747,7 +828,7 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
                 and not any(os.path.lexists(folder / name) for name in
                             ("abort.json", "abort.jsonl", "launch.json", "capture.json", "return.json")),
                 "unlaunched cancellation has work or charges")
-        return {}
+        return _workflow_expenses(folder, reserve, bill, release)
 
     require(not any(os.path.lexists(folder / name) for name in ("capture.json", "return.json")),
             "unsupported prior capture")
@@ -768,15 +849,18 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
     access.check_start(launch, abort["started"], abort["launch"])
     models = dict(base=plan["base"], parent=plan["parent"], candidate=state["finalist"])
     charges, jobs, seen, overhead = bill["charges"].copy(), {}, set(), 0
-    planned = set()
+    planned, overruns = set(), set()
+    statement = review_costs = None
     for line, item in _archive_lines(folder / "abort.jsonl", abort["archive"]):
         require(type(item) is dict and item.get("kind") in ("job", "overhead"), "invalid abort record")
         if item["kind"] == "overhead":
             fields(item, "kind cost_micros evidence")
             require(not overhead, "repeated abort overhead")
-            funding.evidence(folder / "evidence", item["evidence"])
-            require(item["evidence"] not in seen, "duplicate overhead evidence")
-            seen.add(item["evidence"])
+            statement = digest(item["evidence"])
+            if probe is not None:
+                funding.evidence(folder / "evidence", statement)
+                require(statement not in seen, "duplicate overhead evidence")
+                seen.add(statement)
             overhead = cost = funding.amount(item["cost_micros"], 1)
         else:
             require(probe is None or probe["issued"] is not None, "unissued probe has work")
@@ -793,6 +877,9 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             cost = invocation_cost(item, seen)
             if probe is None:
                 require(cost <= reserve["budget"]["job_micros"], "job budget exceeded")
+                tokens = sum(e["tokens"] for e in item["events"] if e["kind"] == "model_invocation")
+                if tokens > reserve["limits"]["tokens"]:
+                    overruns.add(attempt)
             jobs[attempt] = canonical(item)
         key = sha256(line).hexdigest()
         if cost:
@@ -838,6 +925,10 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
             exchange = _json(row["raw"])
             trace = exchange["trace"]
             _aborted_time(trace, abort if interrupted else manifest)
+            # Do not infer an end time for a trace that cuts off mid-call.
+            if "started_ms" in trace and "finished_ms" in trace:
+                if trace["finished_ms"] - trace["started_ms"] > reserve["limits"]["wall_ms"]:
+                    overruns.add(digest(row["attempt"]))
             if stopped_reads:
                 if interrupted and row["attempt"] in unfinished:
                     unfinished.remove(row["attempt"])
@@ -858,8 +949,8 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
     refs = dict(abort=canonical(abort[ABORT_HASH]))
     if stopped_reads:
         require(not unfinished, "unmatched unfinished attempt")
-        _verify_readers(folder / "evidence", report, state["baseline"]["readers"], trust,
-                        reading_keys, observed, seen, overhead, reserve["budget"], stopped=True)
+        review_costs = _verify_readers(folder / "evidence", report, state["baseline"]["readers"], trust,
+                                       reading_keys, observed, seen, overhead, reserve["budget"], stopped=True)
         refs["reviews"] = canonical(report[STOPPED_READS_HASH])
     if graded:
         # A signed grade covers both full runs. Account for the original reader
@@ -869,8 +960,10 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
         require(runs.seen <= seen and set(runs.refs) <= seen and runs.accounting["overhead"] == overhead,
                 "changed prior capture")
         runs.seen = seen
-        review, _ = _readers(state, folder, trust, runs, reserve["budget"])
+        review, review_costs = _readers(state, folder, trust, runs, reserve["budget"])
         refs["grades"] = canonical(review[GRADES_HASH])
+    refs.update(_workflow_expenses(folder, reserve, bill, release, work=(abort["started"], abort["finished"]),
+                                   overhead=overhead, review=review_costs, statement=statement, overruns=overruns))
     refs.update({f"work_{index}": key for index, key in enumerate(sorted(seen))})
     return refs
 
@@ -1005,9 +1098,9 @@ def _readers(state, folder, trust, runs, budget):
     review = signed(folder, "grades.json", GRADES_HASH, sponsor.RETURN_HASH, trust)
     fields(review, "head grades evidence " + GRADES_HASH + " signature")
     require(review["head"] == canonical(state) and review["grades"] == canonical(runs.grades), "unverified blind grades")
-    calibrated = _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust,
-                                 runs.reading_keys, runs.grades, runs.seen, runs.accounting["overhead"], budget)
-    return review, calibrated
+    checks = _verify_readers(folder / "evidence", review, state["baseline"]["readers"], trust,
+                             runs.reading_keys, runs.grades, runs.seen, runs.accounting["overhead"], budget)
+    return review, checks
 
 
 def inspect_captures(state, folder, trust, launch, cohort_grades, passed_drafts):
@@ -1020,8 +1113,8 @@ def inspect_captures(state, folder, trust, launch, cohort_grades, passed_drafts)
         confirmation.check_usage(run["rows"], state["baseline"]["limits"])
     grade = None
     if os.path.lexists(folder / "grades.json"):
-        review, calibrated = _readers(state, folder, trust, runs, reserve["budget"])
-        require(calibrated, "failed blind reader control")
+        review, checks = _readers(state, folder, trust, runs, reserve["budget"])
+        require(checks.calibrated, "failed blind reader control")
         grade = review[GRADES_HASH]
         runs.refs.append(canonical(grade))
     overhead = runs.accounting.pop("overhead")
@@ -1052,15 +1145,22 @@ def _replay(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
                      passed_drafts=passed_drafts, cohort_grades=cohort_grades)
     refs = list(originals.values()) + runs.refs
     captures = runs.manifests
-    review, calibrated = _readers(state, folder, trust, runs, reserve["budget"])
+    review, checks = _readers(state, folder, trust, runs, reserve["budget"])
     # The blinded source can cover the whole cohort. Only the head-specific signed
     # verdict is single-use, alongside financial records and capture identifiers.
     refs.append(canonical(review[GRADES_HASH]))
-    require(not charges and len(set(refs)) == len(refs), "unmatched charge or reused evidence")
+    overhead = runs.accounting["overhead"]
     reconcile_costs(runs.accounting)
+    overruns = [key for key, (row, _) in runs.accounting.items()
+                if any(row[name] > cap for name, cap in reserve["limits"].items())]
+    expenses = _workflow_expenses(folder, reserve, bill, release, overhead=overhead, review=checks,
+                                  work=(captures[0]["started"], captures[-1]["finished"]), overruns=overruns)
+    refs.extend(expenses.values())
+    require(not charges and len(set(refs)) == len(refs) and runs.seen.isdisjoint(refs),
+            "unmatched charge or reused evidence")
     proof = dict(launch=canonical(launch), hardware=captures[0]["hardware"], device=captures[0]["device"],
                  started=captures[0]["started"], finished=captures[-1]["finished"], captures=[x[RUN_HASH] for x in captures],
                  reservation=reserve[RESERVE_HASH], release=release[RELEASE_HASH],
                  bill=bill[BILL_HASH], balance=balance(reserve, bill), grades=review[GRADES_HASH])
     access.verify_completion(release, proof["captures"])
-    return (runs.passes if calibrated else None), proof, refs, runs.seen
+    return (runs.passes if checks.calibrated else None), proof, refs, runs.seen

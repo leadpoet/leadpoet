@@ -89,7 +89,7 @@ def configure(cli):
 def _run(args):
     command = args.glimmer_command
     if command in (None, "status"):
-        return dict(next="Run leadpoet glimmer rehearse. Entries are closed. Keep files private.")
+        return dict(build_sha256=screen.build_digest(), next="python -m tools.miner_training.participant rehearse")
     if command == "rehearse":
         # Paired cases have identical option order. Defer even when action is permitted.
         cases = sales.cases(DEFAULT_SEED, 8)

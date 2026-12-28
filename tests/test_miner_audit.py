@@ -93,7 +93,7 @@ def test_blind_host_rejects_invalid_exports_even_under_a_recomputed_file_pin(tmp
 
 
 @pytest.mark.parametrize("fault", ["reviewer", "scope", "inventory", "duplicate", "missing", "unsafe",
-                                   "unanimous_pass", "provider"])
+                                   "unanimous_pass", "provider", "free_provider"])
 def test_invalid_audit_cannot_authorize_a_win(contest, fault):
     x = contest
     state = screen_round(x, "signed", ["quality"])
@@ -112,8 +112,9 @@ def test_invalid_audit_cannot_authorize_a_win(contest, fault):
         elif fault == "unanimous_pass":
             for row in rows:
                 row["rating"] = rating("pass")
-        elif fault == "provider":
-            rows[0]["calls"].append(dict(provider="audit", request_id="paid", cost_micros=1))
+        elif fault in ("provider", "free_provider"):
+            rows[0]["calls"].append(dict(provider="audit", request_id="unapproved",
+                                         cost_micros=int(fault == "provider"), receipt=canonical("audit call")))
 
     options = {fault: canonical("unrelated")} if fault in ("scope", "inventory") else {}
     if fault == "reviewer":

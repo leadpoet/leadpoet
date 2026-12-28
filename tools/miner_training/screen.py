@@ -31,6 +31,12 @@ def canonical(obj):
                                      allow_nan=False).encode()).hexdigest()
 
 
+def build_digest():
+    """Bind the package's Python sources for both the miner and controller."""
+    root = Path(__file__).parent
+    return canonical({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")})
+
+
 def commitment(protocol, hotkey, adapter, recipe, salt):
     require(isinstance(hotkey, str) and re.fullmatch("[A-Za-z0-9]{1,64}", hotkey), "bad hotkey")
     return canonical(["sn71-glimmer-v1", BASE, digest(protocol), hotkey,

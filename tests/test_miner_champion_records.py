@@ -1,5 +1,6 @@
 """Synthetic signed confirmation archives. No model, network or payment calls."""
 
+from base64 import b64encode
 from hashlib import sha256
 from itertools import product
 import json
@@ -209,16 +210,33 @@ def return_audit(folder, queue, *, signer=AUDITOR, edit=None, **changes):
     return _signed(folder / "audit.json", signer, receipts.AUDIT_HASH, **{**body, **changes})
 
 
+def _shared_call(call):
+    data = json.dumps(call, sort_keys=True).encode()
+    return dict(call, receipt=sha256(data).hexdigest())
+
+
+def _shared_items(folder, items, service):
+    lines = []
+    for item in items:
+        row = {k: item[k] for k in ("provider", "request_id", "cost_micros")}
+        raw = json.dumps(row, sort_keys=True).encode()
+        row.update(started=service["started"], finished=service["finished"], original=b64encode(raw).decode())
+        lines.append(json.dumps(row) + "\n")
+    return original(folder, "".join(lines).encode()) if lines else None
+
+
 def blind_evidence(folder, head, reviews, *, overhead=0, votes=None, resolutions=None, calls=None):
     votes = votes or {k: reviews for k in _READERS}
-    decisions = b"".join((json.dumps(dict(packet=key, **row)) + "\n").encode()
+    decisions = b"".join((json.dumps(dict(packet=key, rating=row["rating"],
+                                         calls=[_shared_call(c) for c in row["calls"]])) + "\n").encode()
                          for key, row in (resolutions or {}).items())
     docs = dict(resolutions=original(folder, decisions), other_overhead_micros=overhead)
     for name, reader in _READERS.items():
         if votes[name] is None:
             docs[name] = None
             continue
-        lines = [json.dumps(dict(packet=packet, rating=rating(mark), calls=(calls or {}).get(name, [])))
+        lines = [json.dumps(dict(packet=packet, rating=rating(mark),
+                                 calls=[_shared_call(c) for c in (calls or {}).get(name, [])]))
                  for packet, mark in votes[name].items()]
         archive = original(folder, ("\n".join(lines) + "\n").encode())
         body = sponsor.unsigned(dict(head=head, archive=archive), receipts.READER_HASH)
@@ -377,11 +395,11 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
         return
     _signed(folder / "grades.json", reviewer, receipts.GRADES_HASH, head=head, grades=canonical(grades),
             evidence=blind_evidence(folder, head, reviews, overhead=overhead))
-    settle(folder, recorder, billing, charges, launch=launch)
+    settle(folder, recorder, billing, charges, launch=launch, overhead=overhead)
 
 
 def settle(folder, recorder, billing, charges, *, launch=None, probe=None, invoice=None, teardown=None,
-           cancelled=False):
+           cancelled=False, overhead=0, reads=0, disputes=0, calls=()):
     reserve = read(folder / "reservation.json")
     key = reserve[receipts.RESERVE_HASH]
     teardown = original(folder, teardown or (key + "teardown").encode())
@@ -397,19 +415,33 @@ def settle(folder, recorder, billing, charges, *, launch=None, probe=None, invoi
         reservation=key, payer_id=reserve["payer_id"], deposit=reserve["deposit"],
         refunded_micros=refunded, transfer=transfer), receipts.REFUND_HASH), hash_field=receipts.REFUND_HASH)
     refund_ref = original(folder, json.dumps(refund, sort_keys=True).encode())
+    invoice_ref = original(folder, invoice or (key + "invoice").encode())
+    if reserve["workload"] == "action_probe":
+        reconciliation = original(folder, (key + "probe reconciliation").encode())
+    else:
+        statement = original(folder, (key + "balance").encode())
+        service = None if launch is None else dict(started=launch.get("registered", launch["issued"]),
+                                                    finished=int(receipts.time.time()))
+        fixed = overhead - reads - disputes
+        fees = [_shared_call(dict(provider="lease", request_id=key, cost_micros=fixed))] if fixed else []
+        record = dict(reservation=key, invoice=invoice_ref, payer_id=reserve["payer_id"], deposit=reserve["deposit"],
+                      service=service, jobs_micros=sum(charges.values()) - overhead, reads_micros=reads,
+                      disputes_micros=disputes, fixed=fees, statement=statement, overruns=[],
+                      items=_shared_items(folder, [*fees, *calls], service))
+        reconciliation = original(folder, json.dumps(record).encode())
     _signed(folder / "invoice.json", billing, receipts.BILL_HASH, reservation=key,
-            invoice=original(folder, invoice or (key + "invoice").encode()), billed_micros=sum(charges.values()),
+            invoice=invoice_ref, billed_micros=sum(charges.values()),
             refunded_micros=refunded, charges=charges, refund=refund_ref,
-            reconciliation=original(folder, (key + "balance").encode()))
+            reconciliation=reconciliation)
 
 
-def abort(folder, state, recorder, billing, *, jobs=(), overhead=0, launch=None, **scope):
+def abort(folder, state, recorder, billing, *, jobs=(), overhead=0, launch=None, reads=0, disputes=0, calls=(), **scope):
     reserve = read(folder / "reservation.json")
     launch = launch or fixture_launch(state)
     items = list(jobs)
     if overhead:
         items.append(dict(kind="overhead", cost_micros=overhead,
-                          evidence=original(folder, (reserve[receipts.RESERVE_HASH] + "idle bill").encode())))
+                          evidence=original(folder, (reserve[receipts.RESERVE_HASH] + "balance").encode())))
     lines, charges = [], {}
     for item in items:
         line = (json.dumps(item, separators=(",", ":")) + "\n").encode()
@@ -425,7 +457,8 @@ def abort(folder, state, recorder, billing, *, jobs=(), overhead=0, launch=None,
             started=launch["registered"], finished=int(receipts.time.time()), archive=sha256(raw).hexdigest(),
             partial={p.name: sha256(p.read_bytes()).hexdigest() for p in folder.glob("run-*.jsonl")
                      if not p.with_suffix(".json").exists()})
-    settle(folder, recorder, billing, charges, launch=launch, cancelled=True)
+    settle(folder, recorder, billing, charges, launch=launch, cancelled=True,
+           overhead=overhead, reads=reads, disputes=disputes, calls=calls)
 
 
 @pytest.fixture
@@ -579,6 +612,145 @@ def test_injected_control_matching_an_observed_draft_is_read_once_and_scored(sam
         assert run["rows"][key]["candidate"]["result"] == "pass"
         assert run["rows"][key]["base"]["result"] == "miss"
     assert _confirm(state, passes)["signals"] == ["quality"]
+
+
+@pytest.mark.parametrize("path", ["complete", "stopped", "unstarted"])
+def test_workflow_billing_evidence_cannot_be_an_unrelated_blob(sample, path):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = None if path == "unstarted" else fixture_launch(state)
+    if path == "complete":
+        archive(folder, state, recorder, billing, reviewer, launch=launch, overhead=7)
+    elif launch:
+        abort(folder, state, recorder, billing, overhead=7, launch=launch)
+    else:
+        settle(folder, recorder, billing, {})
+    # Valid signature and refund. The underlying record describes no such expense.
+    blob = original(folder, json.dumps(dict(payer_id=canonical("other"), billed_micros=0)).encode())
+    _resign(folder / "invoice.json", billing, receipts.BILL_HASH, reconciliation=blob)
+    with pytest.raises(ValueError, match="reservation"):
+        if path == "complete":
+            receipts.reconstruct(state, folder, trust)
+        else:
+            receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                        registered_launch=canonical(launch) if launch else None,
+                                        cancelled=True, state=state)
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("payer_id", "wrong reconciliation"), ("reservation", "wrong reconciliation"),
+    ("invoice", "wrong reconciliation"), ("deposit", "wrong reconciliation"),
+    ("started", "paid service window"), ("finished", "paid service window"),
+    ("expired", "paid service window"), ("amount", "expense categories"),
+    ("read", "expense categories"), ("dispute", "expense categories"),
+    ("job", "expense categories"), ("reuse", "reused evidence"),
+    ("duplicate", "reused evidence"), ("receipt", "reused evidence"),
+    ("missing", "torn or oversized exchange"), ("billing", "missing or changed original"),
+])
+def test_signed_reconciliation_record_matches_custody(sample, fault, reason):
+    folder, state, recorder, billing, reviewer, trust = sample
+    launch = fixture_launch(state)
+    archive(folder, state, recorder, billing, reviewer, launch=launch, overhead=7)
+    invoice = folder / "invoice.json"
+    record = read(folder / "evidence" / read(invoice)["reconciliation"])
+    fee, = record["fixed"]
+    if fault in ("payer_id", "reservation", "invoice", "deposit"):
+        record[fault] = canonical("different")
+    elif fault in ("started", "finished"):
+        record["service"][fault] += 1 if fault == "started" else -1
+    elif fault == "expired":
+        record["service"]["finished"] = read(folder / "reservation.json")["expires"] + 1
+        receipts.time.now = record["service"]["finished"] + 10
+    elif fault == "reuse":
+        job = next(captured_jobs(folder))["events"][0]
+        fee.update(provider=job["provider"], request_id=job["request_id"])
+    elif fault == "duplicate":
+        fee["cost_micros"] = 4
+        record["fixed"].append(dict(fee, cost_micros=3))
+    elif fault == "receipt":
+        payload = {k: v for k, v in fee.items() if k != "receipt"}
+        record["statement"] = original(folder, json.dumps(payload, sort_keys=True).encode())
+    elif fault in ("missing", "billing"):
+        ref = record["items"] if fault == "missing" else record["statement"]
+        (folder / "evidence" / ref).write_bytes(b"different original")
+    else:
+        fee["cost_micros"] -= 1
+        if fault != "amount":
+            # The total invoice and refund still balance.
+            record[fault + "s_micros"] += 1
+    if fault in ("reuse", "duplicate"):
+        fees = [_shared_call({k: v for k, v in row.items() if k != "receipt"}) for row in record["fixed"]]
+        record.update(fixed=fees, items=_shared_items(folder, fees, record["service"]))
+    ref = original(folder, json.dumps(record).encode())
+    _resign(invoice, billing, receipts.BILL_HASH, reconciliation=ref)
+    with pytest.raises(ValueError, match=reason):
+        receipts.reconstruct(state, folder, trust)
+
+
+def test_stopped_reconciliation_record_preserves_original_and_single_use_fees(sample):
+    folder, state, recorder, billing, _, trust = sample
+    launch = fixture_launch(state)
+    abort(folder, state, recorder, billing, overhead=7, launch=launch)
+    invoice = folder / "invoice.json"
+    record = read(folder / "evidence" / read(invoice)["reconciliation"])
+
+    def close():
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                           registered_launch=canonical(launch), cancelled=True, state=state)
+
+    _, refs = close()
+    fee, = record["fixed"]
+    assert {fee["receipt"], record["statement"],
+            funding.invocation_id(fee["provider"], fee["request_id"])} <= set(refs.values())
+    record["statement"] = original(folder, b"unrelated billing attachment")
+    _resign(invoice, billing, receipts.BILL_HASH, reconciliation=original(folder, json.dumps(record).encode()))
+    with pytest.raises(ValueError, match="changed shared expense evidence"):
+        close()
+
+
+@pytest.mark.parametrize("change", ["provider", "request_id", "receipt"])
+def test_reconciliation_cannot_substitute_a_fixed_service(sample, change):
+    folder, state, recorder, billing, reviewer, trust = sample
+    archive(folder, state, recorder, billing, reviewer, overhead=7)
+    invoice = folder / "invoice.json"
+    report = read(folder / "evidence" / read(invoice)["reconciliation"])
+    item, = report["fixed"]
+    item[change] = original(folder, b"a different item") if change == "receipt" else "other"
+    _resign(invoice, billing, receipts.BILL_HASH, reconciliation=original(folder, json.dumps(report).encode()))
+    with pytest.raises(ValueError, match="expense item"):
+        receipts.reconstruct(state, folder, trust)
+
+
+@pytest.mark.parametrize("limit", ["tokens", "wall_ms"])
+def test_cancel_cannot_hide_a_partial_workflow_overrun(sample, limit):
+    folder, state, recorder, billing, _, trust = sample
+    launch = fixture_launch(state)
+    receipts.time.now = launch["registered"] + 2
+    attempt = canonical("interrupted")
+    first = launch["registered"] * 1000
+    job = dict(kind="job", repeat=0, case=next(iter(state["plan"]["cases"])),
+               arm="base", model=BASE, attempt=attempt, events=[
+                   dict(kind="model_invocation", provider="example", request_id=str(i), route="chat",
+                        tokens=63 if limit == "tokens" else 60, input_tokens=11, cost_micros=1, failure="timeout")
+                   for i in (1, 2)])
+    if limit == "wall_ms":
+        row = {key: job[key] for key in ("case", "arm", "attempt", "model")}
+        trace = dict(events=job["events"], started_ms=first, finished_ms=first + 126)
+        row["raw"] = json.dumps(dict(trace=trace))
+        (folder / "run-0.jsonl").write_text(json.dumps(row) + "\n")
+    abort(folder, state, recorder, billing, launch=launch, jobs=[job])
+
+    def close():
+        return receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                           registered_launch=canonical(launch), cancelled=True, state=state)
+
+    with pytest.raises(ValueError, match="overrun"):
+        close()
+    # Preserve the actual independent resolution. A cancellation never produces a score.
+    invoice = folder / "invoice.json"
+    report = read(folder / "evidence" / read(invoice)["reconciliation"])
+    report["overruns"] = [attempt]
+    _resign(invoice, billing, receipts.BILL_HASH, reconciliation=original(folder, json.dumps(report).encode()))
+    assert close()[0]["billed_micros"] == 2
 
 
 def test_reject_signed_inconsistent_invoice(sample):
@@ -978,7 +1150,9 @@ def _early_failure(folder, cases, fault, sealed, expiry):
     (None, None), ("wrong scope", "wrong interrupted review"),
     ("packet", "unexpected reader packet"), ("undisputed", "extraneous resolution"),
     ("request", "repeated invocation"), ("over limit", "rating budget"),
-    ("bill", "unreconciled review charges"),
+    ("bill", "unreconciled review charges"), ("swap receipt", "unmatched expense item"),
+    ("late fee", "expense item outside service"), ("dropped fee", "missing expense items"),
+    ("cloned fee", "unmatched expense item"), ("false time", "amount"),
     ("chat", None), ("auto", None), ("no second", None), ("duplicate", "unfinished"),
     ("unknown", "unfinished"), ("sealed", "unfinished"), ("spurious", "extraneous resolution"),
     ("late", "invalid abort window"), ("late job", "invalid aborted work time"),
@@ -1019,7 +1193,28 @@ def test_stop_during_paid_blind_reviews(sample, fault, reason):
     ref = original(folder, json.dumps(report).encode())
     # An unsealed run contributes to the original packet inventory too.
     (folder / "run-1.json").rename(folder / "unsealed")
-    abort(folder, state, recorder, billing, jobs=captured_jobs(folder), overhead=shared, launch=launch, reviews=ref)
+    abort(folder, state, recorder, billing, jobs=captured_jobs(folder), overhead=shared, launch=launch, reviews=ref,
+          reads=2 if early else 4, disputes=0 if early else 3,
+          calls=calls["reader-a"] if early else [*calls["reader-a"], *calls["reader-b"], attempt])
+    if fault in ("swap receipt", "late fee", "dropped fee", "cloned fee", "false time"):
+        invoice = folder / "invoice.json"
+        record = read(folder / "evidence" / read(invoice)["reconciliation"])
+        items = (folder / "evidence" / record["items"]).read_bytes().splitlines(keepends=True)
+        last = json.loads(items[-1])
+        assert last["request_id"] == "disputed"
+        if fault == "swap receipt":
+            last["original"] = json.loads(items[1])["original"]
+        elif fault == "late fee":
+            last["finished"] += 1
+        elif fault == "false time":
+            last["started"] = True
+        items[-1] = (json.dumps(last) + "\n").encode()
+        if fault == "dropped fee":
+            items.pop()
+        if fault == "cloned fee":
+            items.append(items[-1])
+        record["items"] = original(folder, b"".join(items))
+        _resign(invoice, billing, receipts.BILL_HASH, reconciliation=original(folder, json.dumps(record).encode()))
     receipts.time.now = read(folder / "reservation.json")["expires"] + 1
 
     def reconcile():
@@ -1890,7 +2085,7 @@ def test_reader_and_dispute_costs_are_covered_exactly_once(sample):
     for field in ("read_micros", "dispute_micros"):
         with pytest.raises(ValueError, match="rating budget"):
             verify(set(), 16, {**_REVIEW_BUDGET, field: 4})
-    assert len(seen) == 3
+    assert len(seen) == 6  # The invocation IDs and distinct original receipts.
     with pytest.raises(ValueError, match="repeated invocation"):
         verify(seen, 16)
     for wrong in (11, 15, 17):
@@ -1909,7 +2104,7 @@ def test_full_panel_disputes_can_exceed_the_small_evidence_envelope(sample):
     evidence = blind_evidence(folder, head, {}, votes=votes, resolutions=decisions)
     report = dict(head=head, evidence=evidence)
     assert receipts._verify_readers(folder / "evidence", report, state["baseline"]["readers"], trust,
-                                    dict.fromkeys(keys), votes["reader-b"], set(), 0, _REVIEW_BUDGET)
+                                    dict.fromkeys(keys), votes["reader-b"], set(), 0, _REVIEW_BUDGET).calibrated
     proof = folder / "evidence" / evidence
     assert proof.stat().st_size < 16 * 1024
     assert (folder / "evidence" / read(proof)["resolutions"]).stat().st_size > 16 * 1024 * 1024

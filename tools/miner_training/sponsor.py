@@ -2,15 +2,13 @@
 
 import itertools
 import re
-from pathlib import Path
-import hashlib
 
 from lab_arena.contracts import document_hash
 from lab_arena.signing import verify_document_signature
 
 from . import custody
 from .sales import grade
-from .screen import BASE, LANES, canonical, digest, fields, require, validate_plan
+from .screen import BASE, LANES, build_digest, canonical, digest, fields, require, validate_plan
 
 RULES = "sn71.glimmer.gpu-shadow.v2"
 ARMS = ("base", "parent", "candidate")
@@ -42,12 +40,6 @@ def arm_order(index, repeat):
     require(type(repeat) is int and repeat in REPEATS, "bad pass")
     order = _ORDERS[index % len(_ORDERS)]
     return order[::-1] if repeat else order
-
-
-def build_digest():
-    """Bind Python sources as well as the independently measured container."""
-    root = Path(__file__).parent
-    return canonical({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")})
 
 
 def reservation(protocol, sealed, credit, prepaid_micros):

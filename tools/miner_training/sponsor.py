@@ -42,6 +42,28 @@ def arm_order(index, repeat):
     return order[::-1] if repeat else order
 
 
+def workflow_schedule(cases, repeat):
+    """Balance model positions within each route and permission group."""
+    # Preserve digest order. Number the six groups by their first occurrence
+    # to avoid privileging a fixed route or permission. Each pair uses an
+    # order and its reverse so all three arms get the same total slot index.
+    phases = {}
+    counts = {}
+    for key in sorted(cases):
+        case = cases[key]
+        group = case["lane"], case["permitted"]
+        phase = phases.setdefault(group, len(phases))
+        index = counts.get(group, 0)
+        counts[group] = index + 1
+        pair, second = divmod(index, 2)
+        # The first three permutations have different middle arms. Rotate
+        # those middles, with half the groups starting in reverse order.
+        order = arm_order((phase + pair) % len(ARMS), repeat)
+        if bool(second) != (phase >= len(ARMS)):
+            order = order[::-1]
+        yield key, order
+
+
 def reservation(protocol, sealed, credit, prepaid_micros):
     require(type(prepaid_micros) is int and 0 < prepaid_micros < 2**63, "need prepaid balance")
     return canonical([RULES, digest(protocol), digest(sealed["commitment"]), digest(credit), prepaid_micros])

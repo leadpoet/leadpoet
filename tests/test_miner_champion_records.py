@@ -1297,7 +1297,8 @@ def test_cancel_rejects_refund_to_another_payer_and_future_abort(sample):
     ("request", "wrong raw exchange"), ("permission", "wrong raw exchange"),
     ("contrast", "wrong raw exchange"), ("draft_key", "wrong raw exchange"),
     ("lane", "wrong raw exchange"), ("tokens", "raw metering mismatch"),
-    ("grade", "conflicting blind grades"), ("response", "unverified blind grades"),
+    ("grade", "conflicting blind grades"), ("false_pass", "missing required draft fact"),
+    ("response", "unverified blind grades"),
     ("chat_substitution", "Chat answer substitution"),
     ("input", "wrong model input"), ("leak", "wrong model input"),
     ("output", "wrong final response"), ("trace", "missing original trace"),
@@ -1307,10 +1308,12 @@ def test_reject_mismatch_even_with_signed_capture_and_invoice(sample, changed, r
     archive(folder, state, recorder, billing, reviewer)
     path = folder / "run-0.jsonl"
     lines = path.read_bytes().splitlines(keepends=True)
-    # Choose a known valid draft, independent of the sorted descriptor hashes.
-    index = next(i for i, line in enumerate(lines) if json.loads(json.loads(line)["raw"])["request"]["lane"] == "chat")
+    # A missing fact fails before grade agreement. Exercise both directions
+    # independently of which Chat record sorts first.
+    initial = "miss" if changed == "false_pass" else "pass"
+    index, row = next((i, r) for i, r in enumerate(map(json.loads, lines))
+                      if r["result"] == initial and state["plan"]["cases"][r["case"]]["lane"] == "chat")
     old = sha256(lines[index]).hexdigest()
-    row = json.loads(lines[index])
     exchange = json.loads(row["raw"])
     if changed == "request":
         exchange["request"]["inputs"]["index"] += 1
@@ -1327,8 +1330,8 @@ def test_reject_mismatch_even_with_signed_capture_and_invoice(sample, changed, r
         exchange["request"]["expected_decision"] = {"action": "hold", "target": None}
     elif changed == "tokens":
         row["tokens"] -= 5
-    elif changed == "grade":
-        row["result"] = "miss" if row["result"] == "pass" else "pass"
+    elif changed in ("grade", "false_pass"):
+        row["result"] = "miss" if initial == "pass" else "pass"
     elif changed == "input":
         exchange["trace"]["model_input"]["index"] += 1
     elif changed == "leak":

@@ -193,6 +193,29 @@ def provider_price_limits(price):
     }
 
 
+def _verified_opus_endpoint(body, selected, model):
+    """Require the served endpoint. The requested route is not proof of service."""
+    # The caller checks revision and unique selection. Per-attempt details are
+    # optional. The signed attempt count and selected endpoint tag are mandatory.
+    route = "google-vertex/global"
+    metadata = body["openrouter_metadata"]
+    if (body.get("provider") != "Google" or selected.get("provider") != "Google"
+            or selected.get("tag") != route
+            or type(metadata.get("attempt")) is not int or metadata["attempt"] != 1
+            or any(not isinstance(r, dict) or type(r.get("selected")) is not bool
+                   for r in metadata["endpoints"]["available"])):
+        return False
+    if "attempts" not in metadata:
+        return True
+    attempts = metadata["attempts"]
+    if not isinstance(attempts, list) or len(attempts) != 1 or not isinstance(attempts[0], dict):
+        return False
+    attempt = attempts[0]
+    return (attempt.get("provider") == "Google" and attempt.get("status") == 200
+            and attempt.get("model") in (model, selected["model"])
+            and ("tag" not in attempt or attempt["tag"] == route))
+
+
 def _direct_license_route(model, tag):
     return (
         (model in DIRECT_LICENSE_HOSTED_STUDENTS or model in CORRECTION_TEACHERS)
@@ -604,6 +627,17 @@ class CollectionBroker:
     def _call(
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None, with_cost=False
     ):
+        from lab_arena import collection_sales_studies as studies
+
+        batch = self.job.get("batch_id")
+        original_opus = isinstance(batch, str) and batch in studies.OPUS_RETENTION_BATCHES
+        if original_opus:
+            name = studies.OPUS_RETENTION_BATCHES[batch]
+            if (not studies.approved_opus_batch(batch, model)
+                    or model != self.job.get("model") or self.routes.get(model) != "google-vertex/global"
+                    or provider != "openrouter" or url != "https://openrouter.ai/api/v1/chat/completions"
+                    or request_id not in {f"eval-{i}" for i in range(len(studies.opus_caps(name)))}):
+                raise CollectionCallError("unregistered original-panel call")
         pair = correction_pair(self.routes) if provider == "openrouter" else None
         if pair:
             if model not in pair or self.job["model"] != model:
@@ -821,7 +855,11 @@ class CollectionBroker:
                 or body.get("provider") not in (None, selected[0]["provider"])
             )
             if (request_id.startswith("eval-") or pair) and not identity_mismatch:
-                identity_mismatch = selected[0].get("tag", self.routes[model]) != self.routes[model]
+                if original_opus:
+                    identity_mismatch = (response.internal_provenance is not None
+                                         or not _verified_opus_endpoint(body, selected[0], model))
+                else:
+                    identity_mismatch = selected[0].get("tag", self.routes[model]) != self.routes[model]
             if url == "https://openrouter.ai/api/alpha/decisions" and scoped is not None:
                 from lead_order_vault import icp_fit
                 # Decisions returns a dated model plus provider in the signed original.

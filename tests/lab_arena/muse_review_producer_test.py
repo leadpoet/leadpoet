@@ -48,6 +48,14 @@ def test_role_boundary_and_lost_confirmation(controller, monkeypatch):
             p.sql(active, (PIN, permit["reviewer_key_hash"])) == "proving"
             and p.sql(active, ("e" * 64, permit["reviewer_key_hash"])) == "ordinary"
         )
+        with closing(p.driver.connect(**p.dsn)) as admin, admin.cursor() as ctl:
+            admin.autocommit = True
+            ctl.execute("grant select(original) on public.muse_signed_entries to arena_muse_reviewer")
+            assert p.sql(active, (PIN, permit["reviewer_key_hash"])) == "ordinary"
+            ctl.execute("revoke select(original) on public.muse_signed_entries from arena_muse_reviewer")
+            ctl.execute("grant execute on function " + FRAME + " to arena_muse_reviewer with grant option")
+            assert p.sql(active, (PIN, permit["reviewer_key_hash"])) == "ordinary"
+            ctl.execute("revoke grant option for execute on function " + FRAME + " from arena_muse_reviewer")
         c.execute("select pg_try_advisory_lock(71591360, 205)")
         assert p.sql(active, (PIN, permit["reviewer_key_hash"])) == "pricing"
         with pytest.raises(p.driver.Error):

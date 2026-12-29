@@ -418,3 +418,30 @@ def test_wrong_login_key_and_cold_connection_cannot_prearm(setup, reviewer):
     cold._query = lambda *_: False
     with pytest.raises(ValueError, match="lost reviewer lease"):
         cold.arm(EPOCH)
+
+
+def test_unresolved_transition_stops_even_if_next_epoch_would_pass(setup, reviewer, monkeypatch):
+    db, evidence, _ = setup({}, {})
+    (rule,) = muse.REVIEWED_RESULTS
+    evidence.missed = True
+    now = [EPOCH]
+    evidence.reads = NS(accepted_weight_epoch_scope=lambda: dict(epoch=now[0]))
+    monkeypatch.setattr(producer.time, "sleep", lambda s: pytest.fail("unresolved event must stop"))
+    active = set()
+    db.arm = lambda q: active.add(q)
+    db.release = active.discard
+    with pytest.raises(ValueError, match="managed"):
+        producer.supervise(db, evidence, rule, SIGNER.public_key_der, reviewer, serve=True)
+    assert not db.posted and not active
+
+
+def test_crash_stays_blocked_until_independent_reconciliation(tmp_path, setup, reviewer):
+    db, ev, run = setup({}, {})
+    ev.reads = NS(accepted_weight_epoch_scope=lambda: dict(epoch=EPOCH))
+    (rule,) = muse.REVIEWED_RESULTS
+    with pytest.raises(TimeoutError):
+        with producer.review_record(tmp_path, rule, EPOCH):
+            raise TimeoutError()
+    with pytest.raises(ValueError, match="independent recovery"):
+        producer.supervise(db, ev, rule, SIGNER.public_key_der, reviewer, serve=True, journal=tmp_path)
+    assert (tmp_path / "unresolved.json").exists()

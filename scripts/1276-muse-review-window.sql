@@ -19,11 +19,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
      AND NOT EXISTS(SELECT FROM pg_auth_members WHERE roleid=p.oid OR member=p.oid)
      AND has_function_privilege(p.oid,'public.muse_review_frame_v1(bigint)','EXECUTE')
      AND has_function_privilege(p.oid,'public.muse_review_authorize_v1(jsonb,jsonb,text,bigint)','EXECUTE')
+     AND NOT has_function_privilege(p.oid,'public.muse_review_frame_v1(bigint)','EXECUTE WITH GRANT OPTION')
+     AND NOT has_function_privilege(p.oid,'public.muse_review_authorize_v1(jsonb,jsonb,text,bigint)','EXECUTE WITH GRANT OPTION')
      AND NOT EXISTS(SELECT FROM unnest(ARRAY['public.muse_epoch_authorizations','public.muse_reigns',
                 'public.muse_signed_entries','public.muse_round_authority','public.lab_arena_accepted_weight_states',
                 'public.collection_epoch_capacity']) t
-              WHERE has_table_privilege(p.oid,t,'INSERT,UPDATE,DELETE,TRUNCATE')
-                  OR has_any_column_privilege(p.oid,t,'INSERT,UPDATE'))
+              WHERE has_table_privilege(p.oid,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                  OR has_any_column_privilege(p.oid,t,'SELECT,INSERT,UPDATE,REFERENCES'))
      -- A login grant is not a heartbeat. A live independent connection must
      -- have explicitly armed this epoch. Disconnect releases its session lock.
      AND EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity b ON b.pid=l.pid

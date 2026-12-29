@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import closing
+from contextlib import closing, contextmanager
 from fractions import Fraction
 import json
 import os
@@ -411,7 +411,31 @@ class Database:
         )
 
 
-def supervise(db, evidence, rule, gateway_der, key, *, serve=False):
+@contextmanager
+def review_record(root, rule, q):
+    """Retain an incomplete review across crashes and supervisor restarts."""
+    if root is None:
+        yield
+        return
+    path = root / "unresolved.json"
+    with path.open("x") as f:
+        json.dump(dict(release=rule["release_sha256"], epoch=q), f)
+        f.flush()
+        os.fsync(f.fileno())
+    directory = os.open(root, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+        yield
+        # Link before unlink. Never overwrite a prior record or clear an
+        # uncertain result. A second process cannot reuse the same epoch.
+        os.link(path, root / f"review-{q}.json")
+        path.unlink()
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def supervise(db, evidence, rule, gateway_der, key, *, serve=False, journal=None):
     """One process per finite reviewed term. No scheduler, claims or catch-up."""
     require(
         key.public_key_der == muse.REVIEWER_PUBLIC_KEY_DER
@@ -421,6 +445,8 @@ def supervise(db, evidence, rule, gateway_der, key, *, serve=False):
     require(signing.public_key_hash(gateway_der) == FINNEY_SN71_SIGNING_KEY_HASH, "wrong gateway")
     first, end = rule["first_epoch"], rule["end_epoch"]
     require(2 <= first < end <= first + muse.TERM_EPOCHS, "invalid term")
+    if journal is not None:
+        require(not (journal / "unresolved.json").exists(), "independent recovery required")
     last = first - 1
     while True:
         scope = evidence.reads.accepted_weight_epoch_scope()
@@ -435,13 +461,16 @@ def supervise(db, evidence, rule, gateway_der, key, *, serve=False):
             db.arm(q)
             last = q
             try:
-                result = review_once(db, q, evidence, gateway_der, key)
-            except Exception as exc:
-                # No replacement on an unknown outcome. The next pass reads
-                # the original immutable ledger and never backfills q.
-                if not serve:
-                    raise
-                result = "withheld-" + type(exc).__name__
+                if journal is not None and (journal / f"review-{q}.json").exists():
+                    result = "already_reviewed"
+                else:
+                    with review_record(journal, rule, q):
+                        result = review_once(db, q, evidence, gateway_der, key)
+            except Exception:
+                # No handoff into another epoch on unreconciled history.
+                if serve and q + 1 < end:
+                    db.release(q + 1)
+                raise
             finally:
                 db.release(q)
             print(json.dumps({"epoch": q, "status": result}), flush=True)
@@ -456,6 +485,16 @@ def run(ca, key_arn, round_id=None, *, serve=False):
     require(muse.REVIEWED_RESULTS and muse.REVIEWER_PUBLIC_KEY_DER, "no independent release")
     (rule,) = [r for r in muse.REVIEWED_RESULTS if r["result"]["round_id"] == round_id]
     require(key_arn.startswith("arn:aws:kms:") and ":key/" in key_arn, "dedicated KMS key required")
+    import pwd
+
+    journal = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".sn71-review"
+    journal.mkdir(mode=0o700, exist_ok=True)
+    require(
+        journal.resolve() == journal
+        and journal.stat().st_uid == os.geteuid()
+        and not journal.stat().st_mode & 0o077,
+        "unsafe reviewer journal",
+    )
     cfg = chain.ArenaChainConfig(LIVE, 71, "finney", 8)
     cutover = chain.load_arena_cutover({})
     with urlopen(FINNEY_SN71_API_BASE_URL + "/arena/v1/signing-key", timeout=8) as src:
@@ -477,6 +516,7 @@ def run(ca, key_arn, round_id=None, *, serve=False):
                 der,
                 signing.KmsSigner(key_arn, region_name=key_arn.split(":")[3]),
                 serve=serve,
+                journal=journal,
             )
 
 

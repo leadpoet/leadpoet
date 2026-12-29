@@ -139,6 +139,13 @@ class ArenaPublicApi:
     def signing_key(self) -> Dict[str, Any]:
         return self._get("/arena/v1/signing-key")
 
+    def read(self, *, epoch: int):
+        return self.accepted_weight_state(epoch)
+
+    def read_verified_muse_settlement(self, *, quote_epoch: int):
+        # The signed hash is checked and chain evidence independently rebuilt by the signer.
+        return self._get("/arena/v1/glimmer/settlement/%d" % quote_epoch)
+
     def accepted_weight_state(self, epoch: int) -> Optional[Dict[str, Any]]:
         requested_epoch = int(epoch)
         envelope = contracts.build_signed_request(
@@ -910,7 +917,7 @@ def main(argv=None) -> int:
         signer = build_local_weight_signer(
             keypair=keypair, chain_config=config, signing_key_document=signing_key,
             expected_signing_key_hash=key_hash, cutover=cutover, burn_hotkey=burn_hotkey,
-            archive_endpoint=args.archive_endpoint or None,
+            archive_endpoint=args.archive_endpoint or None, muse_source=public_api,
         )
         snapshot = chain_module.finalized_epoch_snapshot(chain)
         snapshot.settlement_epoch_id(cutover)  # Proves configured genesis and subnet.

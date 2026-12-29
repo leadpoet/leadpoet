@@ -692,6 +692,15 @@ class ArenaChain:
             self._cached_metagraph = (snapshot, now)
             return snapshot
 
+    def metagraph_at(self, block: int) -> MetagraphSnapshot:
+        """Uncached public registry pinned to a finalized valuation block."""
+        digest = self.finalized_block_hash(block)
+        snapshot = self._metagraph_source(self._serialized, self._config.netuid, digest)
+        if (not isinstance(snapshot, MetagraphSnapshot) or snapshot.netuid != self._config.netuid
+                or snapshot.block_hash != digest or snapshot.block_number != block):
+            raise ArenaChainError("wrong historical registration snapshot")
+        return snapshot
+
     def refresh_metagraph(self) -> MetagraphSnapshot:
         return self.metagraph(finalized=True, refresh=True)
 

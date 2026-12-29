@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 import anyio
 from anyio import to_thread
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
@@ -325,6 +325,35 @@ def create_app(service: ArenaService) -> FastAPI:
                       day: Optional[date] = Query(None),
                       hotkey: str = Query("", max_length=128, pattern=r"^[A-Za-z0-9]*$")) -> Any:
         return await no_store_public_call(service.public_history, cursor=cursor, limit=limit, day=day.isoformat() if day else None, hotkey=hotkey)
+
+    @app.get("/arena/v1/glimmer/status")
+    async def glimmer_status() -> JSONResponse:
+        from lab_arena import glimmer_program
+
+        return await no_store_public_call(glimmer_program.live_status, service)
+
+    @app.get("/arena/v1/glimmer/settlement/{quote_epoch}")
+    async def glimmer_settlement(quote_epoch: int = Path(..., ge=0, le=2**63 - 3)) -> JSONResponse:
+        return await no_store_public_call(service.public_muse_settlement, quote_epoch)
+
+    async def glimmer_submission(request: Request, handler: Any) -> JSONResponse:
+        limits = contracts.StrictLimits(max_depth=3, max_list_items=0, max_object_keys=12,
+                                        max_string_bytes=256, max_total_bytes=4096)
+        document = await _read_json(request, limits=limits)
+        return await no_store_public_call(handler, service, document)
+
+    @app.post("/arena/v1/glimmer/receipt")
+    async def glimmer_receipt(request: Request) -> JSONResponse:
+        from lab_arena import glimmer_program
+
+        return await glimmer_submission(request, glimmer_program.recover)
+
+    @app.post("/arena/v1/glimmer/commit")
+    async def glimmer_commit(request: Request) -> JSONResponse:
+        from lab_arena import glimmer_program
+
+        # No file uploads, model calls, storage authorizations or payment references.
+        return await glimmer_submission(request, glimmer_program.commit)
 
     @app.get("/arena/v1/signing-key")
     async def signing_key() -> Any:

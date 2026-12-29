@@ -30,6 +30,7 @@ from leadpoet_canonical.lab_arena_rewards import (
 
 
 ACCEPTED_WEIGHT_STATE_SCHEMA_VERSION = "leadpoet.arena.accepted_weight_state.v1"
+WEIGHT_STATE_V2 = "leadpoet.arena.accepted_weight_state.v2"
 COLLECTION_BASIS_SCHEMA = "leadpoet.collection.fixed_run_quotes.v1"
 WEIGHT_STATE_SIGNATURE_PREFIX = "arena_weight_state_hash:"
 PARTS_PER_BILLION = 1_000_000_000
@@ -42,7 +43,7 @@ _BODY_FIELDS = (
     "burn_hotkey", "issued_at",
 )
 _SLOT_FIELDS = ("slot_eligibility", "weekly_slot_decay")
-_OPTIONAL_BODY_FIELDS = _SLOT_FIELDS + ("tool_market",)
+_OPTIONAL_BODY_FIELDS = _SLOT_FIELDS + ("tool_market", "muse_award")
 TOOL_MARKET_SCHEMA = "leadpoet.tool_market.supplier_allocations.v1"
 _HOTKEY_CHARS = frozenset("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 _TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$")
@@ -202,7 +203,8 @@ def validate_accepted_weight_state(value: Any) -> Dict[str, Any]:
     _require(isinstance(value, Mapping), "accepted weight state must be an object")
     required = set(_BODY_FIELDS) | {"state_hash", "signature"}
     _require(required <= set(value) and not set(value) - required - set(_OPTIONAL_BODY_FIELDS), "accepted weight state fields are invalid")
-    _require(value.get("schema_version") == ACCEPTED_WEIGHT_STATE_SCHEMA_VERSION, "accepted weight state schema is invalid")
+    version = WEIGHT_STATE_V2 if "muse_award" in value else ACCEPTED_WEIGHT_STATE_SCHEMA_VERSION
+    _require(value.get("schema_version") == version, "accepted weight state schema is invalid")
     network = str(value.get("network") or "")
     _require(network and len(network) <= 64, "network is invalid")
     genesis_hash = str(value.get("genesis_hash") or "").lower()
@@ -223,6 +225,7 @@ def validate_accepted_weight_state(value: Any) -> Dict[str, Any]:
             validate_tool_market(value["tool_market"], reward_basis, epoch=epoch, start_block=valid_from,
                                  burn=value["burn_hotkey"])
     else:
+        _require("muse_award" not in value, "Muse requires a collection state")
         _require("tool_market" not in value, "tool market requires a collection reward state")
         reward_basis = validate_reward_basis(value.get("reward_basis"))
         _require(int(reward_basis["effective_reward_epoch"]) <= epoch, "reward basis is not effective for epoch")
@@ -248,6 +251,9 @@ def validate_accepted_weight_state(value: Any) -> Dict[str, Any]:
     signature = value.get("signature")
     _require(isinstance(signature, Mapping) and set(signature) == {"algorithm", "public_key_hash", "signature_b64"}, "accepted weight state signature fields are invalid")
     _require(signature.get("algorithm") == SIGNING_ALGORITHM, "accepted weight state signature algorithm is invalid")
+    if version == WEIGHT_STATE_V2:
+        from leadpoet_canonical.muse_rewards import validate_award
+        validate_award(value["muse_award"], value)
     return dict(value)
 
 
@@ -272,6 +278,23 @@ def verify_accepted_weight_state_signature(value: Any, *, public_key_der: bytes,
     except LabArenaRewardError as exc:
         raise ArenaWeightError("reward basis signature is invalid") from exc
     return str(state["state_hash"])
+
+
+def _quantize(hotkeys: Sequence[str], by_hotkey: Mapping[str, Fraction]) -> List[tuple[int, int]]:
+    registered = []
+    for uid, hotkey in enumerate(hotkeys):
+        if by_hotkey.get(hotkey, Fraction(0)) > 0:
+            registered.append((uid, by_hotkey[hotkey]))
+    _require(registered, "accepted state allocates no weight to finalized UIDs")
+    # Bittensor converts the host's float32 vector, divides by its float max,
+    # then applies Python's round(). Reproduce those operations exactly while
+    # keeping all allocation arithmetic above rational and deterministic.
+    float32 = lambda item: struct.unpack("!f", struct.pack("!f", float(item)))[0]
+    float_weights = [(uid, float32(weight)) for uid, weight in registered]
+    maximum = float(max(weight for _, weight in float_weights))
+    sparse = [(uid, round((float(weight) / maximum) * U16_MAX)) for uid, weight in float_weights]
+    sparse = [(uid, weight) for uid, weight in sparse if weight > 0]
+    return sparse
 
 
 def derive_arena_weights(value: Any, metagraph_hotkeys: Sequence[str]) -> Dict[str, Any]:
@@ -322,19 +345,30 @@ def derive_arena_weights(value: Any, metagraph_hotkeys: Sequence[str]) -> Dict[s
                 unused -= share
     if unused:
         by_hotkey[burn_hotkey] = by_hotkey.get(burn_hotkey, Fraction(0)) + unused
-    registered = []
-    for uid, hotkey in enumerate(hotkeys):
-        if by_hotkey.get(hotkey, Fraction(0)) > 0:
-            registered.append((uid, by_hotkey[hotkey]))
-    _require(registered, "accepted state allocates no weight to finalized UIDs")
-    # Bittensor converts the host's float32 vector, divides by its float max,
-    # then applies Python's round(). Reproduce those operations exactly while
-    # keeping all allocation arithmetic above rational and deterministic.
-    float32 = lambda item: struct.unpack("!f", struct.pack("!f", float(item)))[0]
-    float_weights = [(uid, float32(weight)) for uid, weight in registered]
-    maximum = float(max(weight for _, weight in float_weights))
-    sparse = [(uid, round((float(weight) / maximum) * U16_MAX)) for uid, weight in float_weights]
-    sparse = [(uid, weight) for uid, weight in sparse if weight > 0]
+    sparse = _quantize(hotkeys, by_hotkey)
+    if "muse_award" in state:
+        from leadpoet_canonical.muse_rewards import award_valuation
+        award = state["muse_award"]
+        uid = award["uid"]
+        _require(uid < len(hotkeys) and hotkeys[uid] == award["hotkey"], "Muse UID no longer matches")
+        share = Fraction(award["amount_microusd"], award_valuation(award, state)["emission_microusd"])
+        unused -= share
+        _require(unused > 0, "Muse reserve unavailable")
+        by_hotkey[burn_hotkey] = unused
+        by_hotkey[award["hotkey"]] = share
+        proposed = _quantize(hotkeys, by_hotkey)
+        # A new maximum changes the u16 grid. Compare normalized votes with
+        # the exact ordinary vector, including any existing supplier payments.
+        before, after = dict(sparse), dict(proposed)
+        before_total, after_total = sum(before.values()), sum(after.values())
+        for i, key in enumerate(hotkeys):
+            if key not in by_hotkey:
+                continue
+            _require(i in after, "Muse would round a positive payment to zero")
+            if key not in (burn_hotkey, award["hotkey"]):
+                _require(after[i] * before_total >= before.get(i, 0) * after_total,
+                         "Muse would reduce a protected normalized payment")
+        sparse = proposed
     uids = [uid for uid, _ in sparse]
     weights = [weight for _, weight in sparse]
     return {
@@ -343,5 +377,6 @@ def derive_arena_weights(value: Any, metagraph_hotkeys: Sequence[str]) -> Dict[s
         "weights_hash": compare_weights_hash(int(state["netuid"]), int(state["epoch"]), sparse),
         "champion_share_ppb": int(champion_share * PARTS_PER_BILLION),
         "burned_residual_ppb": int(unused * PARTS_PER_BILLION),
+        **({"muse_share_ppb": int(share * PARTS_PER_BILLION)} if "muse_award" in state else {}),
         **({"collection_share_ppb": int(collection_share * PARTS_PER_BILLION)} if _collection_basis(state) else {}),
     }

@@ -141,8 +141,13 @@ class ChainReadsAdapter:
     def finalized_head(self):
         return self._chain.finalized_head()
 
-    def metagraph(self, finalized: bool = True):
+    def metagraph(self, finalized: bool = True, *, refresh: bool = False):
+        if refresh:
+            return self._chain.metagraph(finalized=finalized, refresh=True)
         return self._chain.metagraph(finalized=finalized)
+
+    def metagraph_at(self, block: int):
+        return self._chain.metagraph_at(block)
 
     def current_settlement_epoch(self) -> int:
         if self._cutover is None:

@@ -1,6 +1,6 @@
 # Miner-trained Glimmer adapters
 
-**Closed to entries. This track has 0% of total SN71 emissions.** A miner supplies a Glimmer adapter and [prepays the comparison](#prepaying-the-full-comparison), including the GPU and independent judging. Validators cover routine CPU, storage and bandwidth. An independent operator runs the comparison. Validators can check signed records and recompute standings on CPU. There is no rental client, public intake, reward hook, deployment or model promotion. See [how a challenger wins](#one-glimmer-champion) and [the shadow runbook](#miner-funded-shadow-run) for the operator workflow and launch gates.
+**Check the live round before registering. Registration alone earns no emissions.** A miner supplies a Glimmer adapter and [prepays the comparison](#prepaying-the-full-comparison), including the GPU and independent judging. Validators cover routine CPU, storage and bandwidth. An independent operator runs the comparison. Validators can check signed records and recompute standings on CPU. The public command accepts only a signed prospective commitment. It does not rent a GPU, authorize payment, upload a model or promote an adapter. See [how a challenger wins](#one-glimmer-champion) and [the shadow runbook](#miner-funded-shadow-run) for the operator workflow and launch gates.
 
 ## Start here
 
@@ -47,9 +47,54 @@ The printed value must match `build_sha256`. The source-only command `python3.11
 
 The digest covers the package's top-level `.py` filenames and contents. It excludes dependencies, the guide and other repository files. A match establishes package equality with the checkout you chose. Verify that checkout against an independently trusted revision before relying on it. The controller also uses this digest to bind its package sources.
 
+### Check a round and register a commitment
+
+`leadpoet glimmer status` stays offline. Use this command to check the current program.
+
+```sh
+leadpoet glimmer status --live
+```
+
+Proceed only if the gateway agrees with the installed release, `mode` is `registration` and `entries_open` is true. Review the round, deadlines, parent, reference digest and terms. A closed status or a mismatch stops registration. Never send keys, private examples, model files or recipe contents to the gateway.
+
+For an approved round, use the exact local reference file, the adapter and the recipe described below. Supply the public miner hotkey and owner coldkey addresses and the miner's UID on Finney 71. Preview verifies the files and prints the proposed consent without opening the wallet.
+
+```sh
+leadpoet glimmer preview adapter_model.safetensors "$REFERENCE" recipe.json \
+  --address "$PUBLIC_SS58" --owner "$OWNER_SS58" --uid "$MINER_UID"
+```
+
+Check the proposed identity, commitment and terms. If you agree, copy the exact `approve_sha256` from that preview to `APPROVAL_SHA`. Run the following once in a private location with a new output directory. Use local wallet and hotkey names. Changing the recipe bytes, adapter fingerprint, round or identity invalidates the approval.
+
+```sh
+leadpoet glimmer commit adapter_model.safetensors "$REFERENCE" recipe.json registration \
+  --address "$PUBLIC_SS58" --owner "$OWNER_SS58" --uid "$MINER_UID" \
+  --wallet "$WALLET" --hotkey "$KEY_NAME" --approve-sha256 "$APPROVAL_SHA"
+```
+
+The client saves `registration/consent.json` before sending only that signed commitment to `gateway.subnet71.com`. It stores the HTTP status and raw reply privately, including a refusal. It reports success after verifying the gateway signature and saving `registration/receipt.json`. If consent exists without a verified receipt, retain the directory and reconcile with the operator before any further submission. Never repeat an uncertain send. Keep the exact original files. Registration precedes the separate technical submission protocol and gives no authority to train, evaluate, spend or claim rewards.
+
+If you lost the acknowledgement, request the original receipt with the same approval digest, even after the cutoff. Use the original signed file and a new private output directory.
+
+```sh
+leadpoet glimmer recover registration/consent.json recovery --approve-sha256 "$APPROVAL_SHA"
+```
+
+Recovery needs no wallet. It checks the signed consent against the installed release and asks the gateway for that exact record only. It cannot create an entry. A missing or invalid receipt leaves registration unconfirmed. Keep the original evidence for the operator. Do not resubmit.
+
+### Prospective residual terms, version 1
+
+This version publishes a closed gate. It does not open an entry window or grant a payout. Only a reviewed release with the exact commitment, deadlines, dataset rights, independently checked serving and timing evidence, provider cap, prepayment and protected assessment is eligible. A separate signed quote and explicit miner approval are required at each stage. If an accepted offer lacks a valid disclosure, stop before drawing private tasks. Preserve all receipts. Never substitute a different adapter, owner or second-place entrant.
+
+One UID, registered hotkey, owner and funding identity per entrant. No validator, burn owner, duplicate or no-op update. An explicit commercial or efficiency improvement must survive the same independent confirmation and all safety checks. Historical demonstration rounds and receipts do not transfer. Independent CPU replay pins the current result, beneficiary, term and evidence. A signed entry or a technical win alone does not establish a paid award.
+
+For at most 140 consecutive quote epochs from the prospectively recorded start, one eligible confirmed winner may receive the remaining miner incentive after all earned and committed collection payments, supplier obligations and recorded reserves. Micro-USD accounting uses the same finalized price observation as the protected quotes. If the signed grant cannot preserve all protected weights after conversion to chain units, withhold that grant. Every quote requires its own independent signature and proof of the previous transition and last mature settlement. The term ends at its exclusive deadline, replacement or loss of eligibility. Skip unresolved epochs with no catch-up. No perpetual stipend, per-entry payment or division of budget between unqualified entrants.
+
+Chain weights can persist after a missed submission. A later ordinary submission is still needed to replace them. A stale vector, changed registration or unreconciled payment must stop further grants and trigger investigation. No one can claw back an already finalized distribution by changing a subsequent vote. Verify the actual Q+2 boundary separately. Returns depend on the final chain consensus and token price. No minimum payout or cost recovery is promised. No champion can become a customer-facing model through this process.
+
 ### Private package and signed receipts
 
-**There is no open round.** Do not buy compute, sign offers, register a wallet or send artifacts for this track. The commands below describe private operator rehearsals using test identities. Run `python -m pytest -q tests/test_miner_participant.py::test_signed_cli_round` from a development checkout for the complete synthetic exchange. It uses ephemeral authorities, fictional traces and a reduced test sample. The [opening gates](#what-must-be-true-before-opening) apply before any real run.
+**The following commands are offline rehearsals.** Do not buy compute, sign offers or send artifacts based on a registration receipt. The commands below describe private operator rehearsals using test identities. Run `python -m pytest -q tests/test_miner_participant.py::test_signed_cli_round` from a development checkout for the complete synthetic exchange. It uses ephemeral authorities, fictional traces and a reduced test sample. The [opening gates](#what-must-be-true-before-opening) apply before any real run.
 
 Before considering discovery, check both stages with the issuer. At the proposed floor, discovery covers 1,152 scored attempts per miner. A finalist would have to fund another 184,320 attempts including both controls, plus all required reviews. That is 160 times the discovery attempt count. Actual prices can differ. Confirmation is voluntary and requires a fresh quote and consent. If the finalist declines, discovery charges still stand, the incumbent remains and no runner-up gets the holdout.
 

@@ -381,6 +381,12 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "lab_arena_advance_review_outage_v1": (("p_round_id", "text"),),
     "lab_arena_record_run_scores": (("p_round_id", "text"), ("p_stage", "smallint"), ("p_scores", "jsonb")),
     "collection_participation_v1": (),
+    "muse_registration_open_v1": (("p_round", "text"), ("p_pin", "text"),
+                                  ("p_opens", "bigint"), ("p_closes", "bigint")),
+    "muse_receipt_v1": (("p_request", "jsonb"),),
+    "muse_freeze_roster_v1": (("p_release", "text"),),
+    "muse_epoch_evidence_v1": (("p_epoch", "bigint"),),
+    "muse_commit_v1": (("p_request", "jsonb"), ("p_block", "bigint"), ("p_hash", "text")),
     "collection_excluded_delivery_v1": (("p_action", "text"), ("p_pin", "text"), ("p_receipt", "text")),
     "collection_participation_work_v1": (),
     "collection_reward_start_v1": (),
@@ -1771,6 +1777,29 @@ class ArenaStore:
         if set(result) != {"eligible"} or type(result["eligible"]) is not bool:
             raise ArenaStoreError("participation response is invalid")
         return result["eligible"]
+
+    def glimmer_freeze_roster(self, release: str) -> Dict[str, Any]:
+        return _require_mapping(self._transport.rpc("muse_freeze_roster_v1", {"p_release": release}),
+                                "glimmer_freeze_roster")
+
+    def glimmer_epoch_evidence(self, epoch: int) -> Dict[str, Any]:
+        return _require_mapping(self._transport.rpc("muse_epoch_evidence_v1", {"p_epoch": epoch}),
+                                "glimmer_epoch_evidence")
+
+    def glimmer_registration_open(self, release: Mapping[str, Any], pin: str) -> bool:
+        return self._transport.rpc("muse_registration_open_v1", {
+            "p_round": release["round_id"], "p_pin": pin,
+            "p_opens": release["opens"], "p_closes": release["closes"],
+        }) is True
+
+    def glimmer_receipt(self, request: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        result = self._transport.rpc("muse_receipt_v1", {"p_request": dict(request)})
+        return None if result is None else _require_mapping(result, "glimmer_receipt")
+
+    def glimmer_commit(self, request: Mapping[str, Any], block: int, block_hash: str) -> Dict[str, Any]:
+        return _require_mapping(self._transport.rpc("muse_commit_v1", {
+            "p_request": dict(request), "p_block": block, "p_hash": block_hash,
+        }), "glimmer_commit")
 
     def collection_reward_start_epoch(self) -> Optional[int]:
         row = _require_mapping(self._transport.rpc("collection_reward_start_v1", {}), "collection_reward_start")

@@ -68,7 +68,7 @@ def claim(body, history):
         model=body["model"], purpose=vault.EVALUATION_PURPOSE, namespace=vault.EVALUATION_NAMESPACE, request=f"eval-{turn}",
         route=body["provider"]["only"][0], limits=body["provider"]["max_price"], tokens=body["max_tokens"],
         wire_bytes=len(ranked.wire_bytes(body)), request_hash=ranked.digest(body),
-        response_schema_sha256="sha256:" + ranked.digest(body["response_format"]),
+        response_schema_sha256="sha256:" + ranked.digest(body.get("response_format")),
         initial_messages_sha256="sha256:" + ranked.digest(body["messages"][:2]), assistant_history=history,
         **vault._evaluation_request_binding(body["messages"], turn))
 
@@ -390,9 +390,9 @@ def opus_example(name):
     schema = dict(type="object", properties={"answer": {"type": "string", "enum": ["A", "B", "C"]}},
                   required=["answer"], additionalProperties=False)
     checks = {"answer": dict(mode="exact", expected=ranked.digest("A"))} if len(caps) > 1 else {}
-    cases = [dict(id=a, wave=1, turns=[dict(user=f"Toy task {i} turn {n}", schema=schema, checks=checks)
+    cases = [dict(id=a, wave=1, turns=[dict(user=f"Toy task {i} turn {n}", schema=None if name == "opus-confirm-1315" else schema, checks=checks)
                                      for n in range(len(caps))]) for i, a in enumerate(ids)]
-    templates = dict(cases=cases, assignments={model: ids}, system="Answer the toy.", suite="fictional")
+    templates = dict(cases=cases, assignments={model: ids}, system=None if name == "opus-confirm-1315" else "Answer the toy.", suite="fictional")
     arm = dict(model=model, revision=ranked.REVISIONS[model], policy=sales.policy(model), input_bytes=6144,
                per_turn_provider_microusd=caps, assignment_digest=ranked.digest(ids),
                reasoning={"effort": "medium", "exclude": False})
@@ -416,7 +416,7 @@ def test_private_opus_wires_checked_on_gateway_without_copying_cases(monkeypatch
     hashes = []
     for case in templates["cases"]:
         turn, = case["turns"]
-        messages = [dict(role="system", content=templates["system"]), dict(role="user", content=turn["user"])]
+        messages = ([] if name == "opus-confirm-1315" else [dict(role="system", content=templates["system"])]) + [dict(role="user", content=turn["user"])]
         hashes.append(ranked.digest(sales._body(arm, messages, turn, 0, study=name)))
     card = studies.OPUS_COMPARISONS[name][0]
     manifest = design["manifest_sha256"] = ranked.digest([card, hashes])

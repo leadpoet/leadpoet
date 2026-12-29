@@ -241,8 +241,9 @@ def prospective_opus_location(wire, raw, signed, identity, job, request_id, cost
                 or request["provider"].get("only") != ["google-vertex/global"]
                 or request["provider"].get("zdr") is not False
                 or request.get("reasoning") != sales.OPUS_MEDIUM or request["max_tokens"] != 8192
-                or set(request) != {"model", "provider", "reasoning", "usage", "max_tokens",
-                                    "messages", "response_format"}
+                or set(request) != ({"model", "provider", "reasoning", "usage", "max_tokens", "messages"}
+                    | (set() if studies.OPUS_RETENTION_BATCHES.get(job["batch_id"]) == sales.CONFIRM
+                       else {"response_format"}))
                 or doc["schema"] != RECEIPT_SCHEMA or not identity["boot_id"]
                 or doc["boot_id"] != identity["boot_id"] or doc["provider"] != "openrouter"
                 or doc["method"] != "POST" or doc["host"] != "openrouter.ai"

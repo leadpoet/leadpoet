@@ -24,10 +24,7 @@ def exchange(monkeypatch):
                job_id="run", miner_hotkey="miner")
     request = dict(model=model, provider=sales.policy(model), reasoning=sales.OPUS_MEDIUM,
                    usage={"include": True}, max_tokens=8192,
-                   messages=[dict(role="system", content="Synthetic instruction."),
-                             dict(role="user", content="Choose A.")],
-                   response_format=dict(type="json_schema", json_schema=dict(
-                       name="sales_workflow", strict=True, schema={"type": "object"})))
+                   messages=[dict(role="user", content="Choose A.")])
     reply = dict(id="gen-test", model=model, provider="Google", usage={"cost": "0.003", "completion_tokens": 15},
                  choices=[dict(finish_reason="stop", message=dict(role="assistant", content="A"))],
                  openrouter_metadata=dict(attempt=1, requested=model, strategy="direct", is_byok=False,
@@ -153,12 +150,19 @@ def test_rejects_forged_signature(exchange):
                                    "opus-escalation-1267-9", "opus-routing-1253-d1p1",
                                    "opus-routing-1253-d1p2", "opus-routing-1253-d2p1"])
 def test_only_separately_registered_comparison_shapes(exchange, monkeypatch, name):
-    _, batch, job, _, _, _, _, locate = exchange
+    _, batch, job, request, _, _, _, locate = exchange
     _, prefix, count = studies.OPUS_COMPARISONS[name]
+    schema_request = dict(request,
+        messages=[dict(role="system", content="Synthetic instruction."), *request["messages"]],
+        response_format=dict(type="json_schema", json_schema=dict(
+            name="sales_workflow", strict=True, schema={"type": "object"})))
+    # The two message formats must not be interchangeable across registrations.
+    assert locate(req=schema_request) is None
     monkeypatch.setitem(studies.STUDIES, name, dict(prefix=prefix, models=[ranked.OPUS_56],
                                                    batches={batch: count}))
     monkeypatch.setitem(studies.OPUS_RETENTION_BATCHES, batch, name)
-    assert locate(assigned=job) == "served_location_unverified"
+    assert locate(assigned=job) is None
+    assert locate(req=schema_request, assigned=job) == "served_location_unverified"
 
 
 def test_retired_1252_keeps_strict_tag_requirement(exchange, monkeypatch):

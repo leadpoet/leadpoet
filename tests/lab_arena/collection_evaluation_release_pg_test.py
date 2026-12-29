@@ -7775,6 +7775,7 @@ def _check_opus_decision_opening(p, claim_eval, settle_eval, *, first_only=False
     if withdraw_failed:
         assert first_only
         _check_opus_failed_withdrawal(p, batch, model, route, cap, claim, migrate, choose, receipts[0], row["scopes"])
+        _check_opus_confirm_disabled(p, migrate, choose, claim_eval)
         return
     for slot in range(1 if first_only else 2):
         job = claim()
@@ -7893,6 +7894,39 @@ def _check_opus_failed_withdrawal(p, batch, model, route, cap, claim, migrate, c
     assert snapshot() == after
     migrate(withdrawal)
     assert snapshot() == after
+
+
+def _check_opus_confirm_disabled(p, migrate, choose, claim_eval):
+    """Register the real 1315 projection after the 1252 withdrawal without reviving any work."""
+    from lab_arena import collection_sales_workflows as sales
+
+    path = Path(__file__).resolve().parents[2] / "scripts/1272-opus-confirm-1315-register-disabled.sql"
+    sql = path.read_text()
+    row, = _read_rows(sql, "$pins$")
+    batch, model = row["bid"], row["model"]
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    before, ledger = p.sql(grants, owner=True), _ledger_fingerprints(p)
+    with pytest.raises(p.driver.Error, match="registration digest differs"):
+        migrate(sql.replace('"cap":192185', '"cap":192186', 1))
+    migrate(sql)
+    migrate(sql)
+    after = p.sql(grants, owner=True)
+    assert {k: after[k] for k in before} == before
+    assert set(after) - set(before) == set(row["scopes"])
+    assert len(row["scopes"]) == 73 and all(after[k]["enabled"] is False for k in row["scopes"])
+    saved = _registrations(p, [batch])[batch]
+    b = saved["batch"]
+    assert b["harness_commit"] == sales.STUDIES["opus-confirm-1315"]["source"]
+    assert b["scenario_ids"] == [f"OpusOriginalConfirmw1d1-s{i+1}" for i in range(1440)]
+    routes = {model: "google-vertex/global"}
+    assert saved["roster"]["route_map"] == routes and b["budgets"] == {model: 192185}
+    for _, _, doc, summary in sales._receipt_plan(batch, 1, 1, b["scenario_ids"], model, 192185):
+        assert summary["scope_sha256"] in row["scopes"]
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            choose(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+    assert claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"], b["budgets"], routes, model) is None
+    assert _ledger_fingerprints(p) == ledger
+    assert p.sql(grants, owner=True) == after
 
 
 def _check_sales_study_opening(p, claim_eval, settle_eval):

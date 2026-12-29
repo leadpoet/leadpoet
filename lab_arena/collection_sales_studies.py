@@ -119,4 +119,10 @@ STUDIES = {'fresh-code-832': {'prefix': 'SalesFreshCode',
                         'templates': '3fdb3ffd56801197618132d4358881d94e880bf1fc59611e1cd9b8a38e4747dc',
                         'design': '84089cff9dd20c1c1ac5321e61ea26e75f0b70fe301f2eb4e902923adf85d556',
                         'models': ['anthropic/claude-opus-5.6'],
-                        'batches': {'pool-0b62f29ac5bbbd32e514cec6d1f20b0433a73e140898891f9d4207a8f29d450a': 3168}}}
+                        'batches': {'pool-0b62f29ac5bbbd32e514cec6d1f20b0433a73e140898891f9d4207a8f29d450a': 3168}},
+ 'opus-confirm-1315': {'prefix': 'OpusOriginalConfirm',
+                       'source': '276eefd8518d0facb78cb1b93385b6167b93fac3',
+                       'templates': '2a1b56545d8e61ed1e157be7fdf04fa3d503446b9422935629b24393b93d6a74',
+                       'design': '7b42769086ba0291c7c0c4e409ed8dee7185dd315b405710c1a0578b7a190e2b',
+                       'models': ['anthropic/claude-opus-5.6'],
+                       'batches': {'pool-37cb1efa123bf227844d2f26b750bef66fd80f95ea785d3fad8e6eafb477cbca': 1440}}}

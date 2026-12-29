@@ -1157,7 +1157,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:88ef91ad56463cee99224b1beac3389ef1f63ed9c86bf4b60264756211de8277",
-  "protected_source_commit": "657d1fd4785df7f97d7f386e17747b095fc07fe9",
+  "manifest_hash": "sha256:910ff40d9840af36f5b8adf2705a27067a8d16604f308285e4238653986536cb",
+  "protected_source_commit": "ac1315cd0bcd5cad1f65cdfb9f1319ccfd9084cc",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

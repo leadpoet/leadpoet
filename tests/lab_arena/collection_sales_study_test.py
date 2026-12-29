@@ -403,13 +403,13 @@ def opus_example(name):
     return ranked.wire_bytes(templates), ranked.wire_bytes(plan)
 
 
-def test_private_opus_wires_checked_on_gateway_without_copying_cases(monkeypatch, tmp_path):
+@pytest.mark.parametrize("name,count", [("opus-decision-1252", 3168), ("opus-confirm-1315", 1440)])
+def test_private_opus_wires_checked_on_gateway_without_copying_cases(monkeypatch, tmp_path, name, count):
     from contextlib import contextmanager
     import io
     from lab_arena import collection_sales_studies as studies
 
-    name = "opus-decision-1252"
-    monkeypatch.delitem(studies.STUDIES, name)
+    monkeypatch.delitem(studies.STUDIES, name, raising=name == "opus-decision-1252")
     templates, design = map(json.loads, opus_example(name))
     model = ranked.OPUS_56
     arm, = design["arms"]
@@ -441,15 +441,34 @@ def test_private_opus_wires_checked_on_gateway_without_copying_cases(monkeypatch
     monkeypatch.setattr(ready, "_live_release", lambda: (Path(sales.__file__).parents[1], "a" * 40))
     monkeypatch.setattr(ready, "_check_export_readers", lambda *a: None)
     proof = ready.probe_local([batch], staged=False)
-    assert set(proof) == {"batches", "release", "reservations_checked", "wires_sha256", "opus_inputs_sha256"}
+    fields = {"batches", "release", "reservations_checked", "wires_sha256", "opus_inputs_sha256"}
+    if name == "opus-confirm-1315":
+        from lab_arena import collection_broker
+        path = Path(collection_broker.__file__)
+        release = tmp_path / "release"
+        release.mkdir()
+        (release / "lab_arena").symlink_to(path.parent)
+        with monkeypatch.context() as changed:
+            changed.setattr(ready, "_live_release", lambda: (release, "a" * 40))
+            read = Path.read_bytes
+            changed.setattr(Path, "read_bytes", lambda p: b"# stale broker" if p == path else read(p))
+            with pytest.raises(ValueError, match="broker source drift"):
+                ready.probe_local([batch], staged=False)
+        with monkeypatch.context() as moved:
+            moved.setattr(collection_broker, "__file__", str(release / "lab_arena" / path.name))
+            with pytest.raises(ValueError, match="broker import"):
+                ready.probe_local([batch], staged=False)
+        fields.add("opus_broker_sha256")
+        assert proof["opus_broker_sha256"] == sha256(path.read_bytes()).hexdigest()
+    assert set(proof) == fields
     assert proof["opus_inputs_sha256"] == ranked.digest({
         name: dict(registration=entry, scopes=sorted(s["scope_sha256"] for s in scopes))})
-    assert proof["reservations_checked"] == 3168
+    assert proof["reservations_checked"] == count
     original = sales.SalesWorkflows.next_body
     with monkeypatch.context() as moved:
         def alter(self, *args, **kwargs):
             body = original(self, *args, **kwargs)
-            if kwargs["job"]["slot"] == 3167:
+            if kwargs["job"]["slot"] == count - 1:
                 body["messages"][-1]["content"] = "different question"
             return body
         moved.setattr(sales.SalesWorkflows, "next_body", alter)
@@ -460,10 +479,44 @@ def test_private_opus_wires_checked_on_gateway_without_copying_cases(monkeypatch
     def channel(argv):
         yield SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO("pong\n")), json.dumps(reply)
     monkeypatch.setattr(ready, "_probe_channel", channel)
-    monkeypatch.setattr(ready.subprocess, "check_output", lambda *a, **kw: "a" * 40)
+    modified = b""
+
+    def git_read(argv, **kw):
+        if argv == ["git", "rev-parse", "HEAD"]:
+            return "a" * 40
+        if argv == ["git", "diff", "--name-only", "a" * 40, "--", "lab_arena/collection_broker.py"]:
+            return modified
+        assert argv == ["git", "show", "a" * 40 + ":lab_arena/collection_broker.py"]
+        return read(path)
+
+    monkeypatch.setattr(ready.subprocess, "check_output", git_read)
     reply = proof.copy()
     with ready.ready_batches([batch]) as ping:
         assert ping() == proof
+    if name == "opus-confirm-1315":
+        with monkeypatch.context() as windows:
+            # A Git-clean Windows checkout can have different physical line endings.
+            windows.setattr(Path, "read_bytes", lambda p: read(p).replace(b"\n", b"\r\n") if p == path else read(p))
+            with ready.ready_batches([batch]) as ping:
+                assert ping() == proof
+        modified = b"lab_arena/collection_broker.py\n"
+        with pytest.raises(ValueError, match="broker proof"), ready.ready_batches([batch]):
+            pytest.fail("a modified operator checkout cannot vouch for the broker")
+        modified = b""
+        with monkeypatch.context() as dirty:
+            stale = b"# same uncommitted broker on operator and collector"
+            dirty.setattr(Path, "read_bytes", lambda p: stale if p == path else read(p))
+            reply = dict(proof, opus_broker_sha256=sha256(stale).hexdigest())
+            with pytest.raises(ValueError, match="broker proof"), ready.ready_batches([batch]):
+                pytest.fail("matching edits must not override the approved broker")
+        for value in (None, "0" * 64):
+            reply = proof.copy()
+            if value is None:
+                del reply["opus_broker_sha256"]
+            else:
+                reply["opus_broker_sha256"] = value
+            with pytest.raises(ValueError, match="broker proof"), ready.ready_batches([batch]):
+                pytest.fail("missing or mismatched collector proof")
     for field, wrong in (("opus_inputs_sha256", "e" * 64), ("opus_inputs_sha256", None), ("release", "b" * 40)):
         reply = {**proof, field: wrong}
         with pytest.raises(ValueError), ready.ready_batches([batch]):

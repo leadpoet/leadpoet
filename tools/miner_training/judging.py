@@ -142,11 +142,8 @@ def requests(packets, policy):
     return result
 
 
-def vote(request, response):
-    """Validate an OpenRouter completion and return the original panel's raw vote row.
-
-    Endpoint identity must also be bound by the caller's independent route receipt.
-    """
+def validate_request(request):
+    """Validate the route even when the request has no scoreable response."""
     require(type(request) is dict and set(request) == {"packet", "reader", "body"}, "invalid request")
     require(type(request["packet"]) is str and HASH.fullmatch(request["packet"])
             and request["reader"] in READERS, "invalid request binding")
@@ -159,6 +156,12 @@ def vote(request, response):
             and provider.get("allow_fallbacks") is False and provider.get("zdr") is True
             and provider.get("data_collection") == "deny" and provider.get("require_parameters") is True
             and body.get("response_format") == FORMAT, "invalid request route")
+    return body
+
+
+def vote(request, response):
+    """Validate the completion. The caller also verifies the independent route receipt."""
+    body = validate_request(request)
     require(type(response) is dict and not response.get("error") and response.get("model") == body["model"],
             "wrong completion model")
     # OpenRouter returns a display name for the provider. The caller verifies

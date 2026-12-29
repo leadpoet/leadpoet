@@ -13,6 +13,7 @@ from test_miner_champion_records import (
 )
 from test_miner_champion_records import baseline, fixture_chain, rewrite_trace, source_map, transfer_sources
 from test_miner_champion_records import AUDITOR_PIN, MINERS, audit_queue, return_audit
+from test_miner_funding import FIXTURE_ISSUER
 from tools.miner_training import access, champion as c, custody, funding, receipts, shadow, sponsor
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, commitment, read
@@ -25,7 +26,8 @@ def arena(root, monkeypatch, count, *, genesis=None, reference=None):
     (spool / "sales.sqlite").touch(mode=0o600)
     monkeypatch.setattr(shadow, "SPOOL", spool)
     monkeypatch.setattr(shadow, "TRUST", root / "trust")
-    issuer, recorder, reviewer, billing = (LocalSigner.generate() for _ in range(4))
+    issuer = FIXTURE_ISSUER
+    recorder, reviewer, billing = (LocalSigner.generate() for _ in range(3))
 
     def pin(signer):
         return dict(der=signer.public_key_der.hex(), hash=signer.public_key_hash)

@@ -14,6 +14,7 @@ from lab_arena.signing import LocalSigner, sign_document
 from tools.miner_training import adapter, benchmark, entry, results, runtime, sales, shadow, sponsor as s
 from tools.miner_training import access, champion, custody, funding, receipts, replay, supervisor
 from test_miner_champion_records import AUDITOR_PIN
+from test_miner_funding import FIXTURE_ISSUER
 from tools.miner_training.benchmark import write
 from tools.miner_training.screen import canonical, read
 from test_miner_adapter import _valid_pair
@@ -64,7 +65,7 @@ def setup(tmp_path, monkeypatch, request):
     monkeypatch.setattr(replay, "_load_tokenizer", lambda path: FixtureTokenizer())
     authority = LocalSigner.generate()
     wallet = Keypair.create_from_uri("//Alice")
-    sponsor = LocalSigner.generate()
+    sponsor = FIXTURE_ISSUER
     custodian = LocalSigner.generate()
     assets = tmp_path / "assets"
     directory = tmp_path / "private"

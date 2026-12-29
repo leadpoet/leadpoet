@@ -815,6 +815,9 @@ def settlement(folder, trust, reserve, assigned, *, cancelled=False):
             "uncovered or inconsistent bill")
     if reserve["workload"] == "action_probe":
         require(billed <= reserve["budget"]["lease_micros"], "probe lease budget exceeded")
+        refs.update(funding.invoice_evidence(
+            folder / "evidence", bill["reconciliation"], trust, reservation=key, deposit=reserve["deposit"],
+            account=reserve["payer_id"], billed_micros=billed, source=bill["invoice"], allocation=canonical(charges)))
     refs.update(funding.refund_evidence(
         folder / "evidence", trust, bill["refund"], reservation=key, payer_id=reserve["payer_id"],
         deposit=reserve["deposit"], refunded_micros=bill["refunded_micros"]))
@@ -828,7 +831,8 @@ def _expense_items(directory, archive, service, expected):
         require(archive is None, "unexpected expense items")
         return {}
     key = digest(archive)
-    for _, item in _archive_lines(directory / key, key):
+    refs = {"items": key}
+    for index, (_, item) in enumerate(_archive_lines(directory / key, key)):
         fields(item, "provider request_id cost_micros started finished original")
         require(service["started"] <= funding.amount(item["started"])
                 <= funding.amount(item["finished"]) <= service["finished"], "expense item outside service")
@@ -837,12 +841,13 @@ def _expense_items(directory, archive, service, expected):
         charge = canonical(dict(provider=item["provider"], request_id=item["request_id"],
                                 cost_micros=item["cost_micros"], receipt=sha256(raw).hexdigest()))
         require(charge in expected, "unmatched expense item")
+        refs[f"service_source_{index}"] = funding.service_evidence(raw, item)
         expected.remove(charge)
     require(not expected, "missing expense items")
-    return {"items": key}
+    return refs
 
 
-def _workflow_expenses(folder, reserve, bill, release, *, work=None, overhead=0, review=None,
+def _workflow_expenses(folder, trust, reserve, bill, release, *, work=None, overhead=0, review=None,
                        statement=None, overruns=()):
     """Match the billing verifier's statement to the custody and review records."""
     if reserve["workload"] == "action_probe":
@@ -885,6 +890,10 @@ def _workflow_expenses(folder, reserve, bill, release, *, work=None, overhead=0,
             and funding.amount(record["disputes_micros"]) == disputes
             and fixed + reads + disputes == overhead, "unreconciled expense categories")
     refs.update(_expense_items(directory, record["items"], service, expected))
+    refs.update(funding.invoice_evidence(
+        directory, bill["invoice"], trust, reservation=reserve[RESERVE_HASH], deposit=reserve["deposit"],
+        account=reserve["payer_id"], billed_micros=bill["billed_micros"],
+        allocation=canonical([bill["charges"], record["items"], record["statement"]])))
     return refs
 
 
@@ -1023,7 +1032,7 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
                 and not any(os.path.lexists(folder / name) for name in
                             ("abort.json", "abort.jsonl", "launch.json", "capture.json", "return.json")),
                 "unlaunched cancellation has work or charges")
-        return _workflow_expenses(folder, reserve, bill, release)
+        return _workflow_expenses(folder, trust, reserve, bill, release)
 
     worker_evidence(folder, reserve, launch, state["baseline"]["hardware"])
     require(not any(os.path.lexists(folder / name) for name in ("capture.json", "return.json")),
@@ -1209,7 +1218,7 @@ def abort_costs(folder, trust, reserve, state, bill, release, *, probe=None):
         runs.seen = seen
         review, review_costs = _readers(state, folder, trust, runs, reserve["budget"])
         refs["grades"] = canonical(review[GRADES_HASH])
-    refs.update(_workflow_expenses(folder, reserve, bill, release, work=(abort["started"], abort["finished"]),
+    refs.update(_workflow_expenses(folder, trust, reserve, bill, release, work=(abort["started"], abort["finished"]),
                                    overhead=overhead, review=review_costs, statement=statement, overruns=overruns))
     refs.update({f"work_{index}": key for index, key in enumerate(sorted(seen))})
     return refs
@@ -1403,7 +1412,7 @@ def _replay(state, folder, trust, *, cohort_grades=None, passed_drafts=None):
     reconcile_costs(runs.accounting)
     overruns = [key for key, (row, _) in runs.accounting.items()
                 if any(row[name] > cap for name, cap in reserve["limits"].items())]
-    expenses = _workflow_expenses(folder, reserve, bill, release, overhead=overhead, review=checks,
+    expenses = _workflow_expenses(folder, trust, reserve, bill, release, overhead=overhead, review=checks,
                                   work=(captures[0]["started"], captures[-1]["finished"]), overruns=overruns)
     refs.extend(expenses.values())
     require(not charges and len(set(refs)) == len(refs) and runs.seen.isdisjoint(refs),

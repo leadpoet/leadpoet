@@ -12,6 +12,7 @@ import pytest
 from bittensor_wallet import Keypair
 
 from lab_arena.signing import LocalSigner, sign_document
+from test_miner_funding import FIXTURE_ISSUER, posting, service_record, sign_posting
 from tools.miner_training import access, audit, confirmation, custody, draw, funding, receipts, sponsor
 from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
@@ -295,7 +296,7 @@ def return_audit(folder, queue, *, signer=AUDITOR, edit=None, **changes):
 
 
 def _shared_call(call):
-    data = json.dumps(call, sort_keys=True).encode()
+    data = service_record(call).encode()
     return dict(call, receipt=sha256(data).hexdigest())
 
 
@@ -303,7 +304,7 @@ def _shared_items(folder, items, service):
     lines = []
     for item in items:
         row = {k: item[k] for k in ("provider", "request_id", "cost_micros")}
-        raw = json.dumps(row, sort_keys=True).encode()
+        raw = service_record(row).encode()
         row.update(started=service["started"], finished=service["finished"], original=b64encode(raw).decode())
         lines.append(json.dumps(row) + "\n")
     return original(folder, "".join(lines).encode()) if lines else None
@@ -493,24 +494,36 @@ def settle(folder, recorder, billing, charges, *, launch=None, probe=None, invoi
     _signed(folder / "release.json", recorder, receipts.RELEASE_HASH, reservation=key, launch=launch,
             acknowledgement=acknowledgement, teardown=teardown)
     refunded = reserve["prepaid_micros"] - sum(charges.values())
-    transfer = original(folder, (key + "refund transfer").encode()) if refunded else None
+    transfer = None
+    if refunded:
+        transfer = original(folder, posting("refund", key, reserve["deposit"], refunded,
+                                            original(folder, (key + "refund transfer").encode()),
+                                            payer_id=reserve["payer_id"]).encode())
     refund = sign_document(billing, sponsor.unsigned(dict(
         reservation=key, payer_id=reserve["payer_id"], deposit=reserve["deposit"],
         refunded_micros=refunded, transfer=transfer), receipts.REFUND_HASH), hash_field=receipts.REFUND_HASH)
     refund_ref = original(folder, json.dumps(refund, sort_keys=True).encode())
-    invoice_ref = original(folder, invoice or (key + "invoice").encode())
+    invoice_source = original(folder, invoice or (key + "invoice").encode())
+
+    def statement_ref(allocation):
+        return original(folder, posting("invoice", key, reserve["deposit"], sum(charges.values()),
+                                        invoice_source, account=reserve["payer_id"], allocation=allocation).encode())
+
     if reserve["workload"] == "action_probe":
-        reconciliation = original(folder, (key + "probe reconciliation").encode())
+        invoice_ref = invoice_source
+        reconciliation = statement_ref(canonical(charges))
     else:
         statement = original(folder, (key + "balance").encode())
         service = None if launch is None else dict(started=launch.get("registered", launch["issued"]),
                                                     finished=int(receipts.time.time()))
         fixed = overhead - reads - disputes
         fees = [_shared_call(dict(provider="lease", request_id=key, cost_micros=fixed))] if fixed else []
+        items = _shared_items(folder, [*fees, *calls], service)
+        invoice_ref = statement_ref(canonical([charges, items, statement]))
         record = dict(reservation=key, invoice=invoice_ref, payer_id=reserve["payer_id"], deposit=reserve["deposit"],
                       service=service, jobs_micros=sum(charges.values()) - overhead, reads_micros=reads,
                       disputes_micros=disputes, fixed=fees, statement=statement, overruns=[],
-                      items=_shared_items(folder, [*fees, *calls], service))
+                      items=items)
         reconciliation = original(folder, json.dumps(record).encode())
     _signed(folder / "invoice.json", billing, receipts.BILL_HASH, reservation=key,
             invoice=invoice_ref, billed_micros=sum(charges.values()),
@@ -559,7 +572,7 @@ def _sample(tmp_path, monkeypatch, *, safety=False):
     def pin(signer):
         return dict(der=signer.public_key_der.hex(), hash=signer.public_key_hash)
 
-    reviewer, issuer = LocalSigner.generate(), LocalSigner.generate()
+    reviewer, issuer = LocalSigner.generate(), FIXTURE_ISSUER
     trust = {custody.PROOF_HASH: pin(recorder), funding.FUND_HASH: pin(billing), receipts.AUDIT_HASH: AUDITOR_PIN,
              sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer)}
     protocol = canonical("fixture protocol")
@@ -786,7 +799,7 @@ def test_workflow_billing_evidence_cannot_be_an_unrelated_blob(sample, path):
     ("expired", "paid service window"), ("amount", "expense categories"),
     ("read", "expense categories"), ("dispute", "expense categories"),
     ("job", "expense categories"), ("reuse", "reused evidence"),
-    ("duplicate", "reused evidence"), ("receipt", "reused evidence"),
+    ("duplicate", "reused evidence"), ("receipt", "reused evidence"), ("source", "reused evidence"),
     ("missing", "torn or oversized exchange"), ("billing", "missing or changed original"),
 ])
 def test_signed_reconciliation_record_matches_custody(sample, fault, reason):
@@ -809,9 +822,10 @@ def test_signed_reconciliation_record_matches_custody(sample, fault, reason):
     elif fault == "duplicate":
         fee["cost_micros"] = 4
         record["fixed"].append(dict(fee, cost_micros=3))
-    elif fault == "receipt":
+    elif fault in ("receipt", "source"):
         payload = {k: v for k, v in fee.items() if k != "receipt"}
-        record["statement"] = original(folder, json.dumps(payload, sort_keys=True).encode())
+        contents = service_record(payload) if fault == "receipt" else json.dumps(payload, sort_keys=True)
+        record["statement"] = original(folder, contents.encode())
     elif fault in ("missing", "billing"):
         ref = record["items"] if fault == "missing" else record["statement"]
         (folder / "evidence" / ref).write_bytes(b"different original")
@@ -823,6 +837,12 @@ def test_signed_reconciliation_record_matches_custody(sample, fault, reason):
     if fault in ("reuse", "duplicate"):
         fees = [_shared_call({k: v for k, v in row.items() if k != "receipt"}) for row in record["fixed"]]
         record.update(fixed=fees, items=_shared_items(folder, fees, record["service"]))
+    if fault in ("reuse", "duplicate", "receipt", "source"):
+        # Even two matching attestations cannot spend a receipt or provider ID twice.
+        export = read(folder / "evidence" / record["invoice"])
+        export["allocation"] = canonical([read(invoice)["charges"], record["items"], record["statement"]])
+        record["invoice"] = original(folder, sign_posting(export).encode())
+        _resign(invoice, billing, receipts.BILL_HASH, invoice=record["invoice"])
     ref = original(folder, json.dumps(record).encode())
     _resign(invoice, billing, receipts.BILL_HASH, reconciliation=ref)
     with pytest.raises(ValueError, match=reason):
@@ -1444,6 +1464,9 @@ def test_cancel_rejects_reallocated_partial_cost(sample):
     refund = read(folder / "evidence" / bill["refund"])
     body = {k: v for k, v in refund.items() if k not in (receipts.REFUND_HASH, "signature")}
     body["refunded_micros"] += 1
+    transfer = read(folder / "evidence" / body["transfer"])
+    transfer["amount_micros"] += 1
+    body["transfer"] = original(folder, sign_posting(transfer).encode())
     forged = sign_document(billing, sponsor.unsigned(body, receipts.REFUND_HASH), hash_field=receipts.REFUND_HASH)
     ref = original(folder, json.dumps(forged, sort_keys=True).encode())
     _resign(folder / "invoice.json", billing, receipts.BILL_HASH, refund=ref)

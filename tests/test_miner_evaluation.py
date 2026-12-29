@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_miner_funding import funded, reserve, resign_bill
+from test_miner_funding import funded, judge_receipt, reserve, resign_bill
 from test_miner_intake import sample
 from test_miner_judging import packet, completion
 from tools.miner_training import evaluation as ev, funding, sales1000 as sales
@@ -33,14 +33,20 @@ def comparison(tmp_path, funded, monkeypatch):
     funding.queue_once(x.grant, key)
     queue, archive = tmp_path / "batch", tmp_path / "archive"
     queue.write_text(json.dumps(batch))
+
+    def receipt(row, **changes):
+        model = batch["requests"][row["request"]]["body"]["model"]
+        return judge_receipt(x.original, x.grant, row, model, **changes)
+
     records = []
     for i, (token, req) in enumerate(batch["requests"].items()):
         response = completion(req)
         response["id"] = f"demo-{i}"
         response["usage"].update(cost=0.0000004, is_byok=False)
-        records.append(dict(request=token, endpoint=req["body"]["provider"]["only"][0], status="complete",
-                            billed_micros=1, generation=response["id"], raw=json.dumps(response),
-                            receipt=x.original("receipt" + token)))
+        row = dict(request=token, endpoint=req["body"]["provider"]["only"][0], status="complete",
+                   billed_micros=1, generation=response["id"], raw=json.dumps(response))
+        row["receipt"] = receipt(row)
+        records.append(row)
 
     def settle(cost=1, status="complete", *, manifest_fault=None):
         archive.write_text("".join(json.dumps(row) + "\n" for row in records))
@@ -65,7 +71,50 @@ def comparison(tmp_path, funded, monkeypatch):
         result = ev.settle(x.grant, bill, x.directory, x.trust, queue, archive)
         return result, lambda: ev.score(inputs, x.grant, x.policy, bill, archive, x.directory)
 
-    return SimpleNamespace(rows=records, settle=settle, key=key, archive=archive, grant=x.grant)
+    return SimpleNamespace(rows=records, settle=settle, key=key, archive=archive, grant=x.grant, receipt=receipt)
+
+
+@pytest.mark.parametrize("change", [dict(total_cost=0.0000005), dict(total_cost=True), dict(is_byok=True),
+                                    dict(cancelled=True), dict(provider_name="other"), dict(id="other"),
+                                    dict(model="wrong/reader"), dict(total_cost=None)])
+def test_generation_record_must_agree_before_rounding(comparison, funded, change):
+    row = comparison.rows[0]
+    # Both 0.4 and 0.5 round up to a single microdollar.
+    row["receipt"] = comparison.receipt(row, **change)
+    with pytest.raises(ValueError):
+        comparison.settle()
+    with funding.journal() as db:
+        assert funding.held(db, funded.grant) == comparison.key
+
+
+@pytest.mark.parametrize("fault", ["account", "request", "endpoint", "provider", "missing"])
+def test_independently_signed_bill_still_requires_bound_route_and_generation(funded, comparison, fault):
+    row = comparison.rows[0]
+    receipt = json.loads((funded.directory / row["receipt"]).read_bytes())
+    if fault == "provider":
+        row["raw"] = json.dumps(dict(json.loads(row["raw"]), provider="Another provider"))
+    elif fault == "missing":
+        receipt["source"] = canonical("missing original")
+    else:
+        receipt[fault] = canonical("different scope")
+    row["receipt"] = funded.original(json.dumps(receipt))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        comparison.settle()
+    with funding.journal() as db:
+        assert funding.held(db, funded.grant) == comparison.key
+
+
+@pytest.mark.parametrize("fault", [dict(status="pending"), dict(currency="EUR"), dict(cost_micros=1),
+                                   dict(request=canonical("unrelated"))])
+def test_unresolved_timeout_never_becomes_a_zero_charge(comparison, funded, fault):
+    a, b = comparison.rows
+    a.update(status="failed", raw="timeout", generation=None, billed_micros=0, resolved_micros="0")
+    a["receipt"] = comparison.receipt(a, **fault)
+    b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
+    with pytest.raises(ValueError, match="zero-charge evidence"):
+        comparison.settle(cost=0, status="failed")
+    with funding.journal() as db:
+        assert funding.held(db, funded.grant) == comparison.key
 
 
 def test_identical_writing_gets_one_pair_and_one_charge(comparison):
@@ -127,6 +176,7 @@ def test_zero_cost_generations_still_count_as_used(comparison):
         response = json.loads(row["raw"])
         response["usage"]["cost"] = 0
         row.update(billed_micros=0, raw=json.dumps(response))
+        row["receipt"] = comparison.receipt(row, cost=0)
     with pytest.raises(ValueError, match="unused"):
         comparison.settle(cost=0, status="unused")
     with funding.journal() as db:
@@ -139,6 +189,7 @@ def test_zero_cost_generations_still_count_as_used(comparison):
 def test_charge_failed_generation_but_never_score_it(comparison):
     a, b = comparison.rows
     a.update(status="failed", raw="timeout", resolved_micros="1")
+    a["receipt"] = comparison.receipt(a, cost=0.000001)
     b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
     result, score = comparison.settle(status="failed")
     assert result["billed_micros"] == 1 + 3 * (len(comparison.grant["funding"]) - 1)
@@ -146,16 +197,27 @@ def test_charge_failed_generation_but_never_score_it(comparison):
         score()
 
 
-@pytest.mark.parametrize("raw", ['{"model":"unapproved/reader",',
-                                 '{"usage":{"cost":0.000002,"is_byok":false},', '{"id":"different",'])
-def test_partial_billing_fields_cannot_disappear_on_transport_failure(comparison, raw):
+@pytest.mark.parametrize("raw", ['{"model":"unapproved/reader",', '{"id":"different",',
+                                 '{"usage":{"cost":0.000002,"is_byok":false},', '{"usage":{"cost":0.000002',
+                                 '{"provider":"Other provider","choices":[', '{"error":null}{"id":"other"}'])
+@pytest.mark.parametrize("charged", [False, True])
+def test_partial_billing_fields_cannot_disappear_on_transport_failure(comparison, raw, charged):
     a, b = comparison.rows
-    a.update(status="failed", raw=raw, billed_micros=0, generation=None, resolved_micros="0")
+    a.update(status="failed", raw=raw, resolved_micros="0.4")
+    if not charged:
+        a.update(billed_micros=0, generation=None, resolved_micros="0")
+        a["receipt"] = comparison.receipt(a)
     b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
-    with pytest.raises(ValueError):
-        comparison.settle(cost=0, status="failed", manifest_fault="no_resolution")
+    with pytest.raises(ValueError, match="partial provider response"):
+        comparison.settle(cost=int(charged), status="failed")
     with funding.journal() as db:
         assert funding.held(db, comparison.grant) == comparison.key
+
+
+def test_failed_reply_also_requires_independent_resolution(comparison):
+    comparison.rows[0].update(status="failed", raw="timeout", resolved_micros="0.4")
+    with pytest.raises(ValueError, match="resolved failures disagree"):
+        comparison.settle(status="failed", manifest_fault="no_resolution")
 
 
 @pytest.mark.parametrize("fault", ["opaque", "archive", "different_call", "wrong_key"])
@@ -187,6 +249,7 @@ def test_partial_failed_reply_can_be_reconciled_but_not_scored(comparison, bille
     a, b = comparison.rows
     a.update(status="failed", raw=raw, billed_micros=billed, resolved_micros=str(billed),
              generation=a["generation"] if billed else None)
+    a["receipt"] = comparison.receipt(a, cost=billed / 1_000_000)
     b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
     outcome, score = comparison.settle(cost=billed, status="failed")
     assert outcome["billed_micros"] == billed + 3 * (len(comparison.grant["funding"]) - 1)
@@ -213,7 +276,8 @@ def test_resolved_failure_requires_exact_amount(comparison, resolved):
         comparison.settle(cost=2, status="failed")
 
 
-@pytest.mark.parametrize("fault", ["usage", "generation", "receipt", "byok", "no_cost_byok", "duplicate", "wrong_model"])
+@pytest.mark.parametrize("fault", ["usage", "generation", "receipt", "byok", "no_cost_byok", "duplicate", "wrong_model",
+                                   "provider", "duplicate_provider", "array"])
 def test_failed_replies_still_check_contradictions(comparison, fault):
     a, _ = comparison.rows
     a.update(status="failed", resolved_micros="0.4")
@@ -229,6 +293,12 @@ def test_failed_replies_still_check_contradictions(comparison, fault):
         a["raw"] = '{"usage":{"is_byok":true}}'
     elif fault == "wrong_model":
         a["raw"] = '{"model":"unapproved/model"}'
+    elif fault == "provider":
+        a["raw"] = json.dumps(dict(json.loads(a["raw"]), provider="Other provider"))
+    elif fault == "duplicate_provider":
+        a["raw"] = '{"provider":"Other provider","provider":"Display name"}'
+    elif fault == "array":
+        a["raw"] = '[{"model":"other/model"}]'
     else:
         a["raw"] = '{"id":"wrong","id":"demo-0"}'
     with pytest.raises(ValueError):
@@ -254,6 +324,32 @@ def test_same_judge_call_cannot_be_charged_to_two_workflows(comparison, provider
         comparison.settle()
     with funding.journal() as db:
         assert funding.held(db, comparison.grant) == comparison.key
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_lost_ack_only_replays_the_exact_final_bill(comparison, funded, stopped):
+    x = funded
+    if stopped:
+        comparison.rows[0].update(status="failed", resolved_micros="0.4")
+    result, _ = comparison.settle(status="failed" if stopped else "complete")
+    queue = comparison.archive.parent / "batch"
+    with funding.journal() as db:
+        bill = json.loads(db.execute("SELECT final FROM holds").fetchone()[0])
+        before = list(db.iterdump())
+
+    def recover(document):
+        return ev.settle(x.grant, document, x.directory, x.trust, queue, comparison.archive, recover=True)
+
+    assert recover(bill) == result
+    other = json.loads(json.dumps(bill))
+    other["lines"]["benchmark_gpu"]["status"] = "failed"
+    with pytest.raises(ValueError, match="not reconciled"):
+        recover(resign_bill(x, other))
+    with funding.journal() as db:
+        assert list(db.iterdump()) == before
+        db.execute("DELETE FROM used WHERE ref=?", (bill["lines"][funding.JUDGE]["invoice"],))
+    with pytest.raises(ValueError, match="settlement evidence"):
+        recover(bill)
 
 
 def test_score_rechecks_original_refund_evidence(comparison, funded):

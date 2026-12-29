@@ -3,6 +3,7 @@
 No money movement or network access. The independent verifier attests actual
 escrow and provider ceilings. A single persistent controller fences replays.
 """
+from base64 import b64decode
 from contextlib import closing, contextmanager
 from functools import cache
 from hashlib import sha256
@@ -22,6 +23,7 @@ DOMAIN = "sn71.glimmer.sales1000.prepaid.v2"
 FUND_HASH = "glimmer_sales_funding_hash"
 BILL_HASH = "glimmer_sales_settlement_hash"
 REFUND_HASH = "glimmer_workflow_refund_hash"
+POSTING_HASH = "glimmer_account_posting_hash"
 LINES = ("benchmark_gpu", "verification_gpu", "buyers", "tools", "adjudication")
 JUDGE = "openrouter"
 JUDGE_HASH = "glimmer_sales_judge_manifest_hash"
@@ -231,6 +233,14 @@ def consume(db, owner, references):
         raise ValueError("reused evidence") from exc
 
 
+def reservation_refs(grant):
+    yield grant["claim"]
+    yield grant["routing"]
+    for row in grant["funding"].values():
+        yield row["deposit"]
+        yield row["hard_cap"]
+
+
 def reserve(grant, slate, policy, directory, trust):
     terms = verify(grant, slate, policy, directory, trust)
     key = grant[FUND_HASH]
@@ -241,10 +251,7 @@ def reserve(grant, slate, policy, directory, trust):
                        (key, terms["lease"], terms["plan"], json.dumps(grant)))
         except sqlite3.IntegrityError as exc:
             raise ValueError("duplicate reservation") from exc
-        refs = [grant["claim"], grant["routing"]]
-        for row in grant["funding"].values():
-            refs.extend([row["deposit"], row["hard_cap"]])
-        consume(db, key, refs)
+        consume(db, key, reservation_refs(grant))
     return dict(**sales1000.HOLD, funding=key, reserved_micros=terms["total_micros"])
 
 
@@ -268,6 +275,47 @@ def queue_once(grant, batch, *, recover=False):
         db.execute("UPDATE holds SET queue=? WHERE id=?", (digest(batch), grant[FUND_HASH]))
 
 
+def _posting(directory, ref, trust, *, kind, scope, micros, source=None):
+    """Check a final ledger export against its independently pinned source and signed allocation."""
+    posting = _json(evidence(directory, ref))
+    fields(posting, "provider record_id kind status currency amount_micros source signature "
+           + POSTING_HASH + " " + " ".join(scope))
+    require(custody.check_pin(trust[sponsor.LEASE_HASH]) != custody.check_pin(trust[FUND_HASH]),
+            "separate account and billing verifiers required")
+    sponsor.authority(posting, POSTING_HASH, {**trust, POSTING_HASH: trust[sponsor.LEASE_HASH]})
+    require(posting["status"] == "settled" and posting["currency"] == "USD"
+            and posting["kind"] == kind and amount(posting["amount_micros"]) == micros
+            and all(posting[k] == v for k, v in scope.items()), "inconsistent " + kind + " posting")
+    # A differently encoded copy of the same transfer or invoice is still one event.
+    identity = invocation_id(posting["provider"], posting["record_id"])
+    original = digest(posting["source"])
+    refs = {kind + "_id": canonical(["sn71.glimmer.posting.v1", identity])}
+    if source is None:
+        evidence(directory, original)
+        refs[kind + "_source"] = original
+    else:
+        require(source == original, "wrong invoice source")
+    return refs
+
+
+def invoice_evidence(directory, ref, trust, *, reservation, deposit, account, billed_micros, allocation, source=None):
+    return _posting(directory, ref, trust, kind="invoice", micros=billed_micros, source=source,
+                    scope=dict(reservation=reservation, deposit=deposit, account=account, allocation=digest(allocation)))
+
+
+def service_evidence(raw, item):
+    """Bind each charge to one original, even when re-exported under a different ID."""
+    record = _json(raw)
+    fields(record, "provider request_id cost_micros currency status source")
+    require(record["status"] == "settled" and record["currency"] == "USD"
+            and record["provider"] == item["provider"] and record["request_id"] == item["request_id"]
+            and amount(record["cost_micros"]) == item["cost_micros"]
+            and type(record["source"]) is str, "inconsistent service charge")
+    source = b64decode(record["source"], validate=True)
+    require(source.strip(), "missing service original")
+    return sha256(source).hexdigest()
+
+
 def refund_evidence(directory, trust, ref, *, reservation, payer_id, deposit, refunded_micros):
     """Bind each return to its signed original payer, prepayment and amount."""
     refund = _json(evidence(directory, ref))
@@ -278,7 +326,8 @@ def refund_evidence(directory, trust, ref, *, reservation, payer_id, deposit, re
             "wrong refund")
     refs = dict(refund=canonical(refund[REFUND_HASH]))
     if refunded_micros:
-        evidence(directory, refund["transfer"])
+        refs.update(_posting(directory, refund["transfer"], trust, kind="refund", micros=refunded_micros,
+                             scope=dict(reservation=reservation, deposit=deposit, payer_id=payer_id)))
         refs["transfer"] = refund["transfer"]
     else:
         require(refund["transfer"] is None, "unexpected refund transfer")
@@ -296,8 +345,8 @@ def _service_calls(directory, line, deposit):
     refs, total = [], 0
     for call in calls:
         fields(call, "provider request_id cost_micros receipt")
-        evidence(directory, call["receipt"])
-        refs.extend((invocation_id(call["provider"], call["request_id"]), call["receipt"]))
+        source = service_evidence(evidence(directory, call["receipt"]), call)
+        refs.extend((invocation_id(call["provider"], call["request_id"]), call["receipt"], source))
         total += amount(call["cost_micros"])
     require(total == line["billed_micros"], "attempt charges do not match invoice")
     return refs
@@ -333,7 +382,6 @@ def verify_bill(grant, statement, directory, trust, batch, judge_cost, rows):
                 (line["status"] != "unused" or billed == 0), "unresolved charge")
         require(line["account"] == deposit["account"] and billed <= deposit["prepaid_micros"],
                 "wrong account or excess charge")
-        evidence(directory, line["invoice"])
         if name == JUDGE:
             require(billed == judge_cost, "judge invoice mismatch")
             require(not rows or line["status"] != "unused", "issued judge batch marked unused")
@@ -346,27 +394,18 @@ def verify_bill(grant, statement, directory, trust, batch, judge_cost, rows):
                     "judge attempts or resolved failures disagree")
             for row in rows.values():
                 if row["status"] != "cancelled":
-                    evidence(directory, row["receipt"])
-                    receipts.append(row["receipt"])
+                    receipt = _json(evidence(directory, row["receipt"]))
+                    receipts.extend((row["receipt"], digest(receipt["source"])))
                 if row["generation"] is not None:
                     receipts.append(invocation_id(JUDGE, row["generation"]))
         else:
             receipts.extend(_service_calls(directory, line, deposit["deposit"]))
+        invoice = invoice_evidence(directory, line["invoice"], trust, reservation=key, deposit=deposit["deposit"],
+                                   account=deposit["account"], billed_micros=billed, allocation=line["attempts"])
+        receipts.extend(invoice.values())
         receipts.extend((line["invoice"], line["attempts"]))
         receipts.extend(refund_evidence(
             directory, trust, line["refund"], reservation=key, payer_id=grant["consent"]["terms"]["payer_id"],
             deposit=deposit["deposit"], refunded_micros=deposit["prepaid_micros"] - billed).values())
         spent += billed
     return spent, receipts
-
-
-def close(grant, statement, directory, trust, batch, judge_cost, rows):
-    key = grant[FUND_HASH]
-    spent, receipts = verify_bill(grant, statement, directory, trust, batch, judge_cost, rows)
-    with journal() as db:
-        require(held(db, grant) == batch, "wrong queue")
-        consume(db, key, receipts)
-        db.execute("UPDATE holds SET final=? WHERE id=?", (json.dumps(statement), key))
-    total = grant["consent"]["terms"]["total_micros"]
-    return dict(**sales1000.HOLD, funding=key, billed_micros=spent,
-                refunded_micros=total - spent, unused_micros=total - spent)

@@ -42,16 +42,6 @@ def ledger(trust):
     """One writer across issuer, scorer and cancellation. Never reset on restart."""
     initial = genesis(trust)
     with funding.journal() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS champion_events (
-            previous TEXT PRIMARY KEY, digest TEXT UNIQUE, record TEXT NOT NULL)""")
-        db.execute("CREATE TABLE IF NOT EXISTS retired (id TEXT PRIMARY KEY)")
-        db.execute("""CREATE TABLE IF NOT EXISTS champion_registry (
-            identity TEXT PRIMARY KEY, owner TEXT NOT NULL, cumulative INTEGER NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS champion_launches (
-            reservation TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, record TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS champion_sources (
-            reservation TEXT PRIMARY KEY, parent TEXT NOT NULL, directory TEXT NOT NULL,
-            lease TEXT NOT NULL, adapter TEXT NOT NULL)""")
         row = db.execute("SELECT digest,record FROM champion_events ORDER BY rowid DESC LIMIT 1").fetchone()
         state = json.loads(row[1]) if row else initial
         require(state["policy"] == initial["policy"] and (not row or canonical(state) == row[0]),

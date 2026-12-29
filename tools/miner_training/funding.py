@@ -5,11 +5,13 @@ escrow and provider ceilings. A single persistent controller fences replays.
 """
 from base64 import b64decode
 from contextlib import closing, contextmanager
+from functools import cache
 from hashlib import sha256
 import json
 import os
 import re
 import sqlite3
+import stat
 import time
 
 from . import custody, judging, sales1000, shadow, sponsor
@@ -118,16 +120,84 @@ def verify(grant, slate, policy, directory, trust):
     return terms
 
 
-@contextmanager
-def journal():
-    """A single private, pre-created local ledger. Never silently start over."""
+_SCHEMA = {
+    "holds": """CREATE TABLE holds (
+        id TEXT PRIMARY KEY, lease TEXT UNIQUE, plan TEXT UNIQUE, grant_json TEXT,
+        queue TEXT, final TEXT)""",
+    "used": "CREATE TABLE used (ref TEXT PRIMARY KEY, owner TEXT)",
+    "champion_events": """CREATE TABLE champion_events (
+        previous TEXT PRIMARY KEY, digest TEXT UNIQUE, record TEXT NOT NULL)""",
+    "retired": "CREATE TABLE retired (id TEXT PRIMARY KEY)",
+    "champion_registry": """CREATE TABLE champion_registry (
+        identity TEXT PRIMARY KEY, owner TEXT NOT NULL, cumulative INTEGER NOT NULL)""",
+    "champion_launches": """CREATE TABLE champion_launches (
+        reservation TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, record TEXT NOT NULL)""",
+    "champion_sources": """CREATE TABLE champion_sources (
+        reservation TEXT PRIMARY KEY, parent TEXT NOT NULL, directory TEXT NOT NULL,
+        lease TEXT NOT NULL, adapter TEXT NOT NULL)""",
+}
+
+
+def _ledger_path():
     folder = shadow.SPOOL
     file = folder / "sales.sqlite"
-    for path in (folder, file):
-        info = path.lstat()
-        require(not path.is_symlink() and info.st_uid == os.geteuid() and not info.st_mode & 0o077,
-                "untrusted accounting path")
-    require(file.is_file() and file.stat().st_nlink == 1, "invalid ledger")
+    info = folder.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077,
+            "untrusted accounting path")
+    return file
+
+
+def _layout(db):
+    # Check constraints as well as column names. Recreating a missing table
+    # would erase the evidence needed to reject a replay.
+    def normalized(sql):
+        return tuple(re.findall(r"[a-z_][a-z_0-9]*|[0-9]+|[^\s]", sql.lower())) if sql is not None else None
+
+    return frozenset((kind, name, table, normalized(sql)) for kind, name, table, sql in
+                     db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master"))
+
+
+@cache
+def _expected_layout():
+    # Let the same SQLite build derive the indexes implied by the constraints.
+    with closing(sqlite3.connect(":memory:")) as db:
+        for sql in _SCHEMA.values():
+            db.execute(sql)
+        return _layout(db)
+
+
+def _check_schema(db):
+    require(_layout(db) == _expected_layout(), "invalid ledger schema")
+    require(db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "corrupt ledger")
+
+
+def init_journal():
+    """Create a new ledger once. Existing paths, including empty files, are refused."""
+    file = _ledger_path()
+    fd = os.open(file, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+    # A failed or interrupted initialization remains unusable until an operator
+    # investigates. Never remove or overwrite an existing ledger automatically.
+    with closing(sqlite3.connect(file.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        for sql in _SCHEMA.values():
+            db.execute(sql)
+        _check_schema(db)
+    directory = os.open(file.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+@contextmanager
+def journal():
+    """Open only an initialized, intact private ledger. Never start over."""
+    file = _ledger_path()
+    info = file.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077
+            and info.st_nlink == 1 and info.st_size > 0, "invalid ledger")
     with closing(sqlite3.connect(file.as_uri() + "?mode=rw", uri=True)) as db, db:
         try:
             db.execute("PRAGMA synchronous=FULL")
@@ -138,10 +208,7 @@ def journal():
             # No write has begun. The other issuer may already be advancing
             # this round, so recheck the ledger before retrying the same request.
             raise ValueError("ledger busy, recheck status before retrying") from exc
-        db.execute("""CREATE TABLE IF NOT EXISTS holds (
-            id TEXT PRIMARY KEY, lease TEXT UNIQUE, plan TEXT UNIQUE, grant_json TEXT,
-            queue TEXT, final TEXT)""")
-        db.execute("CREATE TABLE IF NOT EXISTS used (ref TEXT PRIMARY KEY, owner TEXT)")
+        _check_schema(db)
         yield db
 
 

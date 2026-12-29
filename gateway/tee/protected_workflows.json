@@ -1127,7 +1127,7 @@
       "symbol": "__module__"
     },
     {
-      "ast_sha256": "sha256:e738314d5084c3d39b700b6b9e09456ac645053509b26852c715e1f107942ce0",
+      "ast_sha256": "sha256:667c9d9790b66a3dd54aadc9437a9cab549b1e26164cfbf9322dad038154366c",
       "path": "scripts/muse_epoch_authority.py",
       "symbol": "__module__"
     },
@@ -1157,7 +1157,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:910ff40d9840af36f5b8adf2705a27067a8d16604f308285e4238653986536cb",
-  "protected_source_commit": "ac1315cd0bcd5cad1f65cdfb9f1319ccfd9084cc",
+  "manifest_hash": "sha256:b5ca5aa35764835e57d387917ce0ac0730a8484a8801e0ccb2a8f4d2db890208",
+  "protected_source_commit": "8b574bd8c297b2b562dcda9bfd410f06d4e06f0d",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

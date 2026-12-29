@@ -4,7 +4,7 @@ This file routes agents to the rules of the Subnet 71 (SN71) repository. `CLAUDE
 
 ## Delivery
 
-- Send an external message only when the user explicitly requests that message and its destination. Report reviews to the user; never start a Slack, Discord or email posting workflow from a review.
+- Pranav authorizes routine OpenCrawl posts on his tasks. Other sends need approved text and recipient. Report reviews to the user; never start a Slack, Discord or email posting workflow from a review.
 - Make the smallest durable change. New production dependencies need approval. Preserve user data, unrelated files and requested functionality unless removal is authorized.
 - The owning task tests, pushes, merges and, where it applies, deploys and verifies live. Use the canonical controllers and shared release locks: `gw_restart.sh` on the gateway host for the gateway, `scripts/restart_arena_pair.py` with `--deployment-lock` for the Arena pair. Wait for a held lock, then check what is already live.
 - Branch from the latest `origin/main` or continue the PR's branch. Never force-push or rewrite shared history. Report overlapping work to the task that owns it.

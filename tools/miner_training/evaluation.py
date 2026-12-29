@@ -161,6 +161,7 @@ def score(args, grant, policy, bill, archive_path, evidence):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     subs = cli.add_subparsers(dest="action", required=True)
+    subs.add_parser("init-journal", help="Create the private ledger once. Refuse any existing file.")
     quote = subs.add_parser("quote")
     quote.add_argument("slate", type=Path)
     quote.add_argument("policy", type=Path)
@@ -190,6 +191,10 @@ def main(argv=None):
         if action in ("settle", "score"):
             p.add_argument("--archive", type=Path, required=action == "score")
     args = cli.parse_args(argv)
+    if args.action == "init-journal":
+        funding.init_journal()
+        print(json.dumps(dict(initialized=True, authorized=False)))
+        return
     if args.action == "quote":
         write(args.out, funding.quote(read(args.slate), args.slate_sha256, args.lease,
                                       read(args.policy), args.expires, payer_id=args.payer_id))

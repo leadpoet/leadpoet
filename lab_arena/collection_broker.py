@@ -193,14 +193,14 @@ def provider_price_limits(price):
     }
 
 
-def _verified_opus_endpoint(body, selected, model):
+def _verified_opus_endpoint(body, selected, model, *, allow_missing_tag=False):
     """Require the served endpoint. The requested route is not proof of service."""
     # The caller checks revision and unique selection. Per-attempt details are
-    # optional. The signed attempt count and selected endpoint tag are mandatory.
+    # optional. Missing tags require the separately verified prospective path.
     route = "google-vertex/global"
     metadata = body["openrouter_metadata"]
     if (body.get("provider") != "Google" or selected.get("provider") != "Google"
-            or selected.get("tag") != route
+            or (selected.get("tag") != route and not (allow_missing_tag and "tag" not in selected))
             or type(metadata.get("attempt")) is not int or metadata["attempt"] != 1
             or any(not isinstance(r, dict) or type(r.get("selected")) is not bool
                    for r in metadata["endpoints"]["available"])):
@@ -214,6 +214,116 @@ def _verified_opus_endpoint(body, selected, model):
     return (attempt.get("provider") == "Google" and attempt.get("status") == 200
             and attempt.get("model") in (model, selected["model"])
             and ("tag" not in attempt or attempt["tag"] == route))
+
+
+def prospective_opus_location(wire, raw, signed, identity, job, request_id, cost, reserve, generation):
+    """Verify a fresh signed exchange against its pinned identity and registered job.
+
+    Returns served_tag_verified or served_location_unverified. The caller must
+    supply a verified vault identity and independently reconcile the native bill
+    before grading. The signed response binds its usage field, not the ledger.
+    No signed data is modified and this function cannot authorize a dispatch.
+    """
+    from lab_arena import collection_sales_studies as studies, collection_sales_workflows as sales
+    from lab_arena import ranked_campaign as ranked
+    from lead_order_vault import trust, vault
+    from lead_order_vault.envelope import RECEIPT_SCHEMA
+
+    try:
+        if not studies.prospective_opus_request(job, request_id):
+            return None
+        doc = trust.verify_signed(identity, signed)
+        request = sales._parse(wire)
+        vault.check_evaluation_body(request, len(wire))
+        model = job["model"]
+        if (ranked.wire_bytes(request) != wire or request["model"] != model
+                or request["provider"] != sales.policy(model)
+                or request["provider"].get("only") != ["google-vertex/global"]
+                or request["provider"].get("zdr") is not False
+                or request.get("reasoning") != sales.OPUS_MEDIUM or request["max_tokens"] != 8192
+                or set(request) != {"model", "provider", "reasoning", "usage", "max_tokens",
+                                    "messages", "response_format"}
+                or doc["schema"] != RECEIPT_SCHEMA or not identity["boot_id"]
+                or doc["boot_id"] != identity["boot_id"] or doc["provider"] != "openrouter"
+                or doc["method"] != "POST" or doc["host"] != "openrouter.ai"
+                or doc["path"] != "/api/v1/chat/completions"
+                or doc["target_sha256"] != digest(b"/api/v1/chat/completions")
+                or doc["outcome"] != "response" or type(doc["response_status"]) is not int
+                or doc["response_status"] != 200
+                or doc["standing_job"] != job["job_id"] or doc["miner_hotkey"] != job["miner_hotkey"]
+                or doc["standing_request"] != request_id or doc["request_sha256"] != digest(wire)
+                or doc["response_sha256"] != digest(raw)):
+            return None
+        reply = provider_costs.parse_openrouter_bill(raw)
+        bill = provider_costs.openrouter_cost(reply)
+        if (not isinstance(generation, str) or not generation or reply.get("id") != generation
+                or doc.get("generation_id") != generation or bill is None
+                or type(cost) is not int or type(reserve) is not int
+                or not 0 < cost == bill.microusd <= reserve):
+            return None
+        # A cut has no signed visible transcript. Retain the failed response and
+        # its charge through the normal capture path without continuing it.
+        binding = vault._evaluation_response_binding(request["messages"], raw)
+        if not binding or any(doc.get(k) != v for k, v in binding.items()):
+            return None
+        (pick,) = reply["choices"]
+        message = pick["message"]
+        if (reply.get("error") or pick.get("error") or pick.get("finish_reason") != "stop"
+                or pick.get("native_finish_reason") in ("length", "max_tokens", "content_filter")
+                or any(message.get(k) for k in ("refusal", "tool_calls", "function_call"))):
+            return None
+        meta = reply["openrouter_metadata"]
+        available = meta["endpoints"]["available"]
+        if not isinstance(available, list):
+            return None
+        selected = [r for r in available if isinstance(r, dict) and r.get("selected") is True]
+        if (reply.get("model") not in (model, ranked.REVISIONS[model]) or len(selected) != 1
+                or selected[0].get("model") != ranked.REVISIONS[model]
+                or not _verified_opus_endpoint(reply, selected[0], model, allow_missing_tag=True)):
+            return None
+
+        route = "google-vertex/global"
+        rows = [reply, meta, meta["endpoints"], selected[0]]
+        if "attempts" in meta:
+            attempt = meta["attempts"][0]
+            if (type(attempt.get("status")) is not int or attempt["status"] != 200
+                    or ("selected" in attempt and attempt["selected"] is not True)):
+                return None
+            rows.append(attempt)
+        for row in rows:
+            if (("model" in row and row["model"] not in (model, ranked.REVISIONS[model]))
+                    or any(type(row[k]) is not int or row[k] != 1
+                           for k in ("attempt", "attempt_number") if k in row)
+                    or any(type(row[k]) is not int or row[k] != 0
+                           for k in ("fallback_count",) if k in row)
+                    or any(row[k] != route for k in ("tag", "route", "provider_route", "endpoint_tag",
+                                               "requested_route") if k in row)
+                    or any(row[k] != "Google" for k in ("provider", "provider_name",
+                                                        "requested_provider") if k in row)
+                    or any(row[k] != model for k in ("requested", "requested_model") if k in row)
+                    or any(row[k] is not False for k in ("fallback", "used_fallback", "fallback_used",
+                                                         "is_fallback", "allow_fallbacks", "is_byok") if k in row)
+                    or ("strategy" in row and row["strategy"] != "direct")
+                    or any(row[k] != "global" for k in ("selected_region", "selected_location") if k in row)):
+                return None
+        # Root metadata.region identifies the router edge. Only a selected
+        # endpoint or attempt can make an explicit serving-location claim.
+        for row in [selected[0], *([meta["attempts"][0]] if "attempts" in meta else [])]:
+            if any(row[k] != "global" for k in ("region", "location", "provider_region",
+                                                "serving_region", "served_region",
+                                                "serving_location", "served_location") if k in row):
+                return None
+        # Validate the observed summary format if supplied. Unknown formats
+        # cannot establish consistent evidence and fail closed.
+        if "summary" in meta and meta["summary"] != f"available={len(available)}, selected=Google":
+            return None
+        if "total" in meta["endpoints"]:
+            total = meta["endpoints"]["total"]
+            if type(total) is not int or total < len(available):
+                return None
+        return "served_tag_verified" if "tag" in selected[0] else "served_location_unverified"
+    except (trust.TrustError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, OverflowError):
+        return None
 
 
 def _direct_license_route(model, tag):
@@ -856,8 +966,19 @@ class CollectionBroker:
             )
             if (request_id.startswith("eval-") or pair) and not identity_mismatch:
                 if original_opus:
-                    identity_mismatch = (response.internal_provenance is not None
-                                         or not _verified_opus_endpoint(body, selected[0], model))
+                    if studies.prospective_opus_batch(batch, model):
+                        # Both tagged and untagged responses must pass the same
+                        # authenticated check. Never amend the signed response.
+                        location = None
+                        if (response.internal_provenance is None and scoped is not None
+                                and scoped.receipt is not None):
+                            location = prospective_opus_location(
+                                content, response.body, scoped.receipt, getattr(scoped.vault, "_identity", {}),
+                                self.job, request_id, cost, reserve, upstream_id)
+                        identity_mismatch = location not in ("served_tag_verified", "served_location_unverified")
+                    else:
+                        identity_mismatch = (response.internal_provenance is not None
+                                             or not _verified_opus_endpoint(body, selected[0], model))
                 else:
                     identity_mismatch = selected[0].get("tag", self.routes[model]) != self.routes[model]
             if url == "https://openrouter.ai/api/alpha/decisions" and scoped is not None:

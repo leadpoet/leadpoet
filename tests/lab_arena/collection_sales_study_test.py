@@ -374,6 +374,19 @@ def test_the_migrations_differ_from_the_reviewed_ones_only_where_named(study):
         prepare.pin(NAME, SOURCE, *bundle())
 
 
+def test_disabled_registration_emits_no_opening_or_later_wave(study):
+    _, entry, rows, scopes = study
+    files = prepare.migrations("sales-fresh-toy", "Fresh toy", entry, rows, scopes, 1188,
+                               register_disabled=True)
+    assert list(files) == ["1188-fresh-toy-register-disabled.sql"]
+    text = next(iter(files.values()))
+    assert "max_spend_microusd,false FROM pg_temp.eval_1188_windows" in text
+    assert "VALIDATE CONSTRAINT collection_synthetic_key_scope" in text
+    assert "a.enabled IS DISTINCT FROM false" in text
+    assert "UPDATE arena_ops.approved_scopes" not in text
+    assert "DROP TABLE pg_temp.eval_1188_windows;" in text
+
+
 def test_the_module_text_loads_back(study):
     _, entry, *_ = study
     space = {}
@@ -553,6 +566,34 @@ def test_opus_workflows_reject_repeats_and_overflow_reordering():
                    dict(overflow=["0", "1"]), dict(other=["b"])):
         with pytest.raises(ValueError, match="order"):
             ready._check_opus_order(routing, valid | change)
+
+
+def test_confirm_1315_registration_matches_the_independent_receipt():
+    from lab_arena import collection_sales_studies as studies
+
+    name = "opus-confirm-1315"
+    bid = "pool-37cb1efa123bf227844d2f26b750bef66fd80f95ea785d3fad8e6eafb477cbca"
+    entry = studies.STUDIES[name]
+    assert entry["batches"] == {bid: 1440} and index.BATCHES[bid] == 1440
+    assert ranked.digest({name: entry}) == "1ad7ce6af75d7e4b7bcef0460c4ca993cb2325df3e8d627b834845bf95910bc5"
+    assert bid not in studies.OPUS_RETENTION_BATCHES
+    with pytest.raises(ValueError, match="unapproved Opus batch"):
+        sales.opus_plan(name)
+    card, prefix, count = studies.OPUS_COMPARISONS[name]
+    scenarios = [f"{prefix}w1d1-s{i+1}" for i in range(count)]
+    receipts = list(sales._receipt_plan(bid, 1, 1, scenarios, ranked.OPUS_56, 192185))
+    scopes = [dict(summary, wave=1, opening=i == 0) for i, (_, _, _, summary) in enumerate(receipts)]
+    assert [s["slot_count"] for s in scopes] == [2] + [20] * 71 + [18]
+    assert prepare.digest_of(scopes) == "90909401441afeaec930142495ff2362cab3ceb1da18a0f3e0a7ce85da536df2"
+    ids = [s["scope_sha256"] for s in scopes]
+    assert ranked.digest({name: dict(registration=entry, scopes=sorted(ids))}) == (
+        "b522f880c62ed7a1910e114e20068a6360c2da98f95a8a02a4e9211dc6baa4c9")
+    row = dict(bid=bid, model=ranked.OPUS_56, route="google-vertex/global", wave=1, depth=1,
+               slots=count, cap=192185, scopes=ids)
+    files = prepare.migrations(card, "Opus Confirm 1315", entry, [row], scopes, 1272, register_disabled=True)
+    (filename, sql), = files.items()
+    assert filename == "1272-opus-confirm-1315-register-disabled.sql"
+    assert Path(prepare.__file__).with_name(filename).read_bytes() == sql.encode()
 
 
 def test_1252_public_batch_is_distinct_from_retention_approval(monkeypatch):

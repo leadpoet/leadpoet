@@ -19,6 +19,7 @@ folder. One-model Opus comparisons require an independent match to the saved Gli
 # entry in STUDIES must pin the complete design, inputs and exact native batch.
 OPUS_COMPARISONS = {
     "opus-decision-1252": ("opus-decision-2026-12-28", "OpusOriginalDecision", 3168),
+    "opus-confirm-1315": ("opus-confirm-2026-12-29", "OpusOriginalConfirm", 1440),
     "opus-escalation-1267-5": ("opus-escalation-2026-12-28", "OpusOriginalEscalation5", 1608),
     "opus-escalation-1267-7": ("opus-escalation-2026-12-28", "OpusOriginalEscalation7", 1608),
     "opus-escalation-1267-9": ("opus-escalation-2026-12-28", "OpusOriginalEscalation9", 1584),
@@ -65,6 +66,30 @@ def approved_opus_batch(batch, model):
     pins = STUDIES[name]
     return (pins["prefix"] == prefix and pins["models"] == [model]
             and pins["batches"] == {batch: count})
+
+
+def prospective_opus_batch(batch, model):
+    """Only separately registered future comparisons can use the new evidence rule."""
+    name = OPUS_RETENTION_BATCHES.get(batch) if isinstance(batch, str) else None
+    allowed = (name == "opus-confirm-1315" or name in OPUS_ROUTING
+               or name in ("opus-escalation-1267-5", "opus-escalation-1267-7",
+                           "opus-escalation-1267-9"))
+    return allowed and approved_opus_batch(batch, model)
+
+
+def prospective_opus_request(job, request):
+    """Check the native job and turn as well as the separately approved batch."""
+    from lab_arena.ranked_campaign import OPUS_56
+
+    batch = job.get("batch_id")
+    if not prospective_opus_batch(batch, job.get("model")):
+        return False
+    name = OPUS_RETENTION_BATCHES[batch]
+    count = STUDIES[name]["batches"][batch]
+    return (job.get("model") == OPUS_56 and job.get("mode") == "live"
+            and type(job.get("attempt")) is int and job["attempt"] == 1
+            and type(job.get("slot")) is int and 0 <= job["slot"] < count
+            and request in {f"eval-{i}" for i in range(len(opus_caps(name)))})
 
 
 STUDIES = {'fresh-code-832': {'prefix': 'SalesFreshCode',

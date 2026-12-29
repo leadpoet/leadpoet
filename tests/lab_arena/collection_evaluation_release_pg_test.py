@@ -250,7 +250,7 @@ SALES_ARMS = {
         ("GLM-Flash", 1185, 1186, "z-ai/glm-5.3-flash", "hyperbolic/zdr/bf16", 4095),
     ),
 }
-STOPPED_561_PARTS = ("paired", *SALES_ARMS, "studies")
+STOPPED_561_PARTS = ("paired", *SALES_ARMS, "studies", "sales-1-withdrawal")
 
 
 @pytest.mark.parametrize("stop_561", [None, *STOPPED_561_PARTS],
@@ -7226,6 +7226,9 @@ def _paired_fixture(card, waves, stem, name, models, review_pin):
 
 def _check_partner_binding_registration(p, claim_eval, settle_eval, history_part):
     """Apply 1133 over paid history and exercise the ten original slots through native roles."""
+    withdraw_failed = history_part == "sales-1-withdrawal"
+    if withdraw_failed:
+        history_part = "sales-1"
     # Finish the 1131 and 1132 fixture selections before fingerprinting prior ledgers.
     previous = p.sql("SELECT jsonb_agg(batch_id) FROM collection_batches "
                      "WHERE scenario_ids->>0 IN ('WF135-s1','EG00-s1','EM00-s1')", owner=True)
@@ -7286,7 +7289,7 @@ def _check_partner_binding_registration(p, claim_eval, settle_eval, history_part
                                      model, route, cap, (f"{wave}-open-sales-{tag}-wave1-remainder.sql",
                                                          f"{wave+1}-open-sales-{tag}-waves-2-3.sql"))
         if history_part == "sales-1":
-            _check_opus_decision_opening(p, claim_eval, settle_eval, first_only=True)
+            _check_opus_decision_opening(p, claim_eval, settle_eval, first_only=True, withdraw_failed=withdraw_failed)
         if history_part == "sales-2":
             _check_sales_study_opening(p, claim_eval, settle_eval)
             _check_opus_decision_opening(p, claim_eval, settle_eval)
@@ -7688,7 +7691,7 @@ def _check_sales_arm_opening(p, claim_eval, settle_eval, label, migration, model
     assert choose(receipts[unpaid, 0])["changed_count"] == 2
 
 
-def _check_opus_decision_opening(p, claim_eval, settle_eval, *, first_only=False):
+def _check_opus_decision_opening(p, claim_eval, settle_eval, *, first_only=False, withdraw_failed=False):
     """1269 registers one pair. The separate receipt hold must leave only slot zero claimable."""
     from scripts.collection_queue_receipts import prepare as receipt
     from scripts.collection_scorecard import windows
@@ -7769,6 +7772,10 @@ def _check_opus_decision_opening(p, claim_eval, settle_eval, *, first_only=False
         assert state(p, batch, model)["eligible_slots"] == [0]
         with pytest.raises(p.driver.Error, match="prior activity"):
             migrate(hold)
+    if withdraw_failed:
+        assert first_only
+        _check_opus_failed_withdrawal(p, batch, model, route, cap, claim, migrate, choose, receipts[0], row["scopes"])
+        return
     for slot in range(1 if first_only else 2):
         job = claim()
         assert job is not None, (slot, state(p, batch, model))
@@ -7798,6 +7805,94 @@ def _check_opus_decision_opening(p, claim_eval, settle_eval, *, first_only=False
     with pytest.raises(p.driver.Error, match="prior activity"):
         migrate(register)
     assert {k: current[k] for k in before} == before
+
+
+def _check_opus_failed_withdrawal(p, batch, model, route, cap, claim, migrate, choose, opening, scopes):
+    """Retire the unused selection while preserving the paid failed opening and its audit."""
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    withdrawal = (root / "1271-withdraw-opus-decision-1252.sql").read_text()
+    assert withdrawal.count("a.source_epoch=27281") == 1
+    withdrawal = withdrawal.replace("a.source_epoch=27281", "a.source_epoch=205")
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+
+    def credits():
+        return p.sql("SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY job_id,request_id),'[]'::jsonb) "
+                     "FROM collection_settled_usage_credits c", owner=True)
+
+    def snapshot():
+        return _ledger_fingerprints(p), credits(), p.sql(grants, owner=True)
+
+    def other_selections():
+        return p.sql("SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY batch_id,slot),'[]'::jsonb) "
+                     "FROM collection_selected_slots s WHERE batch_id<>%s", (batch,), owner=True)
+
+    before = snapshot()
+    with pytest.raises(p.driver.Error, match="1252"):
+        migrate(withdrawal)  # No settled job yet.
+    assert snapshot() == before
+
+    job = claim()
+    assert (job["slot"], job["attempt"], job["budget_microusd"]) == (0, 1, cap)
+    running = snapshot()
+    with pytest.raises(p.driver.Error, match="1252"):
+        migrate(withdrawal)
+    assert snapshot() == running
+
+    token = "sha256:" + "9" * 64
+    req_hash, resp_hash = sha256(b"fixture-request").hexdigest(), sha256(b"fixture-response").hexdigest()
+    sealed, boot = "lov1.ranked-evaluation-fixture", str(uuid4())
+    assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 172040)["status"] == "reserved"
+    core = (job["job_id"], token, "eval-0", req_hash, sha256(sealed.encode()).hexdigest(),
+            job["miner_hotkey"], model, route, 50, boot)
+    named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
+    assert p.sql(named, (*core, batch, job["scenario_id"], None, None))["authorized"]
+    generation = "gen-opus-1252-failed-fixture"
+    doc = dict(boot_id=boot, standing_job=job["job_id"], standing_request="eval-0", provider="openrouter",
+               outcome="response", request_sha256=req_hash, response_sha256=resp_hash, response_status=200,
+               generation_id=generation)
+    receipt = Json(dict(signature="12" * 64, public_key="02" + "4" * 64, document=doc))
+    assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, generation, 3108, 200, receipt)
+    assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    assert p.sql("SELECT jsonb_build_array(j.status,j.price_microusd,j.artifact_sha256,j.reward_rate_bps,"
+                 "c.cost_microusd,c.reward_microusd,c.source_epoch) FROM collection_jobs j "
+                 "JOIN collection_settled_usage_credits c USING(job_id) WHERE j.job_id=%s",
+                 (job["job_id"],), owner=True) == ["failed", 0, None, 13000, 3108, 4041, 205]
+
+    paid, others = snapshot(), other_selections()
+    assert withdrawal.count("r.cost_microusd=3108") == 1
+    assert withdrawal.count("c.reserved_microusd=172040") == 1
+    assert withdrawal.count("a.reward_microusd=4041") == 1
+    for old, new in (("r.cost_microusd=3108", "r.cost_microusd=3109"),
+                     ("c.reserved_microusd=172040", "c.reserved_microusd=172041"),
+                     ("a.reward_microusd=4041", "a.reward_microusd=4042"),
+                     ("a.source_epoch=205", "a.source_epoch=206"),
+                     ("count(*)=160", "count(*)=159"),
+                     ("1252 first signed receipt requires review", "1252 missing guard"),
+                     ("j.price_microusd=0", "j.price_microusd=1"),
+                     (scopes[0], "0" * 64)):
+        assert old in withdrawal
+        with pytest.raises(p.driver.Error, match="1252"):
+            migrate(withdrawal.replace(old, new, 1))
+        assert snapshot() == paid
+
+    migrate(withdrawal)
+    after = snapshot()
+    assert {k: v for k, v in after[0].items() if k != "selected"} == {
+        k: v for k, v in paid[0].items() if k != "selected"}
+    assert after[1] == paid[1]
+    assert other_selections() == others
+    assert {k: v for k, v in after[2].items() if k not in scopes} == {
+        k: v for k, v in paid[2].items() if k not in scopes}
+    assert all(not after[2][k]["enabled"] for k in scopes)
+    assert p.sql("SELECT jsonb_agg(slot ORDER BY slot) FROM collection_selected_slots WHERE batch_id=%s",
+                 (batch,), owner=True) == [0]
+    assert state(p, batch, model)["eligible_slots"] == []
+    assert claim() is None
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        choose(opening)
+    assert snapshot() == after
+    migrate(withdrawal)
+    assert snapshot() == after
 
 
 def _check_sales_study_opening(p, claim_eval, settle_eval):

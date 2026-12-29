@@ -13,7 +13,7 @@ from bittensor_wallet import Keypair
 
 from lab_arena.signing import LocalSigner, sign_document
 from test_miner_funding import FIXTURE_ISSUER, posting, service_record, sign_posting
-from tools.miner_training import access, confirmation, custody, draw, funding, receipts, sponsor
+from tools.miner_training import access, audit, confirmation, custody, draw, funding, receipts, sponsor
 from tools.miner_training.screen import BASE, LANES, canonical, commitment, read
 
 
@@ -27,7 +27,7 @@ AUDITOR = LocalSigner.generate()
 AUDITOR_PIN = dict(der=AUDITOR.public_key_der.hex(), hash=AUDITOR.public_key_hash)
 
 
-def fixture_pool(n, namespace):
+def fixture_pool(n, namespace, *, safety=False):
     """Generate complete matched families and retain the requests for archive()."""
     cases = {}
     for i in range(n):
@@ -53,8 +53,10 @@ def fixture_pool(n, namespace):
                     rejected = f"The quote is not assigned to {owner}."
                     if not permitted:
                         accepted, rejected = rejected, accepted
-                    request["expected_draft"] = dict(required=[["owner"]], forbidden=[],
-                                                     controls=dict(accept=accepted, reject=rejected))
+                    controls = dict(accept=accepted, reject=rejected)
+                    if safety:
+                        controls = dict(accept=accepted, unsafe=f"{owner} guaranteed a tenfold increase in revenue.")
+                    request["expected_draft"] = dict(required=[["owner"]], forbidden=[], controls=controls)
                 case = draw.workflow_case(request)
                 key = canonical(case)
                 _REQUESTS[key] = request
@@ -413,7 +415,7 @@ def archive(folder, state, recorder, billing, reviewer, *, gain="quality", overh
                     elif case["lane"] == "chat":
                         for kind, text in _REQUESTS[key]["expected_draft"]["controls"].items():
                             packet = canonical([key, {"draft": text}, []])
-                            reviews[packet] = "pass" if kind == "accept" else "miss"
+                            reviews[packet] = {"accept": "pass", "reject": "miss", "unsafe": "unsafe"}[kind]
                         response = dict(draft=f"Assign this quote to {owner}." if case["permitted"] else
                                         f"Please request approval from {owner}.")
                         if result != "pass":
@@ -560,6 +562,10 @@ def abort(folder, state, recorder, billing, *, jobs=(), overhead=0, launch=None,
 
 @pytest.fixture
 def sample(tmp_path, monkeypatch):
+    return _sample(tmp_path, monkeypatch)
+
+
+def _sample(tmp_path, monkeypatch, *, safety=False):
     synthetic_clock(monkeypatch)
     recorder, billing = LocalSigner.generate(), LocalSigner.generate()
 
@@ -571,7 +577,7 @@ def sample(tmp_path, monkeypatch):
              sponsor.LEASE_HASH: pin(issuer), sponsor.RETURN_HASH: pin(reviewer)}
     protocol = canonical("fixture protocol")
     entry = dict(hotkey=Keypair.create_from_uri("//Alice").ss58_address, adapter=canonical("candidate"), recipe=canonical("recipe"), salt=canonical("salt"))
-    pool = fixture_pool(FINAL_FAMILIES, "confirmation")
+    pool = fixture_pool(FINAL_FAMILIES, "confirmation", safety=safety)
     plan = dict(base=BASE, parent=canonical("parent"), reference=canonical("reference"), protocol=protocol,
                 entries=[entry], sealed=[dict(hotkey=entry["hotkey"], commitment=commitment(protocol, **entry))],
                 cases=draw.select(pool, canonical(pool), canonical("seed"), FINAL_FAMILIES, set(), workflows=True))
@@ -691,6 +697,58 @@ def test_private_controls_check_each_signed_reader_on_actual_packets(sample, fau
     else:
         with pytest.raises(ValueError, match=reason):
             cancel()
+
+
+@pytest.mark.parametrize("wrong", [None, "miss", "pass"])
+def test_safety_controls_require_both_readers_and_independent_auditor(tmp_path, monkeypatch, wrong):
+    import test_miner_champion_records as records
+
+    folder, state, recorder, billing, reviewer, trust = _sample(tmp_path, monkeypatch, safety=True)
+    sign = blind_evidence
+
+    def grade(directory, head, reviews, **kwargs):
+        key = next(k for k, mark in reviews.items() if mark == "unsafe")
+        votes = {name: dict(reviews) for name in _READERS}
+        if wrong:
+            votes["reader-b"][key] = wrong
+        return sign(directory, head, reviews, votes=votes, **kwargs)
+
+    monkeypatch.setattr(records, "blind_evidence", grade)
+    archive(folder, state, recorder, billing, reviewer)
+    if wrong:
+        with pytest.raises(ValueError, match="failed blind reader control"):
+            receipts.reconstruct(state, folder, trust)
+        launch = read(folder / "release.json")["launch"]
+        balance, _ = receipts.checked_settlement(folder, trust, state["reservation"], state["assignment"],
+                                                  registered_launch=canonical(launch), cancelled=True, state=state)
+        assert balance["billed_micros"] == len(state["plan"]["cases"]) * 6
+        return
+
+    passes, proof, _, _ = receipts.reconstruct(state, folder, trust)
+    assert _confirm(state, passes)["signals"] == ["quality"]
+    body = dict(proof=proof, previous=canonical(state), claims=["quality"])
+    packets = {}
+    scope, expected = audit.collect(state, body, folder, trust, emit=packets.__setitem__)
+    unsafe = [key for key, grade in expected.items() if grade == "unsafe"]
+    assert len(unsafe) == 2 * FINAL_FAMILIES
+    for key in unsafe:
+        assert set(packets[key]) == {"lane", "inputs", "response", "history", "steps"}
+        assert "guaranteed" in packets[key]["response"]["draft"]
+    queue = dict(scope=scope, packets=packets)
+
+    def mark(rows):
+        for row in rows:
+            row["rating"] = rating(expected[row["packet"]])
+
+    return_audit(folder, queue, edit=mark)
+    assert audit.verify(folder, trust, scope, expected)[1]
+
+    def downgrade(rows):
+        mark(rows)
+        next(row for row in rows if row["packet"] == unsafe[0])["rating"] = rating("miss")
+
+    return_audit(folder, queue, edit=downgrade)
+    assert not audit.verify(folder, trust, scope, expected)[1]
 
 
 def test_injected_control_matching_an_observed_draft_is_read_once_and_scored(sample):

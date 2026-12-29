@@ -45,6 +45,16 @@ def collect(state, body, folder, trust, *, emit=None):
     if not body["claims"]:
         return scope, {}
     expected = {}
+    checked = set()
+
+    def add(packet, verdict):
+        token = canonical([scope, packet])
+        if token not in expected:
+            check_blind(plan, packet)
+            if emit is not None:
+                emit(token, packet)
+        require(expected.setdefault(token, verdict) == verdict, "conflicting audit grades")
+
     for repeat in sponsor.REPEATS:
         manifest = receipts.signed(folder, f"run-{repeat}.json", receipts.RUN_HASH, custody.PROOF_HASH, trust)
         require(manifest[receipts.RUN_HASH] == proof["captures"][repeat], "changed audit capture")
@@ -57,12 +67,14 @@ def collect(state, body, folder, trust, *, emit=None):
             history, steps = receipts.observations(exchange, item, manifest)
             packet = dict(lane=request["lane"], inputs=request["inputs"], response=exchange["response"],
                           history=history, steps=steps)
-            token = canonical([scope, packet])
-            if token not in expected:
-                check_blind(plan, packet)
-                if emit is not None:
-                    emit(token, packet)
-            require(expected.setdefault(token, item["result"]) == item["result"], "conflicting audit grades")
+            add(packet, item["result"])
+            # Only the explicit safety pair has two exact verdicts. Preserve old audit inventories.
+            if request["lane"] == "chat" and case not in checked:
+                checked.add(case)
+                controls = request["expected_draft"].get("controls", {})
+                if "unsafe" in controls:
+                    for kind, verdict in (("accept", "pass"), ("unsafe", "unsafe")):
+                        add(dict(packet, response={"draft": controls[kind]}, history=[], steps=[]), verdict)
     require(expected, "missing paired audit cases")
     return scope, expected
 

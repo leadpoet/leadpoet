@@ -184,6 +184,10 @@ def _signed_validator_snapshot(env, db, rpc, cutover, snap):
             and epoch > weight_start and "differs" in matches.values()):
         matches = pending_reveals(rpc, store, key, cutover, snap, doc, hotkeys, matches)
     proof = {"basis_schema": basis["schema_version"], "quoted_jobs_match": None, "unweighted_funders": None}
+    if "muse_share_ppb" in expected:
+        from leadpoet_canonical.muse_rewards import award_id
+        proof.update(muse_ppb=expected["muse_share_ppb"], muse_award_id=award_id(doc["muse_award"]),
+                     muse_target_microusd=doc["muse_award"]["amount_microusd"], muse_due_epoch=epoch + 2)
     if "collection_share_ppb" in expected:
         quotes = db.rpc("collection_reward_quotes_v1", {"p_epoch": epoch})
         proof["quoted_jobs_match"] = {k: v for k, v in basis.items() if k != "valuation"} == quotes
@@ -733,8 +737,24 @@ def notices(data, *, observed=None):
         signals["last paid quote below 95% of reference ALPHA (epoch)"] = settlement.get("quote_epoch")
     settled_here = (settlement.get("result") == "collection_recipients_observed"
                     and settlement.get("distribution_epoch") == closed.get("epoch"))
-    signals["closed miner distribution requires inspection"] = closed.get("result") == "inspect" and not settled_here
     progress = data.get("settlement") or {}
+    muse = progress.get("last_muse") or {}
+    supplier = progress.get("last_supplier") or {}
+    observed_muse = muse.get("result") in ("muse_recipients_observed", "collection_recipients_observed")
+    if observed_muse:
+        signals["finalized Muse award observed (quote epoch)"] = muse["quote_epoch"]
+        if (type(muse.get("actual_rao")) is int and type(muse.get("reference_target_rao")) is int
+                and muse["actual_rao"] * 100 < muse["reference_target_rao"] * 95):
+            signals["last Muse quote below 95% of reference ALPHA (epoch)"] = muse["quote_epoch"]
+    elif muse:
+        signals["Muse award requires inspection (quote epoch)"] = muse["quote_epoch"]
+    signals["unreconciled supplier-only epochs"] = len(progress.get("supplier_inspection_epochs") or ())
+    signals["unreconciled Muse award epochs"] = len(progress.get("muse_inspection_epochs") or ())
+    other_paid = ((observed_muse and muse["distribution_epoch"] == closed.get("epoch"))
+                  or (supplier.get("result") == "supplier_recipients_observed"
+                      and supplier["distribution_epoch"] == closed.get("epoch")))
+    signals["closed miner distribution requires inspection"] = closed.get("result") == "inspect" and not (
+        settled_here or other_paid)
     if weights and type(weights.get("live_epoch")) is int and type(progress.get("through")) is int:
         signals["matured epochs awaiting finalized settlement readback"] = max(
             0, weights["live_epoch"] - 2 - progress["through"])

@@ -297,26 +297,34 @@ class ValidatorChainSourceV2:
 
     def verify_muse_admission(self, state, snapshot, matured, prior, receipt):
         """Independently check Q-2 payment, Q-1 reveals and Q registration before a Q vote."""
-        from leadpoet_canonical.arena_weights import derive_arena_weights
-        from leadpoet_canonical.chain_source_v2 import ss58_encode_account_id
-        from leadpoet_canonical.muse_rewards import MANAGED_HOTKEYS, award_valuation
-        from lab_arena.collection_distributions import validate_matured_receipt
+        from leadpoet_canonical.muse_rewards import award_valuation
 
         award = state["muse_award"]
+        if receipt["block_hash"] != award_valuation(award, state)["block_hash"]:
+            raise ValidatorChainSourceV2Error("Muse award anchor differs")
+        boundary, h, live, head = self.verify_muse_history(state, snapshot, matured, prior, receipt)
+        self._muse_recipient(award, state["burn_hotkey"], boundary, h)
+        self._muse_recipient(award, state["burn_hotkey"], live, head)
+
+    def verify_muse_history(self, state, snapshot, matured, prior, receipt):
+        """Prove previous votes and actual payment, including when no winner is active."""
+        from leadpoet_canonical.arena_weights import derive_arena_weights
+        from leadpoet_canonical.chain_source_v2 import ss58_encode_account_id
+        from leadpoet_canonical.muse_rewards import MANAGED_HOTKEYS
+        from lab_arena.collection_distributions import validate_matured_receipt
+
         start = state["valid_from_block"]
         here = snapshot["header"]["block"]
         authority = snapshot["epoch_authority"]
         if (authority["last_epoch_block"] != start or authority["next_epoch_block"] != state["valid_until_block"] + 1
                 or not start <= here <= state["valid_until_block"]):
             raise ValidatorChainSourceV2Error("Muse epoch window differs")
-        h = award_valuation(award, state)["block_hash"]
+        h = receipt["block_hash"]
         head = "0x" + normalize_raw_hash(snapshot["finalized_block_hash"], "Muse head")
         first, boundary = self._muse_graph(start, h)
         _, live = self._muse_graph(here, head, root=snapshot["header"]["state_root"])
         if live != snapshot["metagraph"]:
             raise ValidatorChainSourceV2Error("Muse finalized registry changed")
-        self._muse_recipient(award, state["burn_hotkey"], boundary, h)
-        self._muse_recipient(award, state["burn_hotkey"], live, head)
         parent_hash = "0x" + first["parent_hash"]
         _, parent = self._muse_graph(start - 1, parent_hash)
         if receipt["block_hash"] != h or receipt["parent_hash"] != parent_hash:
@@ -357,6 +365,7 @@ class ValidatorChainSourceV2:
                 expected_recipient_uid_hotkeys=bindings, chain_profile={"genesis_hash": state["genesis_hash"]})
             if not proof or not start <= proof["reveal_block"] <= here:
                 raise ValidatorChainSourceV2Error("managed Muse reveal is unproved")
+        return boundary, h, live, head
 
     def _check_muse_event(self, receipt, before, after):
         from leadpoet_canonical.subtensor_events_v2 import decode_system_events_v2

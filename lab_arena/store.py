@@ -386,6 +386,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "muse_receipt_v1": (("p_request", "jsonb"),),
     "muse_freeze_roster_v1": (("p_release", "text"),),
     "muse_epoch_evidence_v1": (("p_epoch", "bigint"),),
+    "muse_review_phase_v1": (("p_epoch", "bigint"), ("p_release", "text"), ("p_key", "text")),
     "muse_commit_v1": (("p_request", "jsonb"), ("p_block", "bigint"), ("p_hash", "text")),
     "collection_excluded_delivery_v1": (("p_action", "text"), ("p_pin", "text"), ("p_receipt", "text")),
     "collection_participation_work_v1": (),
@@ -1781,6 +1782,14 @@ class ArenaStore:
     def glimmer_freeze_roster(self, release: str) -> Dict[str, Any]:
         return _require_mapping(self._transport.rpc("muse_freeze_roster_v1", {"p_release": release}),
                                 "glimmer_freeze_roster")
+
+    def muse_review_phase(self, epoch, pin, key):
+        return self._transport.rpc("muse_review_phase_v1", {"p_epoch": epoch, "p_release": pin, "p_key": key})
+
+    def prepare_muse_capacity(self, epoch, value):
+        args = dict(p_epoch=epoch, p_boundary=value["block"], p_hash=value["block_hash"])
+        return (self._transport.rpc("collection_epoch_capacity_v1", dict(args, p_valuation=None)) is True
+                or self._transport.rpc("collection_epoch_capacity_v1", dict(args, p_valuation=value)) is True)
 
     def glimmer_epoch_evidence(self, epoch: int) -> Dict[str, Any]:
         return _require_mapping(self._transport.rpc("muse_epoch_evidence_v1", {"p_epoch": epoch}),

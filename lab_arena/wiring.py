@@ -154,6 +154,18 @@ class ChainReadsAdapter:
             self._cutover = chain_module.load_arena_cutover()
         return chain_module.current_settlement_epoch(self._chain, self._cutover)
 
+    def muse_boundary_age(self, start: int):
+        from Leadpoet.utils.subnet_epoch import read_subnet_epoch_snapshot
+        from datetime import datetime, timezone
+
+        head = self._chain.finalized_head()
+        digest = self._chain.finalized_block_hash(start, head=head)
+        boundary = read_subnet_epoch_snapshot(self._chain.epoch_subtensor(), netuid=71, block_hash=digest)
+        if boundary.current_block != start or boundary.last_epoch_block != start:
+            raise ValueError("incorrect Muse review boundary")
+        opened = datetime.fromisoformat(boundary.observed_at.replace("Z", "+00:00"))
+        return head.number - start, int(datetime.now(timezone.utc).timestamp()) - int(opened.timestamp())
+
     def accepted_weight_epoch_scope(self) -> Mapping[str, Any]:
         """Current finalized epoch bounds used to prevent premature snapshots."""
 

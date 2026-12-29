@@ -502,3 +502,25 @@ fresh finalized block observation. Stage the launch for `cutover_anchor.epoch + 
 using the owner procedure above. If the observation is more than 120 seconds old,
 rerun the price command for a fresh anchor. The first accepted live job fixes the
 paid settlement boundary. Previously signed states keep their original history.
+
+## Independent Muse award review
+
+The [participant contract](../tools/miner_training/README.md#one-glimmer-champion) is separate from ordinary collection. No reviewer login, tenure, credential, private evaluation, grant or timer comes with [the restricted functions](../scripts/1276-muse-review-window.sql). With no reviewed result, normal publication takes its existing path.
+
+An independent administrator must verify custody and the [closed-round replay](../scripts/muse_result_evidence.py) before any appointment. Pin the exact eligible winner, term, minimum reserve, release and independent public key in a reviewed release. Keep historical pins available. On replacement, close the old term at the first unused epoch and never extend an entitlement or overlap previously signed terms. Check that the full validator population required by the release can verify it. Exclude shared access through administration, migration, backups, recovery, application credentials and key policy. A database role name cannot prove custody.
+
+Only on the separately administered reviewer host, use the exact reviewed source and a dedicated KMS P-256 signing key outside the control of gateway, validators, entrant and ordinary deployment. The independently provisioned database login must be named `arena_muse_reviewer`, with no memberships in either direction, no inheritance, table grants, other service rights or ownership. Allow direct verify-full TLS with the independently pinned RDS CA. Use a private libpq password file and no `PG*` environment. Grant only schema usage and execution of `muse_review_frame_v1(bigint)` and `muse_review_authorize_v1(jsonb,jsonb,text,bigint)`. Confirm owner isolation separately before enabling it. Do not reuse the migration account. Never transfer private keys.
+
+Start [the reviewer](../scripts/muse_epoch_authority.py) under the reviewer's existing supervisor during the preceding epoch, after opening approval. Use one instance per term.
+
+```bash
+python3.11 -B -m scripts.muse_epoch_authority --serve --round-id "$ROUND" --reviewer-key-arn "$REVIEW_KEY_ARN" --ca "$RDS_CA"
+```
+
+A live connection arms the next approved epoch only. At boundary B for quote Q, prove the actual distribution paying Q−2 and all three Q−1 reveals before pricing. Exact identity, independent price, full debt, liabilities, claim locks, concurrent quote changes, measured timing and normalized weights can each veto the award. The gateway returns its existing pending response only with the exact active release and a live reader. End preparation at 45 finalized blocks or 540 seconds, whichever comes first. This leaves at least 315 scheduled blocks at the block cutoff. A committed grant lasts at most 120 seconds within that window. Any uncertainty leaves ordinary compensation first.
+
+The reviewer emits only a status and epoch. `authorized` records the review, `consumed` prohibits retry, and `accepted` ends publication attempts. Check the actual signed state to distinguish an award from ordinary fallback. On a lost response re-read the stored original. Never replace an uncertain grant. If the supervisor loses the session, ordinary processing continues. Do not issue a catch-up. Stop on authority drift, missing receipts or stale allocations and reconcile before another authorization.
+
+After Q+2, check the original settlement receipt and the collection watch's separate `last_muse` field. The award ID, UID, owner, three reveals, event and actual ALPHA must agree. The validator evidence route serves only a settlement referenced by a later award. At a final or missed epoch use the independent settlement record, never the presence of a successor. An observed shortfall is not a new liability to pay twice.
+
+The independent reviewer's owner-only `~/.sn71-review` directory preserves one record per reviewed epoch. An unfinished operation leaves `unresolved.json`. Stop and have the independent reviewer reconcile the original authorization, accepted state, chain outcomes and settlement before archiving that file outside the active path. Never clear it to force an award, retry an unknown effect or restore a different journal. The routine gateway has no access to this host or its signer.

@@ -637,6 +637,8 @@ For a service record, export exactly `provider`, `request_id`, `cost_micros`, `c
 
 For a sent Sales 1000 judge request, `receipt` points to a JSON record with `account`, `request`, `endpoint`, `provider_name` and `source`. Independently verify the account and route. A provider display name cannot identify the endpoint. Preserve the [OpenRouter generation lookup](https://openrouter.ai/docs/api/api-reference/generations/get-request-%26-usage-metadata-for-a-generation) under its digest in `source`. Verify the generation ID, model, name, cancellation state, absence of BYOK billing and exact `total_cost` before rounding. A failed attempt with no generation needs a null name and the independently reconciled zero-charge record under `source` with `account`, `request`, `currency` (`USD`), `status` (`no_charge`) and `cost_micros` (0). Missing usage or a timeout cannot prove a zero charge.
 
+Keep the original failure bytes. A plain transport diagnostic or a JSON prefix before the first value can be reconciled with independent evidence. Once any value has started, an incomplete or ambiguous JSON response leaves the reservation open for investigation. Never trim the response to clear it.
+
 After a lost acknowledgement, rerun the same `evaluation settle` command with `--recover`. Supply the unchanged grant, final bill, queue, archive and originals, including failed work. This reads a previously committed settlement and verifies its consumed references. It cannot create one. If evidence is missing, hold and investigate. Never reissue work to recover a receipt.
 
 Keep previous signed runs on their original pinned verifier. Never rewrite historical evidence or infer these source checks from an earlier replay.

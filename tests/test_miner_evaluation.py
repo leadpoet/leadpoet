@@ -197,17 +197,27 @@ def test_charge_failed_generation_but_never_score_it(comparison):
         score()
 
 
-@pytest.mark.parametrize("raw", ['{"model":"unapproved/reader",',
-                                 '{"usage":{"cost":0.000002,"is_byok":false},', '{"id":"different",'])
-def test_partial_billing_fields_cannot_disappear_on_transport_failure(comparison, raw):
+@pytest.mark.parametrize("raw", ['{"model":"unapproved/reader",', '{"id":"different",',
+                                 '{"usage":{"cost":0.000002,"is_byok":false},', '{"usage":{"cost":0.000002',
+                                 '{"provider":"Other provider","choices":[', '{"error":null}{"id":"other"}'])
+@pytest.mark.parametrize("charged", [False, True])
+def test_partial_billing_fields_cannot_disappear_on_transport_failure(comparison, raw, charged):
     a, b = comparison.rows
-    a.update(status="failed", raw=raw, billed_micros=0, generation=None, resolved_micros="0")
-    a["receipt"] = comparison.receipt(a)
+    a.update(status="failed", raw=raw, resolved_micros="0.4")
+    if not charged:
+        a.update(billed_micros=0, generation=None, resolved_micros="0")
+        a["receipt"] = comparison.receipt(a)
     b.update(status="cancelled", generation=None, raw="", billed_micros=0, receipt=None)
-    with pytest.raises(ValueError):
-        comparison.settle(cost=0, status="failed", manifest_fault="no_resolution")
+    with pytest.raises(ValueError, match="partial provider response"):
+        comparison.settle(cost=int(charged), status="failed")
     with funding.journal() as db:
         assert funding.held(db, comparison.grant) == comparison.key
+
+
+def test_failed_reply_also_requires_independent_resolution(comparison):
+    comparison.rows[0].update(status="failed", raw="timeout", resolved_micros="0.4")
+    with pytest.raises(ValueError, match="resolved failures disagree"):
+        comparison.settle(status="failed", manifest_fault="no_resolution")
 
 
 @pytest.mark.parametrize("fault", ["opaque", "archive", "different_call", "wrong_key"])
@@ -267,7 +277,7 @@ def test_resolved_failure_requires_exact_amount(comparison, resolved):
 
 
 @pytest.mark.parametrize("fault", ["usage", "generation", "receipt", "byok", "no_cost_byok", "duplicate", "wrong_model",
-                                   "provider", "duplicate_provider"])
+                                   "provider", "duplicate_provider", "array"])
 def test_failed_replies_still_check_contradictions(comparison, fault):
     a, _ = comparison.rows
     a.update(status="failed", resolved_micros="0.4")
@@ -287,6 +297,8 @@ def test_failed_replies_still_check_contradictions(comparison, fault):
         a["raw"] = json.dumps(dict(json.loads(a["raw"]), provider="Other provider"))
     elif fault == "duplicate_provider":
         a["raw"] = '{"provider":"Other provider","provider":"Display name"}'
+    elif fault == "array":
+        a["raw"] = '[{"model":"other/model"}]'
     else:
         a["raw"] = '{"id":"wrong","id":"demo-0"}'
     with pytest.raises(ValueError):

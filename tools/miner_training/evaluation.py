@@ -52,10 +52,15 @@ def _failed_response(raw):
     try:
         response = json.loads(raw, object_pairs_hook=billing_fields, parse_float=Decimal)
     except json.JSONDecodeError:
-        # Keep the original truncated bytes. The signed bill must still bind
-        # independent proof of the exact charge, including a zero charge.
+        # A transport diagnostic or a prefix before the first JSON value
+        # has no fields to cross-check. Never discard a partial value and
+        # pretend the receipt resolved it, even on a zero-charge failure.
+        transport = not any(char in raw for char in '{}[]"')
+        before_value = re.fullmatch(r'\{\s*(?:"[a-zA-Z0-9_]+"\s*:?)?', raw.strip())
+        require(transport or before_value, "ambiguous partial provider response")
         return {}
-    return response if type(response) is dict else {}
+    require(type(response) is dict, "invalid provider error envelope")
+    return response
 
 
 def _micros(cost):

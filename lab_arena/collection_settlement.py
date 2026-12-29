@@ -24,6 +24,10 @@ from leadpoet_canonical.chain_source_v2 import (
 
 RESOLUTION_SCHEMA = "leadpoet.collection.settlement_resolution.v1"
 RESOLUTION_DIRECTORY = "settlement-resolutions"
+COLLECTION_PAID = "collection_recipients_observed"
+MUSE_PAID = "muse_recipients_observed"
+SUPPLIER_PAID = "supplier_recipients_observed"
+OBSERVED = (COLLECTION_PAID, MUSE_PAID, SUPPLIER_PAID)
 
 
 def measured_amounts(quotes, target, actual, total, valuation):
@@ -109,6 +113,21 @@ def match_reveals(rpc, cutover, state, quoted, paid, validators):
         return {name: proof for name, proof in zip(validators, proofs) if proof}
 
 
+def _muse_identity(award, burn, graph, number, block_hash):
+    """Do not credit a recycled UID, changed owner or validator at either side of payment."""
+    from leadpoet_canonical.muse_rewards import validate_muse_recipient
+    from leadpoet_canonical.arena_weights import ArenaWeightError
+
+    snapshot = graph.metagraph_at(number)
+    if snapshot.netuid != 71 or snapshot.block_number != number or snapshot.block_hash != block_hash:
+        raise ValueError("wrong finalized Muse owner block")
+    try:
+        validate_muse_recipient(award, snapshot.hotkeys, snapshot.coldkeys, snapshot.validator_permit, burn)
+    except ArenaWeightError:
+        return False
+    return True
+
+
 def payment_receipt(
     graph, rpc, db, signer, cutover, quote_epoch, source_block, paid_block, validators, *, quote_reader=None
 ):
@@ -120,17 +139,34 @@ def payment_receipt(
         graph, rpc, db, signer, cutover, paid_block, quote_epoch + 1, validators
     )
     quotes = quoted["quotes_microusd"]
-    if not quotes:
-        raise ValueError("no funded quotes in requested epoch")
     state = ArenaStore(db).get_weight_state("finney", 71, quote_epoch)["state_doc"]
     if state["state_hash"] != quoted["state_hash"]:
         raise ValueError("verified quote state changed")
+    award = state.get("muse_award")
+    suppliers = state.get("tool_market", {})
+    supplier_targets = suppliers.get("allocations_microusd", {})
+    if not (quotes or award or supplier_targets):
+        raise ValueError("no funded quotes in requested epoch")
+    valuation = state["reward_basis"]["valuation"] or suppliers.get("valuation")
+    if award:
+        from leadpoet_canonical.muse_rewards import MANAGED_HOTKEYS, award_id, award_valuation
+        valuation = award_valuation(award, state)
+        if (quoted.get("muse_quote_epoch") != quote_epoch or quoted.get("muse_award_id") != award_id(award)
+                or award["epoch"] != quote_epoch or source_block != award["valid_until_block"] + 1
+                or paid_block <= source_block):
+            raise ValueError("Muse quote or settlement boundary differs")
+        if set(validators.values()) != set(MANAGED_HOTKEYS) or len(validators) != len(MANAGED_HOTKEYS):
+            raise ValueError("missing managed Muse validator")
     target = quoted["expected_weights_u16"]
     origin = distributions.registry_at(quote_rpc, source_block - 1, quoted["parent_hash"])
     weights = sorted((origin.index(h), w) for h, w in target.items())
     digest = compare_weights_hash(71, quote_epoch, weights)
     checks = {}
     same_owners = True
+    if award:
+        for number, block_hash in ((valuation["block"], valuation["block_hash"]),
+                                   (source_block - 1, quoted["parent_hash"]), (source_block, quoted["block_hash"])):
+            same_owners &= _muse_identity(award, state["burn_hotkey"], quote_graph, number, block_hash)
     for side, number, block_hash in (
         ("parent", paid_block - 1, paid["parent_hash"]),
         ("boundary", paid_block, paid["block_hash"]),
@@ -139,6 +175,8 @@ def payment_receipt(
         same_owners &= all(
             uid < len(keys) and keys[uid] == origin[uid] for uid, _ in weights
         )
+        if award:
+            same_owners &= _muse_identity(award, state["burn_hotkey"], graph, number, block_hash)
         checks[side] = distributions.validator_vectors(
             rpc, block_hash, keys, quote_epoch, digest, validators
         )
@@ -148,6 +186,11 @@ def payment_receipt(
         and not paid["ambiguous_recipient_uids"]
         and set(actual) == set(target)
         and set(quotes) <= set(actual)
+        and set(supplier_targets) <= set(actual)
+        and (not award or award["hotkey"] in actual)
+        and all(type(v) is int and v > 0 for v in actual.values())
+        and sum(actual.values()) == paid["total_miner_rao"]
+        and all(set(side) == set(validators) for side in checks.values())
         and not any(paid["other_mechanism_miner_rao"].values())
         and all(v == "matches" for side in checks.values() for v in side.values())
     )
@@ -159,16 +202,28 @@ def payment_receipt(
         target,
         actual,
         paid["total_miner_rao"],
-        state["reward_basis"]["valuation"],
+        valuation,
     )
-    supplier_targets = state.get("tool_market", {}).get("allocations_microusd", {})
+    verified = matched and set(reveals) == set(validators)
+    result = COLLECTION_PAID if quotes else MUSE_PAID if award else SUPPLIER_PAID
+    muse = {}
+    if award:
+        key = award["hotkey"]
+        amount = measured_amounts({key: award["amount_microusd"]}, target, actual,
+                                  paid["total_miner_rao"], valuation)[key]
+        if not verified:
+            amount.update(actual_rao=None, actual_microusd_at_signed_price=None, reference_target_rao=None)
+        muse = dict(muse_quote_epoch=quote_epoch, muse_award_id=award_id(award),
+                    muse_payment=dict(hotkey=key, uid=award["uid"], **amount))
     shared = quotes.keys() & supplier_targets.keys()
     for key in shared:
         # The chain records exactly one total per UID. Keep that gross total in
         # miner_emissions_rao, outside the collection-only payment fields.
         amounts[key].update(actual_rao=None, actual_microusd_at_signed_price=None, reference_target_rao=None)
     return {
-        **{k: v for k, v in paid.items() if k != "supplier_targets_microusd"},
+        # The Q+2 event pays Q. Any award in the Q+1 document is still pending.
+        **{k: v for k, v in paid.items() if k not in ("supplier_targets_microusd", "muse_award_id", "muse_quote_epoch")},
+        **muse,
         **({"supplier_targets_microusd": supplier_targets} if supplier_targets else {}),
         "schema": "leadpoet.collection.revealed_payment.v1",
         "quote_epoch": quote_epoch,
@@ -177,7 +232,7 @@ def payment_receipt(
         "state_hash": quoted["state_hash"],
         "quote_boundary": source_block,
         "quote_block_hash": quoted["block_hash"],
-        "signed_valuation": state["reward_basis"]["valuation"],
+        "signed_valuation": valuation,
         "job_count": quoted["job_count"],
         "job_set_sha256": quoted["job_set_sha256"],
         "quotes_microusd": quotes,
@@ -185,11 +240,7 @@ def payment_receipt(
         "validators": checks,
         "validator_reveals": reveals,
         "amounts": amounts,
-        "result": (
-            "collection_recipients_observed"
-            if matched and set(reveals) == set(validators)
-            else "inspect"
-        ),
+        "result": result if verified else "inspect",
     }
 
 
@@ -204,7 +255,7 @@ def verify_closed_payment(env, db, quote, distribution, validators):
         with distributions.receipt_reader(env, db, signer, cutover, quote["epoch"], quote["boundary"]) as source:
             receipt = payment_receipt(*args, quote_reader=source)
         # Never freeze an inconclusive live read as a permanent inspection.
-        if receipt["result"] != "collection_recipients_observed":
+        if receipt["result"] not in OBSERVED:
             raise ValueError("complete finalized settlement proof pending archive")
         return receipt
 
@@ -227,7 +278,7 @@ def _verify_empty_quote(env, db, quote, signer):
     # A verified nonempty basis takes the ordinary full payment-verification path.
     if basis["job_count"] == 0 and basis["job_set_sha256"] != sha256(b"").hexdigest():
         raise ValueError("empty signed job-set digest differs")
-    return basis["job_count"] == 0
+    return basis["job_count"] == 0 and "muse_award" not in state and "tool_market" not in state
 
 
 def _read_original_settlement(directory, epoch):
@@ -236,14 +287,29 @@ def _read_original_settlement(directory, epoch):
     receipt = json.loads(read_file(directory / "settlements" / f"{epoch}.json", maximum=4 << 20))
     if (not isinstance(receipt, dict) or receipt.get("schema") != "leadpoet.collection.revealed_payment.v1"
             or receipt.get("quote_epoch") != epoch or receipt.get("distribution_epoch") != epoch + 1
-            or receipt.get("result") not in ("collection_recipients_observed", "inspect")):
+            or receipt.get("result") not in (*OBSERVED, "inspect")):
         raise ValueError("stored settlement is not bound to its epoch")
     return receipt
 
 
 def _retain_inspection(progress, receipt):
-    if receipt["result"] == "inspect":
-        progress["inspection_epochs"] = sorted(set(progress["inspection_epochs"]) | {receipt["quote_epoch"]})
+    if receipt["result"] != "inspect":
+        return
+
+    def include(field):
+        progress[field] = sorted(set(progress.get(field, ())) | {receipt["quote_epoch"]})
+
+    # Handle both the original receipt on recovery and the summary on a new tick.
+    # Collection vector attribution cannot independently close an award review.
+    collection = receipt.get("quoted_microusd") or receipt.get("quotes_microusd")
+    if "muse_payment" in receipt:
+        include("muse_inspection_epochs")
+        if not collection:
+            return
+    if receipt.get("supplier_only") or (not collection and receipt.get("supplier_targets_microusd")):
+        include("supplier_inspection_epochs")
+        return
+    include("inspection_epochs")
 
 
 def _audit_history(directory, progress, first_paid_epoch, through):
@@ -279,7 +345,7 @@ def _settle_epoch(env, db, directory, epoch, validators, signing_key):
     if distribution["epoch"] != epoch + 1:
         raise ValueError("incorrect distribution epoch receipt")
     receipt = verify_closed_payment(env, db, quote, distribution, validators)
-    if (receipt["result"] not in ("collection_recipients_observed", "inspect")
+    if (receipt["result"] not in (*OBSERVED, "inspect")
             or receipt["quote_epoch"] != epoch or receipt["distribution_epoch"] != epoch + 1):
         raise ValueError("unexpected settlement proof result or epoch")
     digest = distributions.persist_receipt(directory / "settlements", epoch, receipt)
@@ -291,6 +357,11 @@ def _settle_epoch(env, db, directory, epoch, validators, signing_key):
         "actual_rao": sum(a["actual_rao"] for a in receipt["amounts"].values()) if verified else None,
         "reference_target_rao": sum(a["reference_target_rao"] for a in receipt["amounts"].values()) if verified else None,
         "receipt_sha256": digest,
+        **({"boundary": receipt["boundary"], "block_hash": receipt["block_hash"],
+            "muse_award_id": receipt["muse_award_id"], "muse_payment": receipt["muse_payment"]}
+           if "muse_payment" in receipt else {}),
+        **({"supplier_only": True} if not receipt["quotes_microusd"] and receipt.get("supplier_targets_microusd")
+           and "muse_payment" not in receipt else {}),
     }
 
 
@@ -298,7 +369,8 @@ def _attributable(receipt, epoch):
     """Only a complete, unambiguous, single-mechanism inspection can be attributed later."""
     try:
         quotes, emissions = receipt["quotes_microusd"], receipt["miner_emissions_rao"]
-        return (receipt["schema"] == "leadpoet.collection.revealed_payment.v1" and receipt["result"] == "inspect"
+        return (bool(quotes) and receipt["schema"] == "leadpoet.collection.revealed_payment.v1"
+                and receipt["result"] == "inspect"
                 and receipt["quote_epoch"] == epoch and receipt["distribution_epoch"] == epoch + 1
                 and not receipt["ambiguous_recipient_uids"] and not any(receipt["other_mechanism_miner_rao"].values())
                 and not quotes.keys() & receipt.get("supplier_targets_microusd", {}).keys()
@@ -426,7 +498,14 @@ def _resolve_next(env, db, directory, progress, validators, signing_key):
 
 def _record_payment(progress, payment):
     _retain_inspection(progress, payment)
-    if payment["quote_epoch"] >= (progress.get("last_paid") or {}).get("quote_epoch", -1):
+    epoch = payment["quote_epoch"]
+    if "muse_payment" in payment and epoch >= (progress.get("last_muse") or {}).get("quote_epoch", -1):
+        progress["last_muse"] = {**{k: payment[k] for k in (
+            "quote_epoch", "distribution_epoch", "result", "boundary", "block_hash", "muse_award_id", "receipt_sha256"
+        )}, **payment["muse_payment"]}
+    if payment.get("supplier_only") and epoch >= (progress.get("last_supplier") or {}).get("quote_epoch", -1):
+        progress["last_supplier"] = payment
+    if payment.get("quoted_microusd") and epoch >= (progress.get("last_paid") or {}).get("quote_epoch", -1):
         progress["last_paid"] = payment
 
 

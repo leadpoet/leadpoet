@@ -22,6 +22,17 @@ from leadpoet_canonical.lab_arena_rewards import public_key_hash, sha256_json
 # Historical pins stay available for replay. Never roll a payment term forward.
 REVIEWED_RESULTS = ()
 TERM_EPOCHS = 140
+
+# An unapproved, retired or unstaffed term cannot delay ordinary issuance.
+# A signed packet must also arrive before either independent cutoff.
+REVIEW_BLOCKS = 45
+REVIEW_SECONDS = 540
+
+
+def review_open(elapsed_blocks, elapsed_seconds):
+    return (type(elapsed_blocks) is int and type(elapsed_seconds) is int
+            and 0 <= elapsed_blocks < REVIEW_BLOCKS and 0 <= elapsed_seconds < REVIEW_SECONDS)
+
 RESULT_FIELDS = ("round_id", "uid", "hotkey", "owner", "score_sha256", "confirmation_sha256",
                  "evidence_sha256", "eligibility_sha256")
 

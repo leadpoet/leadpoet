@@ -471,12 +471,13 @@ def test_epoch_publish_once_or_retain_ordinary_state(reviewer, failure):
         def get_weight_state(self,net,uid,epoch):
             doc={EPOCH:self.issued,EPOCH-1:prior,EPOCH-2:matured}.get(epoch)
             return dict(state_doc=doc,state_hash=doc['state_hash']) if doc else None
+        def muse_review_phase(self,epoch,pin,key):return "ordinary"
         def glimmer_epoch_evidence(self,epoch):
             assert epoch==EPOCH
             return data
     backend=Store()
     scope=dict(SCOPE,valid_from_block=900,valid_until_block=1259)
-    chain=NS(accepted_weight_epoch_scope=lambda:scope,
+    chain=NS(accepted_weight_epoch_scope=lambda:scope, muse_boundary_age=lambda start:(15, 180),
              metagraph_at=lambda height:snapshot,metagraph=lambda **kw:current)
     def market():
         if failure=="supplier_unavailable":

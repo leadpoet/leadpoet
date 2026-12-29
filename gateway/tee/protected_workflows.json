@@ -1,5 +1,5 @@
 {
-  "baseline_commit": "0bb7276bdd88046872927fa52b9afec19d486573",
+  "baseline_commit": "657d1fd4785df7f97d7f386e17747b095fc07fe9",
   "entries": [
     {
       "ast_sha256": "sha256:0322239466f9d95f17c77713b5ddd188d15318676bb4e0cbd6d2cacbd19c74ad",
@@ -542,9 +542,14 @@
       "symbol": "ValidatorChainSourceV2.check_muse_signing_head"
     },
     {
-      "ast_sha256": "sha256:975a75e2036d694094b20cda3a25167e785473a4eada382651e266ad4022f732",
+      "ast_sha256": "sha256:84e3e7bc8ed152298ae4e252dc419c32ea7649b96c3b4ec5232eb6ffcab9b3a1",
       "path": "lab_arena/chain_source.py",
       "symbol": "ValidatorChainSourceV2.verify_muse_admission"
+    },
+    {
+      "ast_sha256": "sha256:861e92a2709d1643b161e0d5bce7f7b6faf7a69c08c69132646703d76f828f11",
+      "path": "lab_arena/chain_source.py",
+      "symbol": "ValidatorChainSourceV2.verify_muse_history"
     },
     {
       "ast_sha256": "sha256:51504169023ba389f24f0e96a29c286f63dd13d85449bef39f0931e88b1918f0",
@@ -552,9 +557,29 @@
       "symbol": "validate_matured_receipt"
     },
     {
-      "ast_sha256": "sha256:fb57a7b77b2b9940a84e6bc24cb9f2ef2b1ffcf9b48592e99e8e4fcd3b7ad4c0",
+      "ast_sha256": "sha256:c637e0c0e194d77fc52a1431e11a812216b2da590d02573676cbfa0640d67acc",
       "path": "lab_arena/collection_rewards.py",
       "symbol": "__module__"
+    },
+    {
+      "ast_sha256": "sha256:4d26e2dd23f26b814eb14eab2981b01bba96894c73f4a1730775f81e7aab8b43",
+      "path": "lab_arena/collection_settlement.py",
+      "symbol": "_muse_identity"
+    },
+    {
+      "ast_sha256": "sha256:45f1d13273a7589b47375092d25c36622b0af9bc634be32ae9f2a2d359d594d8",
+      "path": "lab_arena/collection_settlement.py",
+      "symbol": "_record_payment"
+    },
+    {
+      "ast_sha256": "sha256:9fe913d8f6f9493a11a6a3322b284f821af5929dd79f5f1642364d695414f837",
+      "path": "lab_arena/collection_settlement.py",
+      "symbol": "_verify_empty_quote"
+    },
+    {
+      "ast_sha256": "sha256:611ebed50082e3be7e36690ec661cda8f4e7e487bad63aa1c9d818cf5d578617",
+      "path": "lab_arena/collection_settlement.py",
+      "symbol": "payment_receipt"
     },
     {
       "ast_sha256": "sha256:5d8ff15d78fa0c13e72117f756c6bf06eef4d548d1bcaf7d502dad739d842724",
@@ -682,6 +707,21 @@
       "symbol": "ArenaService.public_weight_state"
     },
     {
+      "ast_sha256": "sha256:0958524be9e7324610536da9ebd8f77df80408691952eb4f2851575e3abf83ef",
+      "path": "lab_arena/store.py",
+      "symbol": "ArenaStore.glimmer_epoch_evidence"
+    },
+    {
+      "ast_sha256": "sha256:f311158645d5653a77baa7702348fd830a5da7e40a1003c3016e55796173a87f",
+      "path": "lab_arena/store.py",
+      "symbol": "ArenaStore.muse_review_phase"
+    },
+    {
+      "ast_sha256": "sha256:8e6fbfc2837d5f49bff3ca0af56696268c463ac2d2cb825beb3cbf8f2d9ecfec",
+      "path": "lab_arena/store.py",
+      "symbol": "ArenaStore.prepare_muse_capacity"
+    },
+    {
       "ast_sha256": "sha256:0c9e964c0974245e3d4c507406869f067efbea3155a952a83312cfe5f54522ea",
       "path": "lab_arena/weight_signer.py",
       "symbol": "ArenaWeightSigner._muse_admission"
@@ -695,6 +735,11 @@
       "ast_sha256": "sha256:f99dfa8b08f932edfcbf5786e3238b02cca04e649a066eaea1ab81e205ec1f21",
       "path": "lab_arena/weight_state.py",
       "symbol": "build_accepted_weight_state"
+    },
+    {
+      "ast_sha256": "sha256:a34b53ca37e654efd942ff57a66d315509e8bf0f053caab2b799579fb3fc335d",
+      "path": "lab_arena/wiring.py",
+      "symbol": "ChainReadsAdapter.muse_boundary_age"
     },
     {
       "ast_sha256": "sha256:9f4961857836dc56672efa945601d67c8bf608bb49eb86f731048255dc1b3f5a",
@@ -957,7 +1002,7 @@
       "symbol": "verify_reward_basis_signature"
     },
     {
-      "ast_sha256": "sha256:f0070117dbbaa05d2770e77ba60d7fc8c8dd66c723588da38201b312ba230d59",
+      "ast_sha256": "sha256:b354e01d6f23ca9179cad2d55832b760ced929da74eeb43be9e75921a018f20b",
       "path": "leadpoet_canonical/muse_rewards.py",
       "symbol": "__module__"
     },
@@ -1082,6 +1127,11 @@
       "symbol": "__module__"
     },
     {
+      "ast_sha256": "sha256:e738314d5084c3d39b700b6b9e09456ac645053509b26852c715e1f107942ce0",
+      "path": "scripts/muse_epoch_authority.py",
+      "symbol": "__module__"
+    },
+    {
       "ast_sha256": "sha256:e01a6ca0aeaa414207337c6f173849167179388d049b5a1962be9893d77c714f",
       "path": "tools/miner_training/registration.py",
       "symbol": "__module__"
@@ -1107,7 +1157,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:051f7b10f4f3eb57b383a74acfa67c4a6c32e3d12d380ac830b21b7a1124e040",
-  "protected_source_commit": "916f04f30fba7f81279aeb2f54702f5049c4c899",
+  "manifest_hash": "sha256:88ef91ad56463cee99224b1beac3389ef1f63ed9c86bf4b60264756211de8277",
+  "protected_source_commit": "657d1fd4785df7f97d7f386e17747b095fc07fe9",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

@@ -230,6 +230,38 @@ def _muse_candidate(store, chain, signer, scope, basis, overlay, burn_hotkey, va
     return award, current.hotkeys, basis, overlay
 
 
+def _review_window(store, chain, scope, valuation_source):
+    """Give a staffed review one bounded interval, never an open-ended signing hold."""
+    from leadpoet_canonical import muse_rewards as reward
+
+    epoch = scope["epoch"]
+    if not reward.REVIEWER_PUBLIC_KEY_DER:
+        return "ordinary"
+    terms = [t for t in reward.REVIEWED_RESULTS if t["first_epoch"] <= epoch < t["end_epoch"]]
+    if len(terms) != 1:
+        return "ordinary"
+    start = scope["valid_from_block"]
+    phase = store.muse_review_phase(epoch, terms[0]["release_sha256"],
+                                    reward.public_key_hash(reward.REVIEWER_PUBLIC_KEY_DER))
+    # Read the packet last. A commit between phase and packet must not lose a grant.
+    posted = store.glimmer_epoch_evidence(epoch)
+    if not posted and phase not in ("pricing", "proving"):
+        return "ordinary"
+    if not reward.review_open(*chain.muse_boundary_age(start)):
+        return "ordinary"
+    if posted:
+        return "posted"
+    if phase == "proving":
+        return "waiting"
+    if phase != "pricing":
+        return "ordinary"
+    # The ordinary workers normally register this boundary on first claim.
+    # An idle pool has no such claim. Never create a research request for it.
+    if store.prepare_muse_capacity(epoch, valuation_source(start)):
+        return "waiting"
+    return "ordinary"
+
+
 def epoch_state(store, chain, signer, *, epoch, burn_hotkey, valuation_source, market_store=None):
     """Read the accepted state, or freeze completed work and issue its first signed state."""
     scope = chain.accepted_weight_epoch_scope()
@@ -241,6 +273,14 @@ def epoch_state(store, chain, signer, *, epoch, burn_hotkey, valuation_source, m
         )
     if scope["epoch"] != epoch:
         raise EpochNotCurrent("cannot issue a collection state outside its epoch")
+    try:
+        review = _review_window(store, chain, scope, valuation_source)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Muse review unavailable at %s (%s)", epoch, type(exc).__name__)
+        review = "ordinary"
+    if review == "waiting":
+        # Existing state_unavailable path. No signature or slot is consumed.
+        return None
     basis = store.collection_reward_quotes(epoch)
     if basis["job_count"]:
         basis["valuation"] = valuation_source(scope["valid_from_block"])
@@ -271,14 +311,18 @@ def epoch_state(store, chain, signer, *, epoch, burn_hotkey, valuation_source, m
     from lab_arena.store import ArenaStoreError
 
     state = None
-    if cleared:
+    # In a deployment without supplier allocation the publish trigger still
+    # requires the complete supplier ledger to be empty, including pending calls.
+    if review == "posted" and (cleared or market_store is None):
         try:
             candidate = _muse_candidate(store, chain, signer, scope, basis, overlay, burn_hotkey, valuation_source)
             if candidate is not None:
                 from leadpoet_canonical.arena_weights import derive_arena_weights
                 proposal = build(candidate[3], candidate[0], candidate[2])
                 derive_arena_weights(proposal, candidate[1])
-                state = proposal
+                from leadpoet_canonical.muse_rewards import review_open
+                if review_open(*chain.muse_boundary_age(scope["valid_from_block"])):
+                    state = proposal
         except Exception as exc:  # A failed optional award cannot block the ordinary obligations.
             logging.getLogger(__name__).warning("Muse award withheld for epoch %s (%s)", epoch, type(exc).__name__)
     if state is None:

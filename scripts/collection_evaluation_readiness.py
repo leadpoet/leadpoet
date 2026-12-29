@@ -1,6 +1,7 @@
 """Keep the live API, collector and export reader on the verified release during selection."""
 import argparse
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -152,6 +153,30 @@ def _opus_inputs(ids):
         for n in names})
 
 
+def _opus_broker_sha256(ids, *, archive=None, revision=None):
+    """Bind the receipt verifier in the collector to the active slot and the operator's release."""
+    from lab_arena import collection_sales_studies as studies, ranked_campaign
+
+    if not any(studies.prospective_opus_batch(batch, ranked_campaign.OPUS_56) for batch in ids):
+        return None
+    from lab_arena import collection_broker
+    relative = "lab_arena/collection_broker.py"
+    root = Path(__file__).resolve().parents[1]
+    source = root / relative
+    _check(Path(collection_broker.__file__) == source and source.is_file() and source.resolve() == source,
+           "Unexpected Opus broker import")
+    if revision is not None:
+        # Use the committed bytes on the operator, even on a clean CRLF checkout.
+        _check(not subprocess.check_output(["git", "diff", "--name-only", revision, "--", relative], cwd=root),
+               "Operator edits invalidate the Opus broker proof")
+        return sha256(subprocess.check_output(["git", "show", f"{revision}:{relative}"], cwd=root)).hexdigest()
+    code = source.read_bytes()
+    served = archive / relative
+    _check(served.is_file() and not served.is_symlink() and served.read_bytes() == code,
+           "Opus broker source drift")
+    return sha256(code).hexdigest()
+
+
 def _check_opus_order(routing, openings):
     """Overflow batches continue the successful original ordering within a depth."""
     seen, last = set(), {}
@@ -253,6 +278,8 @@ def _probe_sales(ids, expected, staged):
                  reservations_checked=len(checked))
     if opus_pin:
         proof["opus_inputs_sha256"] = opus_pin
+        if broker_sha := _opus_broker_sha256(ids, archive=archive):
+            proof["opus_broker_sha256"] = broker_sha
     return proof
 
 
@@ -357,9 +384,12 @@ def ready_batches(ids):
                and payload["reservations_checked"] == len(expected), "Invalid gateway probe")
         _check(payload.get("opus_inputs_sha256") == opus_pin, "Different Opus inputs on the gateway")
         if opus_pin:
+            root = Path(__file__).resolve().parents[1]
             revision = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], text=True).strip()
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             _check(payload["release"] == revision, "Opus gateway release changed")
+            _check(payload.get("opus_broker_sha256") == _opus_broker_sha256(ids, revision=revision),
+                   "Different Opus broker proof")
 
         def ensure_live():
             process.stdin.write("ping\n")

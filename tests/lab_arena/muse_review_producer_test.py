@@ -33,6 +33,9 @@ def test_role_boundary_and_lost_confirmation(controller, monkeypatch):
     p = controller
     event, permit, args = prepare(p, monkeypatch, floor=20_000_000)
     install(p, 1276)
+    from lab_arena.store import ArenaStore, PsycopgTransport
+    with closing(PsycopgTransport(lambda: p.driver.connect(**p.dsn))) as api:
+        assert ArenaStore(api).muse_review_phase(EPOCH,PIN,permit["reviewer_key_hash"])=="ordinary"
     assert p.sql(active, (PIN, permit["reviewer_key_hash"])) == "ordinary"
     for role in ("lab_arena_service", "anon", "authenticated", "service_role", "arena_queue_priority"):
         for f in [FRAME, POST]:

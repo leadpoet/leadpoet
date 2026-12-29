@@ -33,6 +33,7 @@ psycopg2 = pytest.importorskip("psycopg2")
 LATER_THAN_STACK = frozenset({"collection_auto_refill_v1", "collection_auto_refill_runway_v1",
                               "collection_capacity_v1",  # 980, exercised in collection_evaluation_release_pg_test
                               "collection_excluded_delivery_v1",  # 1273, collection_delivery_native_test
+                              "muse_review_phase_v1",  # 1276, muse_review_producer_test
                               "muse_registration_open_v1", "muse_receipt_v1", "muse_freeze_roster_v1",
                               "muse_commit_v1", "muse_epoch_evidence_v1",  # 1274-75, tested against PostgreSQL
                               "collection_funding_concentration_v1",  # 1260, exercised in collection_funding_concentration_pg_test

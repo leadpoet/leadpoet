@@ -70,6 +70,7 @@ ATTEMPTS = {ranked.GLM_54: "-2"}
 
 
 LOW_REASONING = {"effort": "low", "exclude": False}
+CONFIRM = "opus-confirm-1315"
 LOW_REASONING_ARMS = (ranked.ASTRA, ranked.FABLE)
 OPUS_MEDIUM = {"effort": "medium", "exclude": False}
 
@@ -153,6 +154,10 @@ def _body(arm, messages, turn, index, *, study=None):
     if study in OPUS_COMPARISONS:
         _require(model == ranked.OPUS_56 and ranked.digest(arm.get("reasoning")) == ranked.digest(OPUS_MEDIUM),
                  "Opus comparison reasoning drift")
+        if study == CONFIRM:
+            _require(index == 0 and len(messages) == 1 and messages[0]["role"] == "user"
+                     and turn["schema"] is None and turn["checks"] == {}, "invalid confirm wire")
+            del body["response_format"]
         body["reasoning"] = dict(OPUS_MEDIUM)
     elif "reasoning" in arm:
         _require(model in LOW_REASONING_ARMS and arm["reasoning"] == LOW_REASONING, "sales reasoning drift")
@@ -268,6 +273,9 @@ class SalesWorkflows:
                          and all(type(c["wave"]) is int and c["wave"] == 1 and len(c["turns"]) == len(caps)
                                  for c in self._cases),
                          "Opus comparison roster differs")
+                if self._study == CONFIRM:
+                    _require(self._system is None and all(c["turns"][0]["schema"] is None
+                             and c["turns"][0]["checks"] == {} for c in self._cases), "confirm template differs")
                 arm = self._arms[ranked.OPUS_56]
                 _require(arm["input_bytes"] == 6144 and ranked.digest(arm["per_turn_provider_microusd"]) == ranked.digest(caps)
                          and plan["output_limit"] == 8192 and plan["reasoning"] == "medium"
@@ -279,7 +287,8 @@ class SalesWorkflows:
         first = [
             "sha256:"
             + ranked.digest(
-                [dict(role="system", content=self._system), dict(role="user", content=c["turns"][0]["user"])]
+                ([dict(role="user", content=c["turns"][0]["user"])] if self._study == CONFIRM else
+                 [dict(role="system", content=self._system), dict(role="user", content=c["turns"][0]["user"])])
             )
             for c in self._cases
         ]
@@ -323,7 +332,7 @@ class SalesWorkflows:
         self.check_slot(assignment, job)
         _require(type(wave) is int and case["wave"] == wave, "sales wave mismatch")
         _require(len(exchanges) <= len(case["turns"]), "extra sales exchange")
-        messages = [dict(role="system", content=self._system)]
+        messages = [] if self._study == CONFIRM else [dict(role="system", content=self._system)]
         generations = set()
         for index, turn in enumerate(case["turns"]):
             messages.append(dict(role="user", content=turn["user"]))
@@ -437,7 +446,7 @@ class SalesWorkflows:
         history = claim["assistant_history"]
         turns = self._cases[i]["turns"]
         _require(type(history) is list and len(history) < len(turns), "invalid sales turn")
-        messages = [dict(role="system", content=self._system)]
+        messages = [] if self._study == CONFIRM else [dict(role="system", content=self._system)]
         for index, turn in enumerate(turns):
             messages.append(dict(role="user", content=turn["user"]))
             if index == len(history):
@@ -459,7 +468,7 @@ class SalesWorkflows:
             tokens=body["max_tokens"],
             wire_bytes=len(ranked.wire_bytes(body)),
             request_hash=ranked.digest(body),
-            response_schema_sha256="sha256:" + ranked.digest(body["response_format"]),
+            response_schema_sha256="sha256:" + ranked.digest(body.get("response_format")),
             initial_messages_sha256="sha256:" + ranked.digest(messages[:2]),
             **prefix,
             **({} if body["provider"]["zdr"] else {"zero_retention": False}),

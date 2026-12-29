@@ -231,7 +231,7 @@ def _evaluation_prices(prices) -> bool:
 
 
 def _evaluation_response_format(value) -> bool:
-    # Required here; provider_inference also admits no response_format at all.
+    # Never accept an explicit null in place of a structured response.
     return value is not None and provider_inference.strict_response_format(value)
 
 
@@ -243,30 +243,45 @@ def check_evaluation_body(parsed, wire_bytes: int) -> None:
     checks the request number against the scope.
     """
 
+    # A single user turn may request an unstructured answer. The gateway still
+    # has to approve the exact model, route, message, absent schema and wire.
+    single = isinstance(parsed, dict) and "response_format" not in parsed
     if (
         not isinstance(parsed, dict)
         or set(parsed) - _EVALUATION_REQUIRED_FIELDS - EVALUATION_OPTIONAL_FIELDS
         or not provider_inference.chat_model(parsed.get("model"))
         or not isinstance(parsed.get("messages"), list)
-        or len(parsed["messages"]) < 2
+        or len(parsed["messages"]) < (1 if single else 2)
         or len(parsed["messages"]) > MAX_EVALUATION_MESSAGES
         or any(not isinstance(message, dict)
                or set(message) - {"role", "content"}
                or message.get("role") not in {"system", "user", "assistant"}
                or not isinstance(message.get("content"), str)
                for message in parsed["messages"])
-        or parsed["messages"][0].get("role") != "system"
-        or parsed["messages"][1].get("role") != "user"
-        or (len(parsed["messages"]) - 2) % 2
-        or any(parsed["messages"][index].get("role")
-               != ("assistant" if index % 2 == 0 else "user")
-               for index in range(2, len(parsed["messages"])))
         or parsed.get("usage") != {"include": True}
         or type(parsed.get("max_tokens")) is not int
         or not 1 <= parsed["max_tokens"] <= MAX_EVALUATION_OUTPUT_TOKENS
-        or not _evaluation_response_format(parsed.get("response_format"))
         or any(not _EVALUATION_OPTIONS[name](parsed[name], parsed["max_tokens"])
                for name in set(parsed) - _EVALUATION_REQUIRED_FIELDS)
+    ):
+        raise ValueError
+    messages = parsed["messages"]
+    if single:
+        if (
+            set(parsed) != {"model", "provider", "usage", "max_tokens", "messages", "reasoning"}
+            or len(messages) != 1 or messages[0]["role"] != "user" or not messages[0]["content"].strip()
+            or parsed["usage"]["include"] is not True
+            or parsed["max_tokens"] != 8192
+            or parsed["reasoning"] != {"effort": "medium", "exclude": False}
+            or parsed["reasoning"]["exclude"] is not False
+        ):
+            raise ValueError
+    elif (
+        messages[0]["role"] != "system" or messages[1]["role"] != "user"
+        or len(messages) % 2
+        or any(messages[i]["role"] != ("assistant" if i % 2 == 0 else "user")
+               for i in range(2, len(messages)))
+        or not _evaluation_response_format(parsed["response_format"])
     ):
         raise ValueError
     policy = parsed.get("provider")
@@ -729,7 +744,7 @@ class Vault:
             parsed = json.loads(body, object_pairs_hook=_evaluation_object)
             check_evaluation_body(parsed, len(body))
             turn = int(scope["request"][5:])
-            if turn != (len(parsed["messages"]) - 2) // 2:
+            if turn != (0 if len(parsed["messages"]) == 1 else (len(parsed["messages"]) - 2) // 2):
                 raise ValueError
             policy = parsed["provider"]
             digest = hashlib.sha256(body).hexdigest()
@@ -740,7 +755,7 @@ class Vault:
                 _evaluation_canonical(parsed["messages"][:2])
             )
             response_schema = _evaluation_sha256(
-                _evaluation_canonical(parsed["response_format"])
+                _evaluation_canonical(parsed.get("response_format"))
             )
             request_binding = _evaluation_request_binding(parsed["messages"], turn)
             claim = dict(scope, boot=self.boot_id, hotkey=header.miner_hotkey,

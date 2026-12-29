@@ -1,5 +1,5 @@
 {
-  "baseline_commit": "bba818bff7775b730c56246e5611bf2297edfe48",
+  "baseline_commit": "0bb7276bdd88046872927fa52b9afec19d486573",
   "entries": [
     {
       "ast_sha256": "sha256:0322239466f9d95f17c77713b5ddd188d15318676bb4e0cbd6d2cacbd19c74ad",
@@ -1107,7 +1107,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:31d7f2a87ea8fe748f0b66407ad92c1b089df19010fcfe93a98d3ac453accf5d",
-  "protected_source_commit": "61d259b77cbc90033301579d9293313b07125812",
+  "manifest_hash": "sha256:051f7b10f4f3eb57b383a74acfa67c4a6c32e3d12d380ac830b21b7a1124e040",
+  "protected_source_commit": "916f04f30fba7f81279aeb2f54702f5049c4c899",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

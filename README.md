@@ -34,9 +34,9 @@ leadpoet collection-register --wallet-name miner --spend-limit-usd 5
 
 The CLI shows the terms before signing. You can check charges and stop funding at any time. Run `leadpoet` with no arguments (or `python3 miner.py`) for a menu that submits keys, lists your submissions, increases a spending cap and stops a submission. [Miner guide](docs/locked-collection.md#enrollment)
 
-## Try the Glimmer sales tasks offline
+## Check Glimmer competition status and practice offline
 
-After [installing the miner runtime](#install-and-register), run `leadpoet glimmer rehearse`. No wallet, registration, API key or GPU is needed. [Export the practice cases and score your own answers](tools/miner_training/README.md#start-here). This separate adapter track is closed to submissions and has **0% of SN71 emissions**. Collection funding does not enroll a model.
+After [installing the miner runtime](#install-and-register), run `leadpoet glimmer rehearse`. No wallet, registration, API key or GPU is needed. [Export the practice cases and score your own answers](tools/miner_training/README.md#start-here). Use `leadpoet glimmer status --live` to check the gateway's round, timing and terms. No paid comparison or reward is authorized by this build alone. Registration earns zero, and collection funding does not enroll a model. Never pay or send an adapter for a closed round.
 
 To find the guide that shipped with your installed version, run `python -c 'from importlib.resources import files; print(files("tools.miner_training") / "README.md")'`.
 

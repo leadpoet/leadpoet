@@ -72,6 +72,39 @@ def miner_events(events, registry_lengths):
     return distributions
 
 
+def validate_matured_receipt(receipt, *, matured, prior, hotkeys, validators, observed_weights):
+    """The event closing Q-1 pays Q-2. Reject stale allocations, even if they sum to the same total.
+
+    Both input states must already be authenticated. observed_weights are the
+    actual vectors at the payment boundary, without the later Q-1 reveals.
+    """
+    from leadpoet_canonical.muse_rewards import MANAGED_HOTKEYS
+
+    if (receipt["epoch"] != prior["epoch"] or receipt["state_hash"] != prior["state_hash"]
+            or receipt["boundary"] != prior["valid_until_block"] + 1
+            or prior["epoch"] != matured["epoch"] + 1
+            or prior["valid_from_block"] != matured["valid_until_block"] + 1
+            or receipt["burn_hotkey"] != prior["burn_hotkey"] or prior["burn_hotkey"] != matured["burn_hotkey"]
+            or receipt["ambiguous_recipient_uids"] or any(receipt["other_mechanism_miner_rao"].values())):
+        raise ValueError("wrong Muse settlement boundary or ambiguous distribution")
+    if set(validators) != set(MANAGED_HOTKEYS) or set(observed_weights) != set(MANAGED_HOTKEYS):
+        raise ValueError("incomplete managed settlement evidence")
+    expected = derive_arena_weights(matured, hotkeys)
+    for weights in observed_weights.values():
+        if compare_weights_hash(71, matured["epoch"], weights) != expected["weights_hash"]:
+            raise ValueError("stale managed allocation at settlement")
+    paid = receipt["miner_emissions_rao"]
+    entitled = {hotkeys[i] for i in expected["sparse_uids"]}
+    required = set(matured["reward_basis"]["quotes_microusd"])
+    required.update(matured.get("tool_market", {}).get("allocations_microusd", {}))
+    if "muse_award" in matured:
+        required.add(matured["muse_award"]["hotkey"])
+    if (set(paid) != entitled or not required <= set(paid)
+            or any(type(v) is not int or v <= 0 for v in paid.values())
+            or sum(paid.values()) != receipt["total_miner_rao"]):
+        raise ValueError("unreconciled or unexpected Muse settlement recipients")
+
+
 def receipt_at(graph, rpc, db, signer, cutover, boundary, epoch, validators):
     """Read the parent and the boundary to bind identities, signed weights, and actual miner alpha."""
     parent_hash, block_hash = (graph.finalized_block_hash(n) for n in (boundary - 1, boundary))
@@ -138,8 +171,15 @@ def receipt_at(graph, rpc, db, signer, cutover, boundary, epoch, validators):
             result = "supplier_recipients_observed"
         else:
             result = "burn_only"
+    # A matching vector at this boundary may have carried over from an
+    # older award. Q's commitment cannot establish a payment until Q+2.
+    pending = {}
+    if "muse_award" in state:
+        from leadpoet_canonical.muse_rewards import award_id
+        pending = {"muse_award_id": award_id(state["muse_award"]), "muse_quote_epoch": epoch}
+        result = "inspect"
     # Include the raw totals even if a UID cannot be attributed to a hotkey.
-    return {"epoch": epoch, "boundary": boundary, "parent_hash": parent_hash, "block_hash": block_hash,
+    return {**pending, "epoch": epoch, "boundary": boundary, "parent_hash": parent_hash, "block_hash": block_hash,
             "total_miner_rao": sum(amounts), "ambiguous_recipient_uids": ambiguous,
             "state_hash": state["state_hash"], "closed_at": closed.observed_at, "event_index": event_index,
             "job_count": basis["job_count"], "job_set_sha256": basis["job_set_sha256"], "quotes_microusd": quotes,

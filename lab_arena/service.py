@@ -887,7 +887,9 @@ class S3ObjectStore:
 class ChainReads(Protocol):
     def finalized_head(self) -> Any: ...
 
-    def metagraph(self, finalized: bool = True) -> Any: ...
+    def metagraph(self, finalized: bool = True, *, refresh: bool = False) -> Any: ...
+
+    def metagraph_at(self, block: int) -> Any: ...
 
     def current_settlement_epoch(self) -> int: ...
 
@@ -10191,6 +10193,30 @@ class ArenaService:
     def _collection_reward_active(self, epoch: int) -> bool:
         first = self._collection_reward_start()
         return first is not None and epoch >= first
+
+    def public_muse_settlement(self, quote_epoch: int) -> Dict[str, Any]:
+        """Only the redacted receipt referenced by a published Muse allocation."""
+        from leadpoet_canonical.muse_rewards import REVIEWED_RESULTS, public_receipt, settlement_hash
+        from lab_arena.collection_rewards import existing_collection_state
+        epoch = quote_epoch + 2
+        if (self._config.mode != "live" or self._chain_scope() != ("finney", 71)
+                or not any(v["first_epoch"] <= epoch < v["end_epoch"] for v in REVIEWED_RESULTS)):
+            raise ServiceError("glimmer_settlement_missing", 404)
+        row = self._store.get_weight_state("finney", 71, epoch)
+        if not row or "muse_award" not in row["state_doc"]:
+            raise ServiceError("glimmer_settlement_missing", 404)
+        try:
+            state = existing_collection_state(row, epoch=epoch, genesis_hash=row["state_doc"]["genesis_hash"],
+                                               signer=self._reward_signer())
+            award = state["muse_award"]
+            data = self._store.glimmer_epoch_evidence(epoch)
+            receipt = public_receipt(data["settlement"])
+            if (data["award"] != award or receipt["epoch"] != epoch-1
+                    or settlement_hash(receipt) != award["settlement_sha256"]):
+                raise ValueError("wrong settlement")
+            return receipt
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ServiceError("glimmer_settlement_mismatch", 503) from exc
 
     def public_weight_state(self, epoch: int) -> Dict[str, Any]:
         """Return or atomically publish one accepted state for an Arena epoch."""

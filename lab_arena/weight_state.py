@@ -10,6 +10,7 @@ from leadpoet_canonical.arena_weights import (
     ACCEPTED_WEIGHT_STATE_SCHEMA_VERSION,
     SLOT_ELIGIBILITY_UNTIL_REPLACED,
     WEIGHT_STATE_SIGNATURE_PREFIX,
+    WEIGHT_STATE_V2,
     validate_accepted_weight_state,
 )
 from leadpoet_canonical.lab_arena_rewards import REWARD_BASIS_V2_SCHEMA_VERSION, sha256_json, validate_weekly_slot_decay
@@ -32,6 +33,7 @@ def build_accepted_weight_state(
     slot_eligibility: Optional[str] = SLOT_ELIGIBILITY_UNTIL_REPLACED,
     weekly_slot_decay: Optional[Mapping[str, Any]] = None,
     tool_market: Optional[Mapping[str, Any]] = None,
+    muse_award: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build and sign the small immutable state consumed by normal validators."""
 
@@ -56,7 +58,15 @@ def build_accepted_weight_state(
         )
     if tool_market is not None:
         body["tool_market"] = dict(tool_market)
+    if muse_award is not None:
+        from copy import deepcopy
+        body = deepcopy(dict(body, schema_version=WEIGHT_STATE_V2, muse_award=muse_award))
     state_hash = sha256_json(body)
+    if muse_award is not None:
+        # Never use the protected signer before validating the independent receipt.
+        validate_accepted_weight_state(dict(body, state_hash=state_hash, signature={
+            "algorithm": signer.algorithm, "public_key_hash": signer.public_key_hash, "signature_b64": "",
+        }))
     signature = signer.sign((WEIGHT_STATE_SIGNATURE_PREFIX + state_hash).encode("utf-8"))
     import base64
 

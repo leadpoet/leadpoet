@@ -468,7 +468,7 @@ def test_denial_codes_export_only_the_literal_prefix() -> None:
 
 def test_literal_service_denial_codes_remain_exportable() -> None:
     allowed = set(_frozen_literal(_read(BOOTSTRAP), "ARENA_DENIAL_CODES"))
-    tree = ast.parse(_read("lab_arena/service.py"))
+    tree = ast.parse(_read("lab_arena/service.py") + "\n" + _read("lab_arena/glimmer_program.py"))
     required = {"contract", "arena_store_unavailable"}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):

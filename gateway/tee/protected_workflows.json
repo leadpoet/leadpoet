@@ -517,8 +517,48 @@
       "symbol": "verify_roles"
     },
     {
-      "ast_sha256": "sha256:2f83281536ad7d3c87c3ce90f901fa192ff8fa53284f6bf3bc9bf4a12f1f2c1a",
+      "ast_sha256": "sha256:c897554fe68f41105ad17870db96e3ea2ed7b35ced297144f53fd4079ab091b7",
+      "path": "lab_arena/chain_source.py",
+      "symbol": "ValidatorChainSourceV2._check_muse_event"
+    },
+    {
+      "ast_sha256": "sha256:bb675d7ca29893a95306a7539485ef669445fcb054665a474d00e42198ec1f1d",
+      "path": "lab_arena/chain_source.py",
+      "symbol": "ValidatorChainSourceV2._muse_graph"
+    },
+    {
+      "ast_sha256": "sha256:fe249067de6e1e081f347a47a8e93eec19a0c3594990080a19693c802a6fc4ad",
+      "path": "lab_arena/chain_source.py",
+      "symbol": "ValidatorChainSourceV2._muse_recipient"
+    },
+    {
+      "ast_sha256": "sha256:d938639636339fbe2347976104db58ba892d10ef7b4c7fb1ec66bbc6b3ee215d",
+      "path": "lab_arena/chain_source.py",
+      "symbol": "ValidatorChainSourceV2._muse_storage"
+    },
+    {
+      "ast_sha256": "sha256:ff756e2977486dc3f7967f169bfa6d8a12c689d319bfd2bb19b398811305fe8a",
+      "path": "lab_arena/chain_source.py",
+      "symbol": "ValidatorChainSourceV2.check_muse_signing_head"
+    },
+    {
+      "ast_sha256": "sha256:975a75e2036d694094b20cda3a25167e785473a4eada382651e266ad4022f732",
+      "path": "lab_arena/chain_source.py",
+      "symbol": "ValidatorChainSourceV2.verify_muse_admission"
+    },
+    {
+      "ast_sha256": "sha256:51504169023ba389f24f0e96a29c286f63dd13d85449bef39f0931e88b1918f0",
+      "path": "lab_arena/collection_distributions.py",
+      "symbol": "validate_matured_receipt"
+    },
+    {
+      "ast_sha256": "sha256:fb57a7b77b2b9940a84e6bc24cb9f2ef2b1ffcf9b48592e99e8e4fcd3b7ad4c0",
       "path": "lab_arena/collection_rewards.py",
+      "symbol": "__module__"
+    },
+    {
+      "ast_sha256": "sha256:5d8ff15d78fa0c13e72117f756c6bf06eef4d548d1bcaf7d502dad739d842724",
+      "path": "lab_arena/glimmer_program.py",
       "symbol": "__module__"
     },
     {
@@ -627,6 +667,11 @@
       "symbol": "ArenaService._validated_existing_weight_state"
     },
     {
+      "ast_sha256": "sha256:8ae7e0df7705c34b94e1adc7801f5931eda1cfd6a8d8378a57be340f3c728165",
+      "path": "lab_arena/service.py",
+      "symbol": "ArenaService.public_muse_settlement"
+    },
+    {
       "ast_sha256": "sha256:a4c7cdcc5c7b5e2ec2c17af190fc7a8fd520f885a6ad35818e7425e0f6e0cd39",
       "path": "lab_arena/service.py",
       "symbol": "ArenaService.public_reward_basis"
@@ -637,7 +682,17 @@
       "symbol": "ArenaService.public_weight_state"
     },
     {
-      "ast_sha256": "sha256:17be569f8e60a4fc97b50ac85e822d32196e38aed6e90b9faa5a36e40f7a43d5",
+      "ast_sha256": "sha256:0c9e964c0974245e3d4c507406869f067efbea3155a952a83312cfe5f54522ea",
+      "path": "lab_arena/weight_signer.py",
+      "symbol": "ArenaWeightSigner._muse_admission"
+    },
+    {
+      "ast_sha256": "sha256:7b80c7adda3559afaff2b9a2613b16a7e30fea8f9e5b284d806c41fc2a524af3",
+      "path": "lab_arena/weight_signer.py",
+      "symbol": "ArenaWeightSigner._prepare_locked"
+    },
+    {
+      "ast_sha256": "sha256:f99dfa8b08f932edfcbf5786e3238b02cca04e649a066eaea1ab81e205ec1f21",
       "path": "lab_arena/weight_state.py",
       "symbol": "build_accepted_weight_state"
     },
@@ -652,7 +707,12 @@
       "symbol": "TOOL_MARKET_SCHEMA"
     },
     {
-      "ast_sha256": "sha256:faee8d16fc40f2b6370e10f6b68c633a712b01ff8cbaa58a1af0aa9242c7e7e2",
+      "ast_sha256": "sha256:2d3ed6d79d8f0354893b1595d8aac69d2457020894897e882b48f7e2fb3e7f90",
+      "path": "leadpoet_canonical/arena_weights.py",
+      "symbol": "WEIGHT_STATE_V2"
+    },
+    {
+      "ast_sha256": "sha256:39ddcff3f9628b2d3eff96eeb1e5126180e1a746ad0eb7b1b1ede32288801674",
       "path": "leadpoet_canonical/arena_weights.py",
       "symbol": "_OPTIONAL_BODY_FIELDS"
     },
@@ -667,6 +727,11 @@
       "symbol": "_collection_basis"
     },
     {
+      "ast_sha256": "sha256:579581fc552b5e2b754d2721667fb2299751ca82bd897ff4c9be25caf4f38c92",
+      "path": "leadpoet_canonical/arena_weights.py",
+      "symbol": "_quantize"
+    },
+    {
       "ast_sha256": "sha256:baf6210582fce8abd4e222d63d26b35405b65f3eff455bcfb0f1e42ae7be3889",
       "path": "leadpoet_canonical/arena_weights.py",
       "symbol": "_validate_emission_valuation"
@@ -677,12 +742,12 @@
       "symbol": "accepted_weight_state_body"
     },
     {
-      "ast_sha256": "sha256:bed1443f690ebcd3064a14bf5e2ebf1e2d830ddd45cad084d98333fe67558612",
+      "ast_sha256": "sha256:f28193c3691b4268de84b7bcc303b89d5e7c981f04a2382a379099c68058cbf5",
       "path": "leadpoet_canonical/arena_weights.py",
       "symbol": "derive_arena_weights"
     },
     {
-      "ast_sha256": "sha256:7e7f053f07b8d9658bf958fe768cb0f70b8b9e826c6fb9b6ce103f4d8d3fbdf3",
+      "ast_sha256": "sha256:14fc9ac2a09d5b1e75e311362b26d5a1604225d282be099745864f25e9c46bfe",
       "path": "leadpoet_canonical/arena_weights.py",
       "symbol": "validate_accepted_weight_state"
     },
@@ -892,6 +957,11 @@
       "symbol": "verify_reward_basis_signature"
     },
     {
+      "ast_sha256": "sha256:f0070117dbbaa05d2770e77ba60d7fc8c8dd66c723588da38201b312ba230d59",
+      "path": "leadpoet_canonical/muse_rewards.py",
+      "symbol": "__module__"
+    },
+    {
       "ast_sha256": "sha256:6a593e822ba7f0d7d0d404167d0265dceaacf7da9563aa49013861e8e7205a29",
       "path": "leadpoet_canonical/production_parity_boundary_v2.py",
       "symbol": "PRODUCTION_CHAIN_ARCHIVE_HOST"
@@ -1012,6 +1082,11 @@
       "symbol": "__module__"
     },
     {
+      "ast_sha256": "sha256:e01a6ca0aeaa414207337c6f173849167179388d049b5a1962be9893d77c714f",
+      "path": "tools/miner_training/registration.py",
+      "symbol": "__module__"
+    },
+    {
       "ast_sha256": "sha256:fe6e11699b3f43121cbf0153a9ccdecaad6e02f7320e9fbc700d1cd3f90cd7cd",
       "path": "validator_tee/host/docker_operation_guard_v2.py",
       "symbol": "_EXACT_HOST_GATEWAY_ARGS"
@@ -1032,7 +1107,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:dcdaf8f83ddbdc38c850981fe0dd27526ab39237cb0a3aa1334fad7d09b7777b",
-  "protected_source_commit": "53d15be18fd493993001342e1f6c83bf46c643cc",
+  "manifest_hash": "sha256:86448d602d01e2a7e483e81c5691b66418f5d2a71ec454f26c2bb197263c7f40",
+  "protected_source_commit": "61d259b77cbc90033301579d9293313b07125812",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

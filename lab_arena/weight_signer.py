@@ -38,6 +38,7 @@ class ArenaWeightSigner:
         verify_sr25519: Callable[[bytes, bytes], bool], arena_public_key_hash: str,
         network: str, netuid: int, burn_hotkey: str,
         state_source: Any = None,
+        muse_source: Any = None,
     ) -> None:
         self.validator_hotkey = str(validator_hotkey)
         self.hotkey_public_key_hex = str(hotkey_public_key_hex)
@@ -52,6 +53,7 @@ class ArenaWeightSigner:
         self._netuid = int(netuid)
         self._burn_hotkey = str(burn_hotkey)
         self._state_source = state_source
+        self._muse_source = muse_source if muse_source is not None else state_source
         self._epoch_states = {}  # type: Dict[str, str]
         self._signed = {}  # type: Dict[str, Dict[str, Any]]
         self._records = {}  # type: Dict[str, Dict[str, Any]]
@@ -63,6 +65,43 @@ class ArenaWeightSigner:
     def prepare(self, request: Mapping[str, Any]) -> Dict[str, Any]:
         with self._prepare_lock:
             return self._prepare_locked(request)
+
+    def _muse_admission(self, state):
+        """Disallow a paid proposal without independently verified prior and current evidence."""
+        from leadpoet_canonical.muse_rewards import MANAGED_HOTKEYS, settlement_hash, transition_hash
+
+        epoch = state["epoch"]
+        award = state["muse_award"]
+        try:
+            if (self.validator_hotkey not in MANAGED_HOTKEYS
+                    or not callable(getattr(self._muse_source, "read_verified_muse_settlement", None))):
+                raise ArenaWeightSignerError("trusted Muse evidence source is required")
+            prior = self._muse_source.read(epoch=epoch - 1)
+            matured = self._muse_source.read(epoch=epoch - 2)
+            for n, doc in ((1, prior), (2, matured)):
+                verify_accepted_weight_state_signature(
+                    doc, public_key_der=self._arena_public_key_der,
+                    expected_public_key_hash=self._arena_public_key_hash,
+                )
+                if (doc["epoch"] != epoch - n or doc["valid_until_block"] != state["valid_from_block"] - 1 - 360 * (n-1)
+                        or doc["network"] != self._network or doc["netuid"] != self._netuid
+                        or doc["burn_hotkey"] != self._burn_hotkey or doc["genesis_hash"] != state["genesis_hash"]):
+                    raise ArenaWeightSignerError("Muse prior state differs")
+            receipt = self._muse_source.read_verified_muse_settlement(quote_epoch=epoch - 2)
+            digest = settlement_hash(receipt)
+            if (prior["state_hash"] != award["prior_state_hash"] or digest != award["settlement_sha256"]
+                    or transition_hash(prior["state_hash"], epoch - 1, MANAGED_HOTKEYS, digest)
+                    != award["transition_sha256"]):
+                raise ArenaWeightSignerError("Muse prior evidence commitment differs")
+            snapshot = self._chain_source.read_finalized_snapshot(netuid=self._netuid, epoch_id=epoch)
+            self._chain_source.verify_muse_admission(state, snapshot, matured, prior, receipt)
+            # A refused v2 candidate cannot occupy the one-state-per-epoch lock.
+            derive_arena_weights(state, snapshot["metagraph"]["hotkeys"])
+            return snapshot
+        except ArenaWeightSignerError:
+            raise
+        except Exception as exc:
+            raise ArenaWeightSignerError("Muse evidence verification failed") from exc
 
     def _prepare_locked(self, request: Mapping[str, Any]) -> Dict[str, Any]:
         expected = {"accepted_state"}
@@ -91,6 +130,7 @@ class ArenaWeightSigner:
             raise ArenaWeightSignerError("accepted Arena state targets another configured subnet")
         if state["burn_hotkey"] != self._burn_hotkey:
             raise ArenaWeightSignerError("accepted Arena state burn hotkey differs from sealed policy")
+        muse_snapshot = self._muse_admission(state) if "muse_award" in state else None
         epoch_key = "%s:%s:%s" % (state["network"], state["netuid"], state["epoch"])
         with self._lock:
             prior = self._epoch_states.get(epoch_key)
@@ -107,7 +147,7 @@ class ArenaWeightSigner:
             ]
             attempt_sequence = 1 + max(prior_sequences or [0])
         try:
-            snapshot = self._chain_source.read_finalized_snapshot(
+            snapshot = muse_snapshot or self._chain_source.read_finalized_snapshot(
                 netuid=int(state["netuid"]), epoch_id=int(state["epoch"])
             )
             block = int(snapshot["header"]["block"])
@@ -126,6 +166,8 @@ class ArenaWeightSigner:
             )
             if not int(state["valid_from_block"]) <= int(runtime["finalized_block"]) <= int(state["valid_until_block"]):
                 raise ArenaWeightSignerError("accepted Arena state is stale at signing finalized head")
+            if muse_snapshot is not None and runtime["finalized_block_hash"] != snapshot["finalized_block_hash"]:
+                self._chain_source.check_muse_signing_head(state, snapshot, runtime)
             profile = select_chain_signing_profile(
                 self.chain_profile,
                 runtime_version={"specVersion": runtime["spec_version"], "transactionVersion": runtime["transaction_version"]},

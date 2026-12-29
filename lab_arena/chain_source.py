@@ -240,6 +240,156 @@ class ValidatorChainSourceV2:
         return normalize_raw_hash(result, "canonical block hash")
 
 
+    def _muse_graph(self, number: int, digest: str, *, root: Optional[str] = None):
+        """Read only from the trusted transports, at the canonical hash of this finalized height."""
+        digest = normalize_raw_hash(digest, "Muse block")
+        if self.read_canonical_block_hash(block=number) != digest:
+            raise ValidatorChainSourceV2Error("Muse block is not canonical")
+        h = "0x" + digest
+        header = parse_finalized_header(self._archive_call(method="chain_getHeader", params=[h], request_id=1))
+        if header["block"] != number or (root is not None and header["state_root"] != root):
+            raise ValidatorChainSourceV2Error("Muse header or state root changed")
+        meta = decode_selective_metagraph_result(self._archive_call(
+            method="state_call", params=[CHAIN_RPC_METHOD, encode_selective_metagraph_params(netuid=71), h],
+            request_id=2))
+        if meta["netuid"] != 71 or meta["block"] != number or len(set(meta["hotkeys"])) != len(meta["hotkeys"]):
+            raise ValidatorChainSourceV2Error("Muse metagraph differs")
+        return header, meta
+
+    def _muse_storage(self, key: str, digest: str):
+        return self._archive_call(method="state_getStorage", params=[key, digest], request_id=3)
+
+    def _muse_recipient(self, award, burn, meta, digest):
+        """Bind the registered hotkey, its actual owner and its permit at the same finalized block."""
+        from hashlib import blake2b
+        from leadpoet_canonical.chain_source_v2 import _compact_decode, _twox128, ss58_encode_account_id
+
+        def field(name, suffix):
+            key = "0x" + (_twox128(b"SubtensorModule") + _twox128(name) + suffix).hex()
+            raw = self._muse_storage(key, digest)
+            if not isinstance(raw, str) or not raw.startswith("0x"):
+                raise ValidatorChainSourceV2Error("missing Muse identity evidence")
+            return bytes.fromhex(raw[2:])
+
+        subnet = (71).to_bytes(2, "little")
+        uid = award["uid"]
+        hotkeys = meta["hotkeys"]
+        if not 0 < uid < len(hotkeys) or meta["owner_hotkey"] != burn or burn not in hotkeys:
+            raise ValidatorChainSourceV2Error("Muse owner registry mismatch")
+        raw = field(b"Keys", subnet + uid.to_bytes(2, "little"))
+        if ss58_encode_account_id(raw) != award["hotkey"] or hotkeys[uid] != award["hotkey"]:
+            raise ValidatorChainSourceV2Error("Muse UID changed")
+        holder = field(b"Owner", blake2b(raw, digest_size=16).digest() + raw)
+        permits = field(b"ValidatorPermit", subnet)
+        size, start = _compact_decode(permits, 0)
+        if (ss58_encode_account_id(holder) != award["owner"] or holder == field(b"SubnetOwner", subnet)
+                or size != len(hotkeys) or len(permits) != start + size
+                or any(x > 1 for x in permits[start:]) or permits[start + uid]):
+            raise ValidatorChainSourceV2Error("Muse owner or permit changed")
+
+    def check_muse_signing_head(self, state, snapshot, runtime):
+        """A long reveal check must not let a subsequent UID or owner change pass."""
+        digest = "0x" + normalize_raw_hash(runtime["finalized_block_hash"], "Muse signing head")
+        _, live = self._muse_graph(runtime["finalized_block"], digest)
+        if live["hotkeys"] != snapshot["metagraph"]["hotkeys"]:
+            raise ValidatorChainSourceV2Error("registry changed before Muse signing")
+        self._muse_recipient(state["muse_award"], state["burn_hotkey"], live, digest)
+
+    def verify_muse_admission(self, state, snapshot, matured, prior, receipt):
+        """Independently check Q-2 payment, Q-1 reveals and Q registration before a Q vote."""
+        from leadpoet_canonical.arena_weights import derive_arena_weights
+        from leadpoet_canonical.chain_source_v2 import ss58_encode_account_id
+        from leadpoet_canonical.muse_rewards import MANAGED_HOTKEYS, award_valuation
+        from lab_arena.collection_distributions import validate_matured_receipt
+
+        award = state["muse_award"]
+        start = state["valid_from_block"]
+        here = snapshot["header"]["block"]
+        authority = snapshot["epoch_authority"]
+        if (authority["last_epoch_block"] != start or authority["next_epoch_block"] != state["valid_until_block"] + 1
+                or not start <= here <= state["valid_until_block"]):
+            raise ValidatorChainSourceV2Error("Muse epoch window differs")
+        h = award_valuation(award, state)["block_hash"]
+        head = "0x" + normalize_raw_hash(snapshot["finalized_block_hash"], "Muse head")
+        first, boundary = self._muse_graph(start, h)
+        _, live = self._muse_graph(here, head, root=snapshot["header"]["state_root"])
+        if live != snapshot["metagraph"]:
+            raise ValidatorChainSourceV2Error("Muse finalized registry changed")
+        self._muse_recipient(award, state["burn_hotkey"], boundary, h)
+        self._muse_recipient(award, state["burn_hotkey"], live, head)
+        parent_hash = "0x" + first["parent_hash"]
+        _, parent = self._muse_graph(start - 1, parent_hash)
+        if receipt["block_hash"] != h or receipt["parent_hash"] != parent_hash:
+            raise ValidatorChainSourceV2Error("Muse settlement block differs")
+        self._check_muse_event(receipt, parent["hotkeys"], boundary["hotkeys"])
+        if "muse_award" in matured:
+            self._muse_recipient(matured["muse_award"], state["burn_hotkey"], parent, parent_hash)
+            self._muse_recipient(matured["muse_award"], state["burn_hotkey"], boundary, h)
+
+        def observed(meta, block):
+            return {key: decode_weights_storage(self._muse_storage(
+                weights_storage_key(netuid=71, validator_uid=meta["hotkeys"].index(key)), block))
+                    for key in MANAGED_HOTKEYS}
+
+        for registry, block in ((parent, parent_hash), (boundary, h)):
+            validate_matured_receipt(receipt, matured=matured, prior=prior, hotkeys=registry["hotkeys"],
+                                      validators=MANAGED_HOTKEYS, observed_weights=observed(registry, block))
+        expected = derive_arena_weights(prior, parent["hotkeys"])
+        weights = list(zip(expected["sparse_uids"], expected["sparse_weights_u16"]))
+        bindings = [{"uid": uid, "hotkey": parent["hotkeys"][uid]} for uid, _ in weights]
+        validate_rewarded_uid_ownership(live["hotkeys"], bindings)
+        if "muse_award" in prior:
+            self._muse_recipient(prior["muse_award"], state["burn_hotkey"], live, head)
+        index = authority["subnet_epoch_index"] - 1
+        queued = decode_timelocked_weight_commits(self._muse_storage(
+            timelocked_weight_commits_storage_key(netuid=71, subnet_epoch_index=index), parent_hash))
+        for validator, actual in observed(live, head).items():
+            hits = [item for item in queued
+                    if ss58_encode_account_id(bytes.fromhex(item["hotkey_public_key"])) == validator
+                    and prior["valid_from_block"] <= item["submitted_at"] < start]
+            if len(hits) != 1 or sorted(actual) != weights:
+                raise ValidatorChainSourceV2Error("missing or stale managed Muse allocation")
+            item = hits[0]
+            proof = self.prove_timelocked_reveal_transition(
+                netuid=71, validator_hotkey=validator, hotkey_public_key_hex=item["hotkey_public_key"],
+                subnet_epoch_index=index, commitment_hex=item["commitment_hex"], reveal_round=item["reveal_round"],
+                inclusion_block=item["submitted_at"], reveal_deadline_block=here, expected_weights=weights,
+                expected_recipient_uid_hotkeys=bindings, chain_profile={"genesis_hash": state["genesis_hash"]})
+            if not proof or not start <= proof["reveal_block"] <= here:
+                raise ValidatorChainSourceV2Error("managed Muse reveal is unproved")
+
+    def _check_muse_event(self, receipt, before, after):
+        from leadpoet_canonical.subtensor_events_v2 import decode_system_events_v2
+
+        runtime = self._archive_call(method="state_getRuntimeVersion", params=[receipt["parent_hash"]], request_id=4)
+        profile = load_subtensor_events_profile_v2(spec_version=runtime["specVersion"])
+        def raw(k):
+            value = self._muse_storage(k, receipt["block_hash"])
+            if not isinstance(value, str) or not value.startswith("0x"):
+                raise ValidatorChainSourceV2Error("missing Muse event evidence")
+            return bytes.fromhex(value[2:])
+
+        events = decode_system_events_v2(raw(system_events_storage_key()), profile=profile,
+                                         event_count_raw=raw(system_event_count_storage_key()))
+        matches = [(i, e) for i, e in enumerate(events) if e.get("runtime_event") == "SubtensorModule"
+                   and e.get("pallet_event") == "IncentiveAlphaEmittedToMiners" and e["fields"][0] % 4096 == 71]
+        primary = [(i, e) for i, e in matches if e["fields"][0] == 71]
+        if (len(primary) != 1 or primary[0][0] != receipt["event_index"]
+                or primary[0][1]["phase"] != "Initialization"
+                or any(any(e["fields"][1]) for _, e in matches if e["fields"][0] != 71)):
+            raise ValidatorChainSourceV2Error("ambiguous Muse miner event")
+        values = primary[0][1]["fields"][1]
+        if len(values) not in (len(before), len(after)):
+            raise ValidatorChainSourceV2Error("Muse miner registry size differs")
+        paid = {}
+        for uid, amount in enumerate(values):
+            if amount:
+                if uid >= min(len(before), len(after)) or before[uid] != after[uid]:
+                    raise ValidatorChainSourceV2Error("ambiguous Muse payee")
+                paid[after[uid]] = amount
+        if paid != receipt["miner_emissions_rao"]:
+            raise ValidatorChainSourceV2Error("Muse payment differs from finalized event")
+
     @chain_read("confirm_reveal")
     def prove_timelocked_reveal_transition(
         self, *, netuid: int, validator_hotkey: str,

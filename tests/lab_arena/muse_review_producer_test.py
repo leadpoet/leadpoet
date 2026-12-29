@@ -1,6 +1,7 @@
 """No live approval. Dedicated publisher through real disposable Postgres."""
 
 from contextlib import closing
+import secrets
 
 import pytest
 from psycopg2.extras import Json
@@ -36,12 +37,15 @@ def test_role_boundary_and_lost_confirmation(controller, monkeypatch):
     for role in ("lab_arena_service", "anon", "authenticated", "service_role", "arena_queue_priority"):
         for f in [FRAME, POST]:
             assert not p.sql("select has_function_privilege(%s,%s,'execute')", (role, f), owner=True)
+    # The CI harness uses authenticated TCP, local PG uses a Unix socket.
+    # Never inherit the disposable administrator's credential for the reviewer.
+    reviewer_dsn = dict(p.dsn, user=LOGIN, password=secrets.token_urlsafe(32))
     with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as c:
         conn.autocommit = True
-        c.execute("create role arena_muse_reviewer login noinherit")
+        c.execute("create role arena_muse_reviewer login noinherit password %s", (reviewer_dsn["password"],))
         c.execute("grant execute on function " + FRAME + "," + POST + " to arena_muse_reviewer")
     assert p.sql(active, (PIN, permit["reviewer_key_hash"])) == "ordinary"
-    with closing(p.driver.connect(**dict(p.dsn, user="arena_muse_reviewer"))) as conn, conn.cursor() as c:
+    with closing(p.driver.connect(**reviewer_dsn)) as conn, conn.cursor() as c:
         conn.autocommit = True
         c.execute("select pg_try_advisory_lock(71591359, 205)")
         assert (
@@ -67,9 +71,7 @@ def test_role_boundary_and_lost_confirmation(controller, monkeypatch):
         execute = (
             "select public.muse_review_authorize_v1(%s,%s,%s,floor(extract(epoch from now()))::bigint+90)"
         )
-        with closing(
-            p.driver.connect(**dict(p.dsn, user="arena_muse_reviewer"))
-        ) as other, other.cursor() as oc:
+        with closing(p.driver.connect(**reviewer_dsn)) as other, other.cursor() as oc:
             with pytest.raises(p.driver.Error, match="not the active reviewer"):
                 oc.execute(execute, (Json(permit), Json(event), frame["frame_sha256"]))
         for bad in ["1" * 64, None]:

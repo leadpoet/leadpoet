@@ -83,6 +83,7 @@ def test_measured_finney_runtime_uses_mechanism_call_and_measured_transaction_ve
     "subtensor_events_spec602_block9781236.json",
     "subtensor_events_spec603_block9816876.json",
     "subtensor_events_spec604_block9830556.json",
+    "subtensor_events_spec606_block9834156.json",
     "subtensor_events_spec607_block9836442.json",
 ])
 def test_measured_runtime_weight_commit_matches_finalized_metadata(name):

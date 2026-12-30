@@ -18,7 +18,8 @@ What this module deliberately does not do:
   service obtains from an operator-configured public read; the Arena holds no
   Lab credential and never queries ``banned_hotkeys`` itself.
 - Network operations are bounded by the timeout configured on the substrate
-  client at construction; this module adds no unbounded waits.
+  client at construction, and the wait for the serializing lock is bounded by
+  ``lock_wait_timeout_seconds``; this module adds no unbounded waits.
 
 The substrate client is not thread-safe. ``ArenaChain`` serializes every call
 on it, including the calls the epoch helper and the metagraph source make
@@ -31,9 +32,10 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from gateway.qualification.utils.chain import verify_sr25519_signature
@@ -66,6 +68,13 @@ TYPE_REGISTRY_PRESET = "substrate-node-template"
 SUBSTRATE_MAX_RETRIES = 2
 DEFAULT_METAGRAPH_TTL_SECONDS = 60
 MAX_REQUEST_TIMEOUT_SECONDS = 600
+# A caller that cannot take the serializing lock within this many worst-case
+# RPCs is queued behind a holder that is not making progress. Waiting longer
+# does not help: the holder is bounded by its own request timeout, so anything
+# past this bound means it is stuck somewhere that timeout does not cover.
+# Raising is what lets the caller's retry loop observe the problem at all.
+DEFAULT_LOCK_WAIT_RPCS = 3
+MAX_LOCK_WAIT_SECONDS = 3600
 
 NETWORK_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -92,6 +101,10 @@ class InvalidBlockHash(ArenaChainError, ValueError):
 
 class ArenaBlockNotFound(ArenaChainError):
     """The endpoint does not know the requested block."""
+
+
+class ArenaChainBusy(ArenaChainError):
+    """The serializing chain lock was still held when the wait bound expired."""
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +187,9 @@ class ArenaChainConfig:
     network_name: str
     request_timeout_seconds: int
     metagraph_ttl_seconds: int = DEFAULT_METAGRAPH_TTL_SECONDS
+    # ``None`` derives the bound from ``request_timeout_seconds``; see
+    # ``DEFAULT_LOCK_WAIT_RPCS``.
+    lock_wait_timeout_seconds: Optional[int] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.endpoint, str):
@@ -194,6 +210,14 @@ class ArenaChainConfig:
         ttl = self.metagraph_ttl_seconds
         if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 0:
             raise ArenaChainConfigError("metagraph_ttl_seconds must be a non-negative integer")
+        wait = self.lock_wait_timeout_seconds
+        if wait is None:
+            derived = DEFAULT_LOCK_WAIT_RPCS * SUBSTRATE_MAX_RETRIES * timeout
+            object.__setattr__(self, "lock_wait_timeout_seconds", min(derived, MAX_LOCK_WAIT_SECONDS))
+        elif isinstance(wait, bool) or not isinstance(wait, int) or not 1 <= wait <= MAX_LOCK_WAIT_SECONDS:
+            raise ArenaChainConfigError(
+                "lock_wait_timeout_seconds must be an integer between 1 and %d" % MAX_LOCK_WAIT_SECONDS
+            )
 
 
 class SubstrateClient(Protocol):
@@ -505,12 +529,37 @@ def _runtime_stake_tao(value: Any) -> float:
 # ---------------------------------------------------------------------------
 
 
-class _SerializedClient:
-    """Every method call on the wrapped client runs under one lock."""
+@contextmanager
+def _held_for(lock: threading.RLock, timeout_seconds: int, what: str) -> Iterator[None]:
+    """Hold ``lock``, refusing to queue behind a holder that is not progressing.
 
-    def __init__(self, client: Any, lock: threading.RLock) -> None:
+    ``threading.RLock`` waits forever by default. Every chain RPC is bounded by
+    the substrate client's own request timeout, so a lock still held past this
+    bound means the holding thread is stuck somewhere that timeout does not
+    reach -- re-establishing a websocket, or a socket that never answers.
+    Waiting there is silent and permanent: the caller writes no log line and
+    never retries, because it never sees an error. Raising turns that into a
+    failure the caller's existing retry can act on.
+    """
+
+    if not lock.acquire(timeout=timeout_seconds):
+        raise ArenaChainBusy(
+            "chain call %s waited %ds for the serializing lock; another call is holding it"
+            % (what, timeout_seconds)
+        )
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+class _SerializedClient:
+    """Every method call on the wrapped client runs under one bounded lock wait."""
+
+    def __init__(self, client: Any, lock: threading.RLock, lock_wait_timeout_seconds: int) -> None:
         self._client = client
         self._lock = lock
+        self._lock_wait_timeout_seconds = lock_wait_timeout_seconds
 
     def __getattr__(self, name: str) -> Any:
         target = getattr(self._client, name)
@@ -518,7 +567,7 @@ class _SerializedClient:
             return target
 
         def call(*args: Any, **kwargs: Any) -> Any:
-            with self._lock:
+            with _held_for(self._lock, self._lock_wait_timeout_seconds, name):
                 return target(*args, **kwargs)
 
         return call
@@ -555,7 +604,8 @@ class ArenaChain:
         self._config = config
         self._client = client
         self._lock = threading.RLock()
-        self._serialized = _SerializedClient(client, self._lock)
+        self._lock_wait_timeout_seconds = int(config.lock_wait_timeout_seconds or 1)
+        self._serialized = _SerializedClient(client, self._lock, self._lock_wait_timeout_seconds)
         self._metagraph_source: MetagraphSource = metagraph_source or bittensor_metagraph_source(config)
         self._clock = clock
         self._metagraph_lock = threading.Lock()
@@ -598,7 +648,7 @@ class ArenaChain:
         if not callable(method):
             raise ArenaChainError("chain client lacks %s" % name)
         try:
-            with self._lock:
+            with _held_for(self._lock, self._lock_wait_timeout_seconds, name):
                 return method(*args, **kwargs)
         except ArenaChainError:
             raise

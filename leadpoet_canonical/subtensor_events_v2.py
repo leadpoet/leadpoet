@@ -61,6 +61,7 @@ DEFAULT_PROFILE_PATHS = {
     602: Path(__file__).with_name("subtensor_events_profile_spec602_v2.json"),
     603: Path(__file__).with_name("subtensor_events_profile_spec603_v2.json"),
     604: Path(__file__).with_name("subtensor_events_profile_spec604_v2.json"),
+    607: Path(__file__).with_name("subtensor_events_profile_spec607_v2.json"),
 }
 SYSTEM_EVENTS_STORAGE_KEY = (
     "0x26aa394eea5630e07c48ae0c9558cef7" "80d41e5e16056765bc8461851072c9d7"

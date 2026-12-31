@@ -62,7 +62,7 @@ def test_spec606_profile_is_measured_and_bound_to_the_finalized_runtime():
             validate_subtensor_events_profile_v2(
                 load_subtensor_events_profile_v2(spec_version=neighbour),
                 **{**_observed(), "spec_version": neighbour})
-    assert max(events_v2.DEFAULT_PROFILE_PATHS) == 607
+    assert {604, 606, 607} <= set(events_v2.DEFAULT_PROFILE_PATHS)
 
 
 def test_spec606_boundary_block_decodes_every_record():

@@ -163,7 +163,7 @@ def test_closed_charge_backoff_caps_at_one_hour(monkeypatch):
     assert len(reads) == 8
 
 
-def test_closed_charge_skipped_after_attempt_cap_and_warned_once(monkeypatch, caplog):
+def test_closed_charge_parked_after_attempt_cap_and_warned_once(monkeypatch, caplog):
     import lab_arena.service as service_module
 
     cap = service_module._CLOSED_COST_MAX_ATTEMPTS
@@ -173,12 +173,31 @@ def test_closed_charge_skipped_after_attempt_cap_and_warned_once(monkeypatch, ca
             assert service.reconcile_closed_provider_costs()["status"] == "pending"
             clock["now"] += service_module._CLOSED_COST_BACKOFF_MAX_SECONDS
         for _ in range(5):
-            clock["now"] += 10 * service_module._CLOSED_COST_BACKOFF_MAX_SECONDS
+            clock["now"] += service_module._CLOSED_COST_REARM_SECONDS / 10
             assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
     assert len(reads) == cap
     assert writes == []
-    warnings = [r for r in caplog.records if "skipping until restart" in r.getMessage()]
+    warnings = [r for r in caplog.records if "parked for" in r.getMessage()]
     assert len(warnings) == 1
+
+
+def test_parked_closed_charge_is_retried_after_the_rearm_window(monkeypatch):
+    """The cap must not be permanent: no restart should be needed to retry."""
+    import lab_arena.service as service_module
+
+    cap = service_module._CLOSED_COST_MAX_ATTEMPTS
+    service, clock, reads, writes = _closed_backoff_service(monkeypatch, [7] * (cap + 2), [])
+    for _ in range(cap):
+        assert service.reconcile_closed_provider_costs()["status"] == "pending"
+        clock["now"] += service_module._CLOSED_COST_BACKOFF_MAX_SECONDS
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    assert len(reads) == cap
+    clock["now"] += service_module._CLOSED_COST_REARM_SECONDS
+    # Same process, no restart — the charge is read again and the cap rebuilds.
+    assert service.reconcile_closed_provider_costs()["status"] == "pending"
+    assert len(reads) == cap + 1
+    assert service._closed_cost_retry[("openrouter-entry", 7)]["attempts"] == 1
+    assert writes == []
 
 
 def test_backing_off_charge_yields_to_next_and_success_clears_state(monkeypatch):

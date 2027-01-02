@@ -148,7 +148,7 @@ def verify_funded_source(database, objects, student, prompt, *, expected_registr
 
 
 def _locked_mistake(objects, job, manifest, row, kind):
-    if kind not in {"posting","outreach","native","chain"}:
+    if kind not in {"posting","outreach","native","chain","frontier_v5"}:
         raise ValueError("unknown irreversible decision schema")
     evidence = row["evidence"]
     grade = evidence["grade"]
@@ -184,6 +184,20 @@ def _locked_mistake(objects, job, manifest, row, kind):
                     for stage in ("1", "2", "3")
                 ) or (prior["submitted"] is None and current["submitted"] is not None
                       and grade["credits"]["final_plan"] != 1)
+            elif kind == "frontier_v5":
+                prior, current = before["state"], event["state"]
+                wrong_write = (
+                    prior.get("handoff") is None
+                    and current.get("handoff") is not None
+                    and grade["credits"].get("stage2_compaction") != 1
+                ) or (
+                    prior.get("submitted") is None
+                    and current.get("submitted") is not None
+                    and (
+                        any(v != 1 for k, v in grade["credits"].items() if k != "receipt")
+                        or bool(grade.get("hard_fail"))
+                    )
+                )
             if wrong_write or event_kind == "finish":
                 turn = before["turn"]
                 cut = assistant[turn]

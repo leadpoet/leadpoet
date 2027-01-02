@@ -78,10 +78,15 @@ class VerifiedObjectCache:
             path = self._path(day, ref)
             try:
                 with path.open("rb") as stream:
-                    raw = stream.read(bound + 1)
+                    size = os.fstat(stream.fileno()).st_size
+                    if size > bound:
+                        return None
+                    # A small cache hit need not allocate the entire 1 MiB
+                    # allowance. One extra byte detects growth before EOF.
+                    raw = stream.read(size + 1)
             except OSError:
                 continue
-            if len(raw) > bound or hashlib.sha256(raw).hexdigest() != digest:
+            if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
                 return None  # The ordinary S3 read enforces the limit and classifies errors.
             if day != self._days[0]:
                 self._write(ref, raw)

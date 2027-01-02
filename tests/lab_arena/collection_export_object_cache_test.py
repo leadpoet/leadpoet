@@ -43,6 +43,39 @@ def test_a_second_proof_reads_a_content_addressed_object_from_the_cache(tmp_path
     assert store.reads == [key]
 
 
+def test_cache_reads_the_checked_file_size_and_rejects_an_appended_byte(tmp_path, monkeypatch):
+    data = b'{"small":true}'
+    key = artifact("provider", data)
+    cache = VerifiedObjectCache(tmp_path)
+    cache.put(key, data)
+    path = cache._path(cache.today.isoformat(), key)
+    original = type(path).open
+    sizes = []
+    append = False
+
+    def opened(self, *args, **kwargs):
+        stream = original(self, *args, **kwargs)
+        if self == path and args == ("rb",):
+            read = stream.read
+
+            def measured(size=-1):
+                sizes.append(size)
+                if append:
+                    with original(path, "ab") as writer:
+                        writer.write(b"!")
+                return read(size)
+
+            stream.read = measured
+        return stream
+
+    monkeypatch.setattr(type(path), "open", opened)
+    assert cache.get(key, CACHE_MAX_OBJECT_BYTES) == data
+    assert sizes == [len(data) + 1]
+    append = True
+    assert cache.get(key, CACHE_MAX_OBJECT_BYTES) is None
+    assert sizes == [len(data) + 1] * 2
+
+
 def test_mutable_pointers_and_journal_events_are_always_read_from_s3(tmp_path):
     keys = ["collection/batch/run/saved/provider-0001.json", "collection/batch/run/events/00000.json",
             "collection/batch/run/events/index.json", "collection/batch/run/interruption.json"]

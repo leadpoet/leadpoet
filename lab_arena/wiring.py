@@ -152,7 +152,17 @@ class ChainReadsAdapter:
     def current_settlement_epoch(self) -> int:
         if self._cutover is None:
             self._cutover = chain_module.load_arena_cutover()
-        return chain_module.current_settlement_epoch(self._chain, self._cutover)
+        # Read the five scheduler fields in one `state_queryStorageAt` instead
+        # of one RPC each. Every chain call on this adapter runs under the
+        # single `_SerializedClient` lock, so each extra round-trip here is
+        # time every other chain read on the process waits for. This is the
+        # hottest chain read the service has: `public_current` calls it on
+        # every `GET /arena/v1/current`. `read_subnet_epoch_snapshot` pins the
+        # batch to the same reference hash as the per-field loop, and falls
+        # back to that loop when the client or node lacks the batch RPC.
+        return chain_module.current_settlement_epoch(
+            self._chain, self._cutover, batch_storage=True
+        )
 
     def muse_boundary_age(self, start: int):
         from Leadpoet.utils.subnet_epoch import read_subnet_epoch_snapshot

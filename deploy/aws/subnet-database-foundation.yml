@@ -22,11 +22,13 @@ Parameters:
     Default: 172.31.97.0/24
   DatabaseInstanceClass:
     Type: String
-    Default: db.m7g.large
+    Default: db.m8g.2xlarge
     AllowedValues:
-      - db.m7g.large
-      - db.m7g.xlarge
-      - db.r7g.large
+      - db.m8g.xlarge
+      - db.m8g.2xlarge
+    Description: >-
+      Live size. Smaller sizes are not listed, so a stack update cannot shrink
+      the database below what measured load needs.
   GatewaySecurityGroupId:
     Type: AWS::EC2::SecurityGroup::Id
     Default: sg-054d94a992866f520
@@ -152,6 +154,8 @@ Resources:
       AutoMinorVersionUpgrade: false
       PreferredBackupWindow: '09:00-09:30'
       PreferredMaintenanceWindow: 'sun:10:00-sun:10:30'
+      EnablePerformanceInsights: true
+      PerformanceInsightsRetentionPeriod: 7
       Tags:
         - Key: Name
           Value: leadpoet-subnet-arena

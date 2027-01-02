@@ -232,8 +232,12 @@ class ArchiveFixture:
                  recycle_uid: bool = False,
                  last_update_block: int = 100,
                  inclusion_last_update_block: int = 100,
-                 runtime_spec_version: int = 455) -> None:
+                 runtime_spec_version: int = 455,
+                 drand_last_round=ROUND, drand_after_round=None) -> None:
         self.reveal_block = reveal_block
+        self.drand_last_round = drand_last_round
+        self.drand_after_round = drand_after_round
+        self.drand_reads = []
         self.event_success = event_success
         self.recycle_uid = recycle_uid
         self.last_update_block = last_update_block
@@ -280,6 +284,14 @@ class ArchiveFixture:
             return "0x01" if self.event_success else "0x00"
         if key == system_event_count_storage_key():
             return "0x01000000" if self.event_success else "0x00000000"
+        if key == module.DRAND_LAST_STORED_ROUND_STORAGE_KEY:
+            self.drand_reads.append(block)
+            value = self.drand_last_round
+            if block >= self.reveal_block and self.drand_after_round is not None:
+                value = self.drand_after_round
+            if value is None:
+                return None
+            return "0x" + int(value).to_bytes(8, "little").hex()
         raise AssertionError("unexpected storage key %s" % key)
 
 
@@ -399,8 +411,8 @@ def _source(monkeypatch, fixture: ArchiveFixture, *, finalized_head: int = 130):
     return source
 
 
-def _prove(source):
-    return source.prove_timelocked_reveal_transition(
+def _prove(source, **extra):
+    return source.prove_timelocked_reveal_transition(**extra,
         netuid=NETUID, validator_hotkey=VALIDATOR_HOTKEY,
         hotkey_public_key_hex=VALIDATOR_ACCOUNT.hex(),
         subnet_epoch_index=EPOCH, commitment_hex=COMMITMENT.hex(),
@@ -647,6 +659,71 @@ def test_removed_commit_without_successful_reveal_event_fails(monkeypatch):
     source = _source(monkeypatch, ArchiveFixture(event_success=False))
     with pytest.raises(ValidatorChainSourceV2Error, match="reveal event"):
         _prove(source)
+
+
+def test_drand_stall_removal_is_classified_as_reveal_expired(monkeypatch):
+    fixture = ArchiveFixture(event_success=False, drand_last_round=ROUND - 1)
+    source = _source(monkeypatch, fixture)
+    proof = _prove(source, classify_reveal_expired=True)
+    assert proof["status"] == "reveal_expired"
+    assert proof["expired_block"] == 105
+    assert proof["drand_last_stored_round"] == ROUND - 1
+    assert proof["reveal_round"] == ROUND
+    assert proof["validator_uid"] == VALIDATOR_UID
+    # Both the parent state and the transition block lack the round.
+    assert fixture.drand_reads == [104, 105]
+
+
+def test_drand_stall_with_differing_weights_is_reveal_expired(monkeypatch):
+    fixture = ArchiveFixture(event_success=False, drand_last_round=ROUND - 1)
+    source = _source(monkeypatch, fixture)
+    monkeypatch.setattr(module, "decode_weights_storage", lambda *_a, **_k: [(0, 1)])
+    proof = _prove(source, classify_reveal_expired=True)
+    assert proof["status"] == "reveal_expired"
+
+
+def test_missing_reveal_event_with_drand_pulse_still_fails(monkeypatch):
+    source = _source(monkeypatch, ArchiveFixture(event_success=False))
+    with pytest.raises(ValidatorChainSourceV2Error, match="reveal event"):
+        _prove(source, classify_reveal_expired=True)
+
+
+def test_equal_drand_round_keeps_strict_failure(monkeypatch):
+    source = _source(
+        monkeypatch, ArchiveFixture(event_success=False, drand_last_round=ROUND))
+    with pytest.raises(ValidatorChainSourceV2Error, match="reveal event"):
+        _prove(source, classify_reveal_expired=True)
+
+
+def test_round_stored_during_transition_block_keeps_strict_failure(monkeypatch):
+    source = _source(monkeypatch, ArchiveFixture(
+        event_success=False, drand_last_round=ROUND - 1, drand_after_round=ROUND))
+    with pytest.raises(ValidatorChainSourceV2Error, match="reveal event"):
+        _prove(source, classify_reveal_expired=True)
+
+
+def test_missing_drand_round_fails_closed(monkeypatch):
+    source = _source(
+        monkeypatch, ArchiveFixture(event_success=False, drand_last_round=None))
+    with pytest.raises(ValidatorChainSourceV2Error, match="drand last stored round"):
+        _prove(source, classify_reveal_expired=True)
+
+
+def test_strict_callers_never_read_drand(monkeypatch):
+    fixture = ArchiveFixture(event_success=False, drand_last_round=ROUND - 1)
+    source = _source(monkeypatch, fixture)
+    with pytest.raises(ValidatorChainSourceV2Error, match="reveal event"):
+        _prove(source)
+    assert fixture.drand_reads == []
+
+
+def test_successful_reveal_is_unchanged_by_classification(monkeypatch):
+    fixture = ArchiveFixture(drand_last_round=ROUND - 1)
+    source = _source(monkeypatch, fixture)
+    proof = _prove(source, classify_reveal_expired=True)
+    assert "status" not in proof
+    assert proof["reveal_block"] == 105
+    assert fixture.drand_reads == []
 
 
 def test_rewarded_uid_recycling_at_reveal_fails(monkeypatch):

@@ -34,6 +34,7 @@ _OPERATIONAL_WEIGHT_STATES = frozenset({
     "state_unavailable", "blocked_on_participation", "rate_limited",
     "outside_submission_window", "broadcast", "rebroadcast",
     "included_pending_reveal", "finalized", "not_included_expired",
+    "reveal_expired",
 })
 FINNEY_SN71_API_BASE_URL = "https://gateway.subnet71.com"
 FINNEY_SN71_SIGNING_KEY_HASH = "sha256:fb0a422d437700f468beda94b4d3e05bb22dbaa6141f0e6c5f1dac9e7257d99a"
@@ -317,7 +318,7 @@ class ArenaWeightOrchestrator:
             if status == "included_pending_reveal":
                 return status
             return None
-        if status == "not_included_expired" and outcome.get("finalized") is False:
+        if status in {"not_included_expired", "reveal_expired"} and outcome.get("finalized") is False:
             return status
         if status not in {"finalized", "not_included_expired"}:
             raise ArenaValidatorError("protected Arena finalization status is invalid")
@@ -442,6 +443,9 @@ class ArenaWeightOrchestrator:
             self._recover_protected_state(existing)
             confirmation = self._confirm(existing)
             if confirmation in {"finalized", "included_pending_reveal"}:
+                return confirmation
+            if confirmation == "reveal_expired":
+                self._record_expired(existing, self._last_confirmation or {})
                 return confirmation
             if confirmation == "not_included_expired":
                 if "expiry_proof" in (self._last_confirmation or {}):
@@ -592,7 +596,7 @@ class ArenaWeightOrchestrator:
                 if signed is None:
                     return not self._prior_recovery_failures
                 self._recover_protected_state(signed)
-                if self._confirm(signed) == "not_included_expired":
+                if self._confirm(signed) in {"not_included_expired", "reveal_expired"}:
                     self._record_expired(signed, self._last_confirmation or {})
             self._prior_recovery_failures.discard(epoch)
         except Exception as exc:

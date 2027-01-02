@@ -4,6 +4,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -333,6 +334,34 @@ def test_batch_release_holds_missing_human_marks_drift_and_planted_failures():
                 human_marks={a: dict(m, source="model") for a, m in marks.items()},
             ),
         )
+
+
+def test_quality_report_hashes_one_policy_and_checks_every_assessment():
+    policy_hash = j.digest(j.asdict(POLICY))
+    assignments = [
+        dict(run_id=rid, generator="model", harness="h", miner="m")
+        for rid in ("r1", "r2")
+    ]
+    assessments = [
+        dict(
+            run_id=row["run_id"],
+            batch_id=POLICY.batch_id,
+            policy_sha256=policy_hash,
+            scenario_id="P8-s410",
+            status="code_rejected",
+            records=[],
+        )
+        for row in assignments
+    ]
+    inputs = dict(
+        assignments=assignments, assessments=assessments, human_marks={}, planted={}, drift={}
+    )
+    with patch.object(j, "asdict", wraps=j.asdict) as convert:
+        assert j.quality_report(POLICY, **inputs)["policy_sha256"] == policy_hash
+        convert.assert_called_once_with(POLICY)
+    assessments[-1]["policy_sha256"] = "0" * 64
+    with pytest.raises(j.InvalidVerdict, match="foreign assessment"):
+        j.quality_report(POLICY, **inputs)
 
 
 def test_sealed_cohorts_reconstruct_independently_and_agreement_uses_batch_slots():

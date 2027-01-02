@@ -50,6 +50,7 @@ def _read_bundle(bundle, *, require_split=True):
     judge._require(bundle["schema"] == BUNDLE_SCHEMA, "bundle schema")
     policy = judge.BatchPolicy(**bundle["policy"])
     schedule = judge.assign_judges(policy, bundle["assignments"])
+    policy_sha256 = judge.digest(asdict(policy))
     assessments, packets = [], {}
     for item in bundle["runs"]:
         keys = {"packet", "assessment", "manifest_sha256"}
@@ -98,7 +99,7 @@ def _read_bundle(bundle, *, require_split=True):
         )
         judge._require(
             a["batch_id"] == policy.batch_id
-            and a["policy_sha256"] == judge.digest(asdict(policy))
+            and a["policy_sha256"] == policy_sha256
             and a["prompt_sha256"] == policy.prompt_sha256,
             "assessment policy",
         )

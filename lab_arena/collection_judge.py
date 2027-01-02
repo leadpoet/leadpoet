@@ -1101,9 +1101,10 @@ def quality_report(
     control_ids = set(planted) | set(drift)
     if failed_scheduled & control_ids:
         problems.add("unjudged_control")
+    policy_sha256 = digest(asdict(policy))
     for rid, assessment in by_id.items():
         _require(
-            assessment["policy_sha256"] == digest(asdict(policy))
+            assessment["policy_sha256"] == policy_sha256
             and assessment["batch_id"] == policy.batch_id,
             "foreign assessment",
         )
@@ -1281,7 +1282,7 @@ def quality_report(
     }
     return {
         "batch_id": policy.batch_id,
-        "policy_sha256": digest(asdict(policy)),
+        "policy_sha256": policy_sha256,
         "quality_ready": not problems,
         **(
             {"terminal_failed_attempts": len(set(failed_run_ids))}

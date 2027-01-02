@@ -29,6 +29,7 @@ from lab_arena import chain as arena_chain
 from lab_arena.chain import (
     ArenaBlockNotFound,
     ArenaChain,
+    ArenaChainBusy,
     ArenaChainConfig,
     ArenaChainConfigError,
     ArenaChainError,
@@ -608,6 +609,60 @@ def test_client_calls_are_serialized_across_threads():
     assert not errors
     assert fake.overlap is False
     assert fake.calls.count("get_block_hash") == 120  # sixty direct calls plus one inside every is_finalized
+
+
+def test_a_wedged_lock_holder_raises_instead_of_parking_every_other_caller():
+    """A holder that never finishes must not silence the callers queued behind it.
+
+    This is the 2026-12-30 validator outage: one thread took the lock and stopped
+    making progress inside the websocket layer, where the per-request timeout does
+    not reach. The weight loop then waited on the lock forever -- no error, so its
+    retry never ran and nothing was written to any log for eight hours.
+    """
+
+    fake, chain, deposit_hash = deposit_chain(lock_wait_timeout_seconds=1)
+    wedged = threading.Event()
+    release = threading.Event()
+
+    def hold_the_lock():
+        chain._lock.acquire()
+        wedged.set()
+        release.wait(30)
+        chain._lock.release()
+
+    holder = threading.Thread(target=hold_the_lock, name="wedged-holder", daemon=True)
+    holder.start()
+    assert wedged.wait(5)
+
+    try:
+        started = time.monotonic()
+        with pytest.raises(ArenaChainBusy) as direct:
+            chain.finalized_head()  # the ArenaChain._call path
+        with pytest.raises(ArenaChainBusy):
+            chain.epoch_subtensor().substrate.get_block_hash(0)  # the serialized client handle
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        holder.join(timeout=10)
+
+    assert "serializing lock" in str(direct.value)
+    assert waited < 10, "each caller must give up near its one-second bound, not queue indefinitely"
+    # An ArenaChainBusy is an ArenaChainError, so callers that already retry on a
+    # failed chain read recover without any change of their own.
+    assert isinstance(direct.value, ArenaChainError)
+
+    # The bound costs nothing once the holder lets go.
+    assert chain.is_finalized(deposit_hash) is True
+
+
+def test_the_lock_wait_bound_defaults_from_the_request_timeout_and_is_validated():
+    assert make_config(request_timeout_seconds=30).lock_wait_timeout_seconds == 180
+    assert make_config(request_timeout_seconds=15).lock_wait_timeout_seconds == 90
+    assert make_config(request_timeout_seconds=600).lock_wait_timeout_seconds == 3600  # capped
+    assert make_config(lock_wait_timeout_seconds=45).lock_wait_timeout_seconds == 45
+    for bad in (0, -1, 3601, True, 1.5, "45"):
+        with pytest.raises(ArenaChainConfigError):
+            make_config(lock_wait_timeout_seconds=bad)
 
 
 # ---------------------------------------------------------------------------

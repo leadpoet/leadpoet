@@ -452,3 +452,19 @@ def test_an_export_that_overruns_its_budget_backs_off_and_leaves_nothing_publish
     exports.sweep(tmp_path, Roster([entry("pos1", "accepted")]), None, clock=clock)
     assert list((research / "staging").iterdir()) == []
     assert sorted(p.name for p in research.iterdir()) == [".lock", "index.json", "positive", "staging"]
+
+
+def test_compact_research_checkpoint_preserves_fields_and_survives_write_failure(tmp_path):
+    path = tmp_path / "index.json"
+    index = {"schema": exports.INDEX_SCHEMA, "errors": {"failed": {"detail": "broken\nfile"}},
+             "jobs": {f'run-{i}': {"dataset": "positive", "file": 'é"\\.zip'} for i in range(15)},
+             "ready": 0, "extra": {"kept": True}}
+    expected = json.dumps(index, sort_keys=True, separators=(",", ":")).encode()
+    exports._write_index(path, index)
+    assert path.read_bytes() == expected
+    assert exports._read_index(path) == index
+    index["jobs"]["z"] = {"bad": object()}
+    with pytest.raises(TypeError):
+        exports._write_index(path, index)
+    assert path.read_bytes() == expected
+    assert list(tmp_path.iterdir()) == [path]

@@ -1,7 +1,9 @@
 """Bounded reads and ordered scans of the private export index."""
 
 from collections import deque
+from hashlib import sha256
 from itertools import islice
+import json
 
 from scripts.collection_review import open_bounded_file, read_file
 
@@ -13,6 +15,26 @@ CHUNK_BYTES = 1 << 20
 
 def read_index_bytes(path):
     return read_file(path, maximum=MAX_INDEX_BYTES)
+
+
+def read_release_offers(path, digest, *, mismatch="release index changed"):
+    """Read release decisions without holding the full per-run ledger for every group."""
+    raw = read_index_bytes(path)
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError(mismatch)
+
+    def without_members(fields):
+        # The decoder visits children first. Drop the ledger as each group
+        # finishes, keeping released IDs, diagnostics and exclusions intact.
+        if "members" in fields and ("released" in fields or "held" in fields or "queued" in fields):
+            del fields["members"]
+        return fields
+
+    # Match json.loads(bytes) while releasing the input before allocating
+    # the decoded offers. A full index can reach 512 MiB.
+    text = raw.decode(json.detect_encoding(raw), "surrogatepass")
+    del raw
+    return json.loads(text, object_hook=without_members)["offers"]
 
 
 def matches_index_file(path, candidate):

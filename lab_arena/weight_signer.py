@@ -508,7 +508,26 @@ class ArenaWeightSigner:
             expected_weights=expected_weights,
             expected_recipient_uid_hotkeys=result["recipient_uid_hotkeys"],
             chain_profile=self.chain_profile,
+            classify_reveal_expired=True,
         )
+        if reveal is not None and reveal.get("status") == "reveal_expired":
+            # drand never delivered the reveal round and the commitment left
+            # the queue, so these weights were never applied and never can
+            # be. This closes the journal; nothing is signed or reported.
+            return {
+                "schema_version": "leadpoet.arena.chain_outcome.v1",
+                "status": "reveal_expired", "finalized": False,
+                "state_hash": result["state_hash"], "extrinsic_hash": result["extrinsic_hash"],
+                "included_block": found["finalized_block"],
+                "included_block_hash": found["finalized_block_hash"],
+                "reveal_expiry_proof": {
+                    key: reveal[key] for key in (
+                        "expired_block", "expired_block_hash", "validator_uid",
+                        "drand_last_stored_round", "drand_last_stored_round_after",
+                        "reveal_round", "transition_hash",
+                    )
+                },
+            }
         if reveal is None:
             reveal_head = self._chain_source.read_finalized_head()
             if int(reveal_head["block"]) > int(record["reveal_deadline_block"]):

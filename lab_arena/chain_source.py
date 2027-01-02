@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 from leadpoet_canonical.attested_v2 import sha256_json
 from leadpoet_canonical.chain_source_v2 import (
+    _twox128,
     CHAIN_MAX_FINALIZATION_SCAN_BLOCKS,
     CHAIN_RPC_METHOD,
     CHAIN_SUBTENSOR_MAX_TEMPO,
@@ -40,6 +41,7 @@ from leadpoet_canonical.chain_source_v2 import (
 from leadpoet_canonical.hotkey_authority_v2 import signed_extrinsic_hash_v2
 from leadpoet_canonical.subtensor_events_v2 import (
     RUNTIME_CODE_STORAGE_KEY,
+    SubtensorEventsV2Error,
     load_subtensor_events_profile_v2,
     prove_timelocked_weights_reveal_v2,
     prove_timelocked_weights_queue_reveal_v2,
@@ -73,6 +75,18 @@ def _is_json_rpc_error(exc: BaseException) -> bool:
         current = current.__cause__
         seen += 1
     return False
+
+
+# ``Drand.LastStoredRound`` is the highest drand pulse the chain holds.
+DRAND_LAST_STORED_ROUND_STORAGE_KEY = "0x" + (
+    _twox128(b"Drand") + _twox128(b"LastStoredRound")
+).hex()
+
+
+def decode_drand_last_stored_round(value: Any) -> int:
+    if not isinstance(value, str) or not value.startswith("0x") or len(value) != 18:
+        raise ValidatorChainSourceV2Error("drand last stored round is absent or invalid")
+    return int.from_bytes(bytes.fromhex(value[2:]), "little")
 
 
 class ValidatorChainSourceV2Error(RuntimeError):
@@ -407,8 +421,13 @@ class ValidatorChainSourceV2:
         reveal_deadline_block: int, expected_weights: Sequence[Tuple[int, int]],
         expected_recipient_uid_hotkeys: Sequence[Mapping[str, Any]],
         chain_profile: Mapping[str, Any],
+        classify_reveal_expired: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Prove the first present-to-absent commit transition and its weights.
+
+        With ``classify_reveal_expired`` the weight confirm path may receive a
+        ``status: reveal_expired`` record instead of an error when drand never
+        delivered the reveal round. Other callers keep the strict proof.
 
         The storage transition is read at exact finalized historical blocks.
         LastUpdate records each timelocked commit and is deliberately not
@@ -503,8 +522,44 @@ class ValidatorChainSourceV2:
             raise ValidatorChainSourceV2Error(
                 "LastUpdate is outside the proved commit-reveal interval"
             )
+        def reveal_expired(cause: Exception) -> Dict[str, Any]:
+            """Classify a queue removal that could not have revealed.
+
+            Subtensor reveals a commitment in block initialization, before the
+            block body can store a new drand pulse. If the parent state holds
+            no pulse for the reveal round, this commitment cannot have been
+            applied. It is gone from the queue, so it can never be applied.
+            Any other failure stays a failure.
+            """
+            if not classify_reveal_expired:
+                raise cause
+            parent = block_hash(transition - 1)
+            last_round = decode_drand_last_stored_round(archive(
+                'state_getStorage', [DRAND_LAST_STORED_ROUND_STORAGE_KEY, '0x' + parent]))
+            # Stored rounds only grow, so a round still missing after the
+            # transition block was missing whatever the hook order.
+            after_round = decode_drand_last_stored_round(archive(
+                'state_getStorage', [DRAND_LAST_STORED_ROUND_STORAGE_KEY, '0x' + digest]))
+            if max(last_round, after_round) >= int(reveal_round):
+                raise cause
+            return {
+                "status": "reveal_expired", "expired_block": transition,
+                "expired_block_hash": digest, "validator_uid": uid,
+                "drand_last_stored_round": last_round,
+                "drand_last_stored_round_after": after_round,
+                "reveal_round": int(reveal_round),
+                "transition_hash": sha256_json({
+                    "commitment_hex": str(commitment_hex), "present_at": low,
+                    "absent_at": transition, "parent_block_hash": parent,
+                    "drand_last_stored_round": last_round,
+                    "drand_last_stored_round_after": after_round,
+                    "reveal_round": int(reveal_round),
+                }),
+            }
+
         if weights != [(int(uid_), int(weight)) for uid_, weight in expected_weights]:
-            raise ValidatorChainSourceV2Error("revealed weights differ at commit transition")
+            return reveal_expired(ValidatorChainSourceV2Error(
+                "revealed weights differ at commit transition"))
 
         # A queue entry is removed even when automatic decryption or weight
         # application fails. Therefore disappearance alone is not a reveal
@@ -542,12 +597,15 @@ class ValidatorChainSourceV2:
                 for item in decode_timelocked_weight_commits(before_queue)
             ) > 1
         if not multiple_account_entries:
-            event_witness = prove_timelocked_weights_reveal_v2(
-                bytes.fromhex(events_value[2:]), profile=event_profile,
-                event_count_raw=bytes.fromhex(event_count_value[2:]),
-                expected_netuid=int(netuid), expected_uid=int(uid),
-                expected_account_id_hex=str(hotkey_public_key_hex),
-            )
+            try:
+                event_witness = prove_timelocked_weights_reveal_v2(
+                    bytes.fromhex(events_value[2:]), profile=event_profile,
+                    event_count_raw=bytes.fromhex(event_count_value[2:]),
+                    expected_netuid=int(netuid), expected_uid=int(uid),
+                    expected_account_id_hex=str(hotkey_public_key_hex),
+                )
+            except (SubtensorEventsV2Error, ValidatorChainSourceV2Error) as exc:
+                return reveal_expired(exc)
         else:
             # Inspect the queue before selecting an event. A failed target and
             # another successful commitment can otherwise leave a misleading
@@ -567,20 +625,23 @@ class ValidatorChainSourceV2:
             }
             period_override = decode_reveal_period_epochs_storage(archive('state_getStorage', [
                 reveal_period_epochs_storage_key(netuid=int(netuid)), '0x' + pre_transition_hash]))
-            event_witness = prove_timelocked_weights_queue_reveal_v2(
-                bytes.fromhex(events_value[2:]), profile=event_profile,
-                event_count_raw=bytes.fromhex(event_count_value[2:]),
-                expected_netuid=int(netuid), expected_uid=int(uid),
-                expected_account_id_hex=str(hotkey_public_key_hex),
-                expected_commitment_hex=str(commitment_hex),
-                expected_reveal_round=int(reveal_round), expected_submitted_at=int(inclusion_block),
-                subnet_epoch_index=int(subnet_epoch_index),
-                queue_before_raw=before_queue, queue_after_raw=after_queue,
-                parent_block_hash='0x' + pre_transition_hash, transition_block_hash='0x' + digest,
-                parent_header=parent_header, transition_header=transition_header,
-                parent_metagraph=parent_metagraph, transition_metagraph=metagraph,
-                scheduler=scheduler, reveal_period_override=period_override,
-            )
+            try:
+                event_witness = prove_timelocked_weights_queue_reveal_v2(
+                    bytes.fromhex(events_value[2:]), profile=event_profile,
+                    event_count_raw=bytes.fromhex(event_count_value[2:]),
+                    expected_netuid=int(netuid), expected_uid=int(uid),
+                    expected_account_id_hex=str(hotkey_public_key_hex),
+                    expected_commitment_hex=str(commitment_hex),
+                    expected_reveal_round=int(reveal_round), expected_submitted_at=int(inclusion_block),
+                    subnet_epoch_index=int(subnet_epoch_index),
+                    queue_before_raw=before_queue, queue_after_raw=after_queue,
+                    parent_block_hash='0x' + pre_transition_hash, transition_block_hash='0x' + digest,
+                    parent_header=parent_header, transition_header=transition_header,
+                    parent_metagraph=parent_metagraph, transition_metagraph=metagraph,
+                    scheduler=scheduler, reveal_period_override=period_override,
+                )
+            except (SubtensorEventsV2Error, ValidatorChainSourceV2Error) as exc:
+                return reveal_expired(exc)
         return {
             "reveal_block": transition, "reveal_block_hash": digest,
             "validator_uid": uid, "last_update": int(updates[uid]),

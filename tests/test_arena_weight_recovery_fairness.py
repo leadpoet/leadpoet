@@ -199,3 +199,39 @@ def test_unproved_prior_outcomes_remain_recoverable_without_new_submission(tmp_p
         assert errors == [result, result]
     assert signer.prepares == 1
     assert broadcasts == ["0xdeadbeef"]
+
+
+def test_drand_stall_reveal_expiry_is_terminal_for_prior_and_current_paths(tmp_path):
+    proof = {
+        "status": "reveal_expired", "finalized": False,
+        "included_block": 1055, "included_block_hash": "0x" + "5" * 64,
+        "reveal_expiry_proof": {"expired_block": 1060, "reveal_round": 9},
+    }
+    signer = _Signer(_protected(), [proof])
+    broadcasts = []
+    orchestrator = _orchestrator(tmp_path, signer, broadcasts)
+    assert orchestrator.run_once(9) == "broadcast"
+
+    def unexpected_sign_or_report(_document):
+        raise AssertionError("an unrevealed commitment needs no signature or report")
+
+    signer.sign_arena_chain_outcome_v1 = unexpected_sign_or_report
+    orchestrator.api.submit_chain_outcome = unexpected_sign_or_report
+    assert orchestrator.poll_prior_outcomes(10) is True
+    outcome = validator._read_hashed_json(orchestrator.paths.outcome(9))
+    assert outcome["outcome"] == proof and outcome["reported"] is True
+    assert orchestrator.run_once(9) == "reveal_expired"
+    assert signer.prepares == signer.confirms == 1
+    assert broadcasts == ["0xdeadbeef"]
+
+
+def test_current_epoch_records_drand_stall_reveal_expiry(tmp_path):
+    proof = {"status": "reveal_expired", "finalized": False,
+             "reveal_expiry_proof": {"expired_block": 1060}}
+    signer = _Signer(_protected(), [proof])
+    orchestrator = _orchestrator(tmp_path, signer, [])
+    assert orchestrator.run_once(9) == "broadcast"
+    assert orchestrator.run_once(9) == "reveal_expired"
+    outcome = validator._read_hashed_json(orchestrator.paths.outcome(9))
+    assert outcome["outcome"] == proof and outcome["reported"] is True
+    assert signer.prepares == 1

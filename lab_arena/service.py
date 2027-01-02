@@ -240,11 +240,15 @@ _OPENROUTER_BILLING_BATCH_LIMIT = 20  # Candidate RPC contract.
 _OPENROUTER_BILLING_WORKERS = 8
 _OPENROUTER_BILLING_RUN_PROBES = 20
 # Closed-round charges that stay unbilled are re-read with per-charge backoff
-# and, after the attempt cap, skipped until the process restarts. Nothing is
-# written off: the ledger liability stays and the next process retries it.
+# and, after the attempt cap, parked. Nothing is written off: the ledger
+# liability stays, and the cap re-arms itself a day later so the running
+# process picks the charge up again. A cap that only a restart could clear
+# made the reconciliation lane go fully silent for as long as the process
+# happened to live, which on a stalled release is days.
 _CLOSED_COST_BACKOFF_BASE_SECONDS = 60.0
 _CLOSED_COST_BACKOFF_MAX_SECONDS = 3600.0
 _CLOSED_COST_MAX_ATTEMPTS = 24
+_CLOSED_COST_REARM_SECONDS = 86400.0
 # Outcomes that mean the check never ran: the round yielded the store to live
 # traffic, or another thread already held it. No provider was asked, so these
 # are waits, not failed attempts.
@@ -8317,9 +8321,18 @@ class ArenaService:
         retry = self._closed_cost_retry_state()
         now = _closed_cost_clock()
         state = retry.get(retry_key)
-        if state is not None and (
-            state["attempts"] >= _CLOSED_COST_MAX_ATTEMPTS or now < state["next_at"]
-        ):
+        if state is not None and state["attempts"] >= _CLOSED_COST_MAX_ATTEMPTS:
+            # The cap stops a hot retry loop on a charge the provider will not
+            # confirm yet; it is not a verdict that the charge is unbillable.
+            # Re-arm the key once the park expires so a liability that only a
+            # later provider state can settle is reached by this process
+            # instead of waiting for whenever it next restarts.
+            if now < state["rearm_at"]:
+                return {"status": "backoff"}
+            state["attempts"] = 0
+            state["waits"] = 0
+            state["next_at"] = now
+        if state is not None and now < state["next_at"]:
             return {"status": "backoff"}
         result: Mapping[str, Any] = {"status": "unavailable"}
         try:
@@ -8394,7 +8407,7 @@ class ArenaService:
             retry.pop(retry_key, None)
             return
         state = retry.setdefault(
-            retry_key, {"attempts": 0, "waits": 0, "next_at": now})
+            retry_key, {"attempts": 0, "waits": 0, "next_at": now, "rearm_at": now})
         # Every pass that left work behind lengthens the wait, whatever the
         # reason. Resetting it to the base would be no throttle at all: the
         # base equals the driver tick, so the round would simply run again on
@@ -8408,10 +8421,12 @@ class ArenaService:
             return
         state["attempts"] += 1
         if state["attempts"] == _CLOSED_COST_MAX_ATTEMPTS:
+            state["rearm_at"] = now + _CLOSED_COST_REARM_SECONDS
             logging.getLogger(__name__).warning(
                 "Arena closed %s cost check %s unsettled after %d checks; "
-                "skipping until restart (liability kept)",
+                "parked for %.0fs (liability kept)",
                 candidate.get("provider"), retry_key[1], state["attempts"],
+                _CLOSED_COST_REARM_SECONDS,
             )
 
     def _reconcile_active_openrouter_cost(self, round_id: str) -> Dict[str, Any]:
